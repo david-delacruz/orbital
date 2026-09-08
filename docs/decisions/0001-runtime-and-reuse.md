@@ -112,6 +112,23 @@ decision (not decided here):
 - Wait for `agent-observer@0.2.0` (which is expected to ship `PrometheusExporter` natively per
   the original fit-audit) and skip the temporary extraction entirely.
 
+### Resolution — user approved scoped risk acceptance
+
+The user was consulted with the exact diff above and responded: **"Accept scoped risk,
+proceed."** This selects the second follow-up option: proceed with the `prometheus-sink.ts`/
+`run-observer.ts` extraction against the published `@ai-craft/agent-observer@0.1.0` types,
+accepting the documented type-shape divergence (`parent_run_id`, `tool_result_content`,
+`retry_count`, `insight` — all absent from the published `AgentRunEvent`, present locally),
+scoped specifically to the fact that `PrometheusExporter.onEvent` only reads `event.event_type`,
+`event.run_id`, `event.latency_ms`/`ttft_ms`/`cost_usd`, and
+`event.usage?.input_tokens`/`output_tokens` — none of which are among the 4 diverged fields.
+This is an explicit user decision, not a builder-agent improvisation. Steps 1–9 of Task P0.4
+(prometheus-sink and run-observer extraction) proceed on this basis; the accepted structural-drift
+risk for any *future* consumer of these published types (not just `PrometheusExporter`) remains
+open and is not resolved by this decision — a future consumer that reads any of the 4 diverged
+fields would need its own risk review before depending on `@ai-craft/agent-observer@0.1.0`'s
+published `AgentRunEvent` type.
+
 ## 4. `@ai-craft/evals` omitted from Phase 0
 
 404 on npm; no user response within timeout, recommended default applied — revisit before
