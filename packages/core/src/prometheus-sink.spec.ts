@@ -152,6 +152,43 @@ describe('PrometheusExporter', () => {
     await new Promise<void>((r) => blocker.close(() => r()));
   });
 
+  it('PROM-P5-1212: two exporters bound to the same explicit port — second exposes the bind failure via `.ready` and `.degraded`, without crashing', async () => {
+    const first = new PrometheusExporter({ port: 0 });
+    await first.ready;
+    const port = first.port;
+
+    const second = new PrometheusExporter({ port });
+    await expect(second.ready).rejects.toThrow(/EADDRINUSE/);
+    expect(second.degraded).toBe(true);
+
+    await first.close();
+  });
+
+  it('PROM-P5-1213: constructing a second exporter on an in-use port WITHOUT ever awaiting or catching `.ready` does not produce a process-level unhandledRejection (crash-risk regression)', async () => {
+    const first = new PrometheusExporter({ port: 0 });
+    await first.ready;
+    const port = first.port;
+
+    const unhandled: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandledRejection);
+
+    // Deliberately do NOT touch `.ready` — this reproduces the real bug shape
+    // (createRunObserver() never awaits/catches PrometheusExporter's `.ready`).
+    const second = new PrometheusExporter({ port });
+
+    // Give the rejection's microtask queue (and any unhandledRejection check) time to run.
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+
+    process.off('unhandledRejection', onUnhandledRejection);
+
+    expect(unhandled).toEqual([]);
+    expect(second.degraded).toBe(true);
+
+    await first.close();
+  });
+
   it('PROM-P5-1210: label values with double-quotes are escaped in output', async () => {
     exporter = new PrometheusExporter({ port: 0 });
     await exporter.ready;

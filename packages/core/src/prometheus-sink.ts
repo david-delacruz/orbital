@@ -53,6 +53,7 @@ export class PrometheusExporter implements Sink {
   private _costTotal = new Map<string, number>();            // label key → usd
   private _costLabels = new Map<string, LabelSet>();         // label key → labels
   private _errorsTotal = 0;
+  private _degraded = false;
 
   readonly ready: Promise<void>;
 
@@ -72,10 +73,28 @@ export class PrometheusExporter implements Sink {
         resolve();
       });
     });
+
+    // Guard against an unhandled rejection crashing the process (Node 22
+    // terminates on unhandled rejections) when a caller never awaits or
+    // catches `.ready` — e.g. via createRunObserver(). This attaches a
+    // handler to `this.ready` itself, so the promise is never "unobserved";
+    // callers that DO `await`/`.catch()` `this.ready` still see the original
+    // rejection normally (multiple handlers on one promise all run).
+    // Metrics collection (onEvent) is independent of the HTTP server and
+    // keeps working in-memory even when the bind failed.
+    this.ready.catch((err: unknown) => {
+      this._degraded = true;
+      console.error('[PrometheusExporter] failed to bind /metrics server, exporter is degraded:', err);
+    });
   }
 
   get port(): number {
     return this._port;
+  }
+
+  /** True once the /metrics HTTP server has failed to bind (e.g. port in use). */
+  get degraded(): boolean {
+    return this._degraded;
   }
 
   onEvent(event: AgentRunEvent): void {
