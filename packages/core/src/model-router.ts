@@ -39,13 +39,13 @@ export function createModelRouter(opts: CreateModelRouterOpts): LLMClient {
   const fallback = opts.fallback ?? 'fail';
   const localEndpoint = opts.localEndpoint ?? local.model.id;
 
-  async function withFallback<T>(runLocal: () => Promise<T>, runByo: () => T): Promise<T> {
+  async function withFallback<T>(runLocal: () => Promise<T>, runByo: () => Promise<T>): Promise<T> {
     try {
       return await runLocal();
     } catch (error) {
       if (fallback === 'byo') {
         opts.onFallback?.(error);
-        return runByo();
+        return await runByo();
       }
       throw new LocalModelUnavailableError(localEndpoint, error);
     }
