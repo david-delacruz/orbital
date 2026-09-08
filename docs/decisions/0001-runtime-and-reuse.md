@@ -237,3 +237,71 @@ tests added first (RED, confirmed failing against the pre-fix code) in
   is permanently vacuous until Phase 2 registers real tool handlers. Phase 2 must rewrite that
   block to construct `new ToolRegistry([...realHandlers])` once real read-only K8s tool handlers
   exist, so the contract is actually exercised against real tool names rather than an empty list.
+
+## 7. `pnpm.overrides` pin for `jsondiffpatch` and `esbuild` (Phase 0 exit-gate remediation, `pnpm audit`)
+
+`pnpm audit --audit-level=high` failed Phase 0's exit gate: 5 vulnerabilities (3 low, 1 moderate,
+1 high). Root cause: `jsondiffpatch@0.6.0`, pulled in transitively via
+`packages/core > @ai-craft/agent-llm > ai > jsondiffpatch`, was vulnerable to prototype pollution
+(`GHSA-j4fx-xxwh-2485`, high, `<0.7.6`) and, on the same resolved version, to an `HtmlFormatter`
+XSS issue (`GHSA-33vc-wfww-vjfv`, moderate, `<0.7.2`). Both advisories share the same single fix
+version: `jsondiffpatch@0.7.6` is npm's latest published release.
+
+**Decision:** add a root `pnpm.overrides` entry pinning `jsondiffpatch` to `>=0.7.6` across the
+whole workspace dependency tree:
+
+```json
+"pnpm": {
+  "overrides": {
+    "jsondiffpatch": ">=0.7.6",
+    "esbuild": ">=0.28.1"
+  }
+}
+```
+
+**Verification performed:**
+- `pnpm install` re-resolved `jsondiffpatch` from `0.6.0` to `0.7.6` everywhere it appears
+  (`pnpm why jsondiffpatch -r` shows only the `0.7.6` resolution under
+  `@ai-craft/agent-llm > ai > jsondiffpatch`).
+- `grep -rn jsondiffpatch packages/core/src` returns no matches — Orbital's own code never imports
+  `jsondiffpatch` directly; it is an internal implementation detail of `ai@4.3.19`'s diffing/patch
+  utilities, so the version bump has no call-site to break in this repo.
+- `pnpm audit --audit-level=high` → exit 0, 2 vulnerabilities remain (both low; see below). Both
+  the high and moderate findings are gone.
+- `CI=true pnpm -F @orbital/core exec vitest run` → 122/122 tests pass across 14 files (unchanged
+  from before the override).
+- `pnpm typecheck` and `pnpm lint` → both exit 0, no new errors.
+
+**Second override (`esbuild >=0.28.1`), fixed as a cheap bonus:** `pnpm audit`'s remaining findings
+included a low-severity esbuild dev-server arbitrary-file-read issue on Windows
+(`GHSA-g7r4-m6w7-qqqr`, `<0.28.1`, via `. > tsup > esbuild`, dev-only). Confirmed both direct
+consumers already declare peer ranges that accept the patched line before applying the override —
+`tsup@8.5.1` requires `esbuild: ^0.27.0` (published range only, no upper pin beyond the minor) and
+`vite@8.2.2` requires `esbuild: ^0.27.0 || ^0.28.0` — so `0.28.2` (npm's latest) satisfies both
+without a peer conflict. Verified post-install: `esbuild --version` reports `0.28.2` and the
+platform binary (`@esbuild/darwin-arm64@0.28.2`) resolved and runs correctly despite pnpm's
+"ignored build scripts" warning (esbuild ships prebuilt per-platform binaries as optional
+dependencies; no postinstall compile step was actually required). `tsup`/`vitest`/`vite` all still
+build and test green after the bump.
+
+**Left unfixed — real compatibility risk, not a cheap override:**
+- **`ai` (low, `GHSA-rwvc-j5jr-mgvh`, `<5.0.52`):** currently resolves to `4.3.19`. The patched
+  range (`>=5.0.52`) is a major version bump. `@ai-craft/agent-llm@0.1.1`'s own `package.json`
+  declares `"ai": "^4.3.0"` as a direct dependency — forcing `ai@5.x` via an override would violate
+  agent-llm's own declared contract and cross a major version boundary with known breaking API
+  changes between the `ai` SDK's v4 and v5 generations (message/tool-call shape changes). Not
+  applied.
+- **`@ai-sdk/provider-utils` (low, `GHSA-866g-f22w-33x8`, `<3.0.28`):** currently resolves to
+  `2.2.8` via `@ai-craft/agent-llm > @ai-sdk/azure@^1.3.0 > @ai-sdk/provider-utils`. The patched
+  range (`>=3.0.28`) is likewise a major bump, and belongs to the same `@ai-sdk` v3/`ai` v5
+  generation as the finding above — `@ai-sdk/azure@1.x` is built against the v2-generation
+  `provider-utils`, so forcing `3.x` risks the same cross-generation incompatibility. Not applied.
+
+Both remaining findings are low severity, dev-facing only in the `ai`/`provider-utils` case is a
+file-upload-whitelist bypass and a resource-consumption issue respectively (not exploitable via
+Orbital's own read-only agent tool paths), and require re-pinning `@ai-craft/agent-llm` itself to a
+future release built against `ai@5.x`/`@ai-sdk/azure@2.x` — tracked as a Phase 2+ follow-up
+alongside the other `@ai-craft/agent-llm` version-currency items in this ADR, not fixed here.
+
+**Result:** `pnpm audit --audit-level=high` exit 0 — Phase 0's exit gate is satisfied. Plain
+`pnpm audit` (no threshold) still reports 2 low findings, documented above as accepted/deferred.
