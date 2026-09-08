@@ -1,0 +1,118 @@
+# 0001 — Runtime dependency workarounds and reuse decisions
+
+Status: living record, updated as Phase 0 build work hits reuse/runtime gaps documented in
+`docs/plans/2026-09-08-plan-phase-0-scaffold-extraction-plan.md`.
+
+## 1. `@ai-craft/agent-llm@0.1.1` and `@ai-craft/agent-observer@0.1.0` ship broken npm packages (P0.1)
+
+Both published packages' `index.js` re-exports a compiled `./src/index.js` that was never
+published — only `.ts` sources ship. Confirmed independently via `npm pack` for both. Neither
+package has any other published version.
+
+**Decision:** `pnpm patch` both packages locally (compile their own source with their own
+tsconfig, point the shim at the real compiled output). See `patches/@ai-craft__agent-llm@0.1.1.patch`
+and `patches/@ai-craft__agent-observer@0.1.0.patch`, applied via commit `c1c7b79`. Temporary
+workaround — remove once `ai-craft` publishes a real build.
+
+## 2. Published `@ai-craft/agent-observer@0.1.0` has no `PrometheusExporter` export (P0.4)
+
+Reconfirmed at BUILD time (Task P0.4, step 0) via `npm view @ai-craft/agent-observer@0.1.0
+dist.tarball`, downloading that exact tarball, and running `grep -rin "prometheus"` across the
+full extracted package — zero matches. `package/src/index.ts`'s export list contains no
+`Prometheus*` export. Matches both independent planning-time checks.
+
+**Decision (unchanged from planning):** extract `prometheus.ts`/`prometheus.spec.ts` from
+`../ai-craft` into `packages/core/src/prometheus-sink.ts`/`prometheus-sink.spec.ts`, rewritten to
+import `Sink`/`AgentRunEvent` from the published `@ai-craft/agent-observer` public API. This
+extraction is explicitly temporary — delete it in Phase 1 once `ai-craft` publishes
+`agent-observer@0.2.0` and Orbital re-pins.
+
+## 3. BLOCKING — `AgentRunEvent`/`Sink` type-shape mismatch between published `0.1.0` and local `../ai-craft` tree (P0.4, step 0 amendment)
+
+**Extraction ABORTED.** Task P0.4's BUILD-time gate (step 0 amendment, approved at BUILD
+sign-off) requires diffing the `AgentRunEvent`/`Sink` type shapes between the published `0.1.0`
+tarball and `../ai-craft`'s local tree at the same commit, aborting the extraction if they differ
+in any way. They differ. Steps 1–9 of P0.4 (prometheus-sink extraction and the run-observer that
+depends on it) did not proceed. Task P0.4's model-router work (steps 10–14, independent of this
+extraction) proceeded; the full barrel export (step 15) exports only what exists.
+
+### Verification performed
+
+- `npm view @ai-craft/agent-observer@0.1.0 dist.tarball` →
+  `https://registry.npmjs.org/@ai-craft/agent-observer/-/agent-observer-0.1.0.tgz`
+- Downloaded and extracted that exact tarball to a scratch directory.
+- `cd ../ai-craft && git rev-parse HEAD` → `991d840ae5fc06bd9ab7295e74169176751d1713` (matches the
+  commit named in the plan header — the local working tree is genuinely at that commit, not a
+  later one).
+- Read `package/src/core/types.ts` and `package/src/core/event-bus.ts` from the extracted tarball,
+  and `../ai-craft/packages/agent-observer/src/core/{types,event-bus}.ts` from the local tree, and
+  compared field-by-field.
+
+### Exact diff
+
+**`Sink` interface: identical.** Both tarball and local tree define:
+```ts
+export interface Sink {
+  onEvent(event: AgentRunEvent): void | Promise<void>;
+}
+```
+Same single method, same signature (aside from a doc comment added locally). No field
+difference on `Sink` itself.
+
+**`AgentRunEvent` interface: differs.** The local tree has strictly more fields/union members
+than the published `0.1.0` tarball:
+
+| Field / member | Published `0.1.0` tarball | Local `../ai-craft` tree (commit `991d840a`) |
+|---|---|---|
+| `AgentEventType` union | 12 members, no `'insight'` | 13 members, includes `'insight'` |
+| `parent_run_id?: string` | absent | present |
+| `tool_result_content?: unknown` | absent | present |
+| `retry_count?: number` | absent | present |
+| `insight?: { kind, run_id, session_id?, detail }` | absent | present |
+| `AgentUsage.cache_write_tokens?: number \| null` | absent | present |
+| `AgentUsage.cache_read_tokens?: number \| null` | absent | present |
+
+`EventBus`/`EventBusOptions` (not in the gate's required-compare scope, but observed while
+reading the same files) also diverge substantially — the local tree adds `Analyzer` support,
+`maxDrainQueueSize`, and a re-entrant drain queue; the published tarball's `EventBus` is the
+simple synchronous-dispatch version with only `sampleRate`.
+
+**Root cause (not required by the gate, noted for the next decision):** the local `../ai-craft`
+working tree's git HEAD hash matches the commit recorded in this Orbital plan
+(`991d840ae5fc06bd9ab7295e74169176751d1713`), yet its `agent-observer` source is materially ahead
+of what npm has published under version `0.1.0`. This means `agent-observer@0.1.0`'s published
+source and the commit hash the Orbital plan pinned do not actually correspond to the same
+tree state for this package — `ai-craft`'s publish process and its git history are out of sync
+for this package/version. This is an `ai-craft`-side inconsistency, not an Orbital bug; per the
+hard rule, `../ai-craft` is never modified from this repo.
+
+**Consequence per the gate's own reasoning:** `prometheus-sink.ts`'s rewritten import
+(`import type { AgentRunEvent, Sink } from '@ai-craft/agent-observer';`) would bind
+`PrometheusExporter`'s logic — written and tested against the local tree's richer shape — to the
+published package's narrower shape. `PrometheusExporter.onEvent` itself only reads
+`event.event_type`, `event.run_id`, `event.latency_ms`/`ttft_ms`/`cost_usd`,
+`event.usage?.input_tokens`/`output_tokens` — none of the newly-diverged fields — so this specific
+extraction is very likely incidentally safe at the field level actually read. The gate's
+instruction is unconditional ("if they differ in ANY way, abort"), independent of whether this
+particular consumer happens to read only the unchanged fields, because the risk it guards against
+is structural drift compiling silently and behaving wrong at runtime for ANY future consumer of
+these published types — not just this one. Followed as written.
+
+### Required follow-up (not resolved by this BUILD session)
+
+A fresh decision is needed before extracting `prometheus-sink.ts`/`run-observer.ts` and before
+resuming/reopening the Prometheus `/metrics` deliverable in Phase 0. Options for that follow-up
+decision (not decided here):
+- Re-pin the `../ai-craft` commit reference in this plan to whatever commit npm's `0.1.0`
+  actually published from (requires `ai-craft`-side history/tag investigation, out of scope for
+  this repo).
+- Accept the risk explicitly (documented, scoped to the fields `PrometheusExporter` actually
+  reads) and proceed with the extraction anyway — requires an explicit user/router decision, not
+  a builder-agent improvisation.
+- Wait for `agent-observer@0.2.0` (which is expected to ship `PrometheusExporter` natively per
+  the original fit-audit) and skip the temporary extraction entirely.
+
+## 4. `@ai-craft/evals` omitted from Phase 0
+
+404 on npm; no user response within timeout, recommended default applied — revisit before
+Phase 2.
