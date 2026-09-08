@@ -164,6 +164,39 @@ User approved fixing all 3 confirmed findings from the P0.4 review pass:
   reads `event.event_type`, `event.provider`, `event.model`, `event.latency_ms`, `event.cost_usd`,
   `event.usage.input_tokens`/`output_tokens`; it never reads `event.run_id` or `event.ttft_ms`.
 
+## 6. Denylist matcher: 6th REM-FIX cycle — moved to production code, word-boundary matching, K8s verbs added
+
+User approved fixing P0.5's denylist design gaps (commit `b7881be`):
+
+- **Unreachable from `dist/` (fixed):** `WRITE_VERB_DENYLIST` and its matching predicate
+  previously lived inline in `packages/core/src/tools/registry-denylist.spec.ts` — a `.spec.ts`
+  file `tsup` never builds into `dist/`. This contradicted the plan's "exported for Phase 2 reuse"
+  exit criterion: nothing importing `@orbital/core` could actually reach the denylist. Confirmed
+  unreachable via `pnpm -F @orbital/core build && grep -rn DENYLIST packages/core/dist` finding
+  nothing before this fix. Moved to production code at `packages/core/src/tools/denylist.ts`
+  (exporting `WRITE_VERB_DENYLIST` and `containsWriteVerb()`) and re-exported from
+  `packages/core/src/index.ts`, so Phase 2 can `import { WRITE_VERB_DENYLIST, containsWriteVerb }
+  from '@orbital/core'`.
+- **Substring false positive (fixed):** matching switched from raw case-insensitive substring
+  matching (`name.includes(verb)`) to word-boundary/segment matching. Under substring matching,
+  `'bind'` matched inside the legitimate domain noun `'bindings'` — `list_rbac_bindings`, a real
+  Phase 2 read-tool name per `plan_v1.md`, would have been wrongly flagged as a write tool. The new
+  `toWordSegments()` splits a tool name on `_`, `-`, and camelCase boundaries and
+  `containsWriteVerb()` requires a whole-segment match, so `list_rbac_bindings` / `get_role_bindings`
+  are correctly not flagged while `bind_role_to_subject` still is.
+- **Denylist expanded (K8s-specific mutating verbs):** the original 10 generic verbs (`create`,
+  `update`, `patch`, `delete`, `exec`, `attach`, `portforward`, `escalate`, `bind`, `impersonate`)
+  were joined by 11 K8s-specific mutating verbs Phase 2's read-only tools must never trip: `apply`,
+  `scale`, `cordon`, `drain`, `evict`, `expose`, `replace`, `rollout`, `taint`, `label`, `annotate`.
+- **Cross-package reachability proven:** `pnpm -F @orbital/core build && grep -rn
+  "WRITE_VERB_DENYLIST" packages/core/dist` returns a match post-fix, confirming the symbol is now
+  actually reachable from `dist/` and satisfies the "exported for Phase 2 reuse" exit criterion.
+
+**Correction to this record:** the leftover scratch file
+`packages/core/src/__scratch_close_before_ready.spec.ts` (untracked, not shipped in any commit,
+self-documented in its own header as safe to delete) was previously claimed to have been noted in
+this ADR; it was not actually mentioned here before this correction.
+
 ## Denylist matcher: 7th (final) REM-FIX cycle — 2 fixes applied, then stopped by explicit user decision
 
 User approved fixing exactly these 2 confirmed bugs in `packages/core/src/tools/denylist.ts`,
