@@ -72,13 +72,21 @@ export function createModelRouter(opts: CreateModelRouterOpts): LLMClient {
     },
 
     async *stream(req: ChatRequest): AsyncGenerator<StreamEvent> {
-      let events: StreamEvent[];
+      let yieldedAny = false;
       try {
-        events = [];
         for await (const ev of local.stream(req)) {
-          events.push(ev);
+          yieldedAny = true;
+          yield ev;
         }
+        return;
       } catch (error) {
+        if (yieldedAny) {
+          // Some events already reached the caller — this stream cannot be
+          // silently restarted from byo without duplicating/reordering
+          // already-delivered chunks. Terminal error for this call, same as
+          // a real streaming API losing its connection mid-response.
+          throw error;
+        }
         if (fallback === 'byo') {
           opts.onFallback?.(error);
           yield* byo.stream(req);
@@ -86,7 +94,6 @@ export function createModelRouter(opts: CreateModelRouterOpts): LLMClient {
         }
         throw new LocalModelUnavailableError(localEndpoint, error);
       }
-      yield* events;
     },
 
     cacheControl(block) {
