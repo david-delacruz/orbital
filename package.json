@@ -2,6 +2,7 @@
   "name": "orbital",
   "private": true,
   "version": "0.0.0",
+  "type": "module",
   "packageManager": "pnpm@10.22.0",
   "engines": {
     "node": ">=22.0.0"
@@ -15,7 +16,7 @@
   "devDependencies": {
     "eslint": "^10.10.0",
     "tsup": "^8.5.1",
-    "typescript": "^6.0.3",
+    "typescript": "6.0.3",
     "typescript-eslint": "^8.70.0",
     "vitest": "^5.0.0"
   }
