@@ -1,6 +1,7 @@
 export * from './tools/registry.js';
 export * from './tools/trust.js';
 export * from './tools/compress.js';
+export * from './tools/denylist.js';
 export * from './budget.js';
 export * from './context-gate.js';
 export * from './compact.js';
