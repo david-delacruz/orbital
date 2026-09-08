@@ -78,8 +78,8 @@ export interface JsonlAuditStoreOptions {
  * BEFORE ADDING YOUR OWN SIGINT/SIGTERM HANDLER: constructing a
  * JsonlAuditStore registers process-level SIGINT/SIGTERM handlers (see
  * registerLockCleanupHandlers above) that call process.exit(130) /
- * process.exit(143) after best-effort lock-file cleanup. @shieldhq/audit-log
- * is a LIBRARY imported into host processes (e.g. apps/gateway,
+ * process.exit(143) after best-effort lock-file cleanup. This audit-log
+ * module is a LIBRARY imported into host processes (e.g. apps/gateway,
  * packages/mcp-proxy) -- it does not know about, and cannot coordinate
  * with, any graceful-shutdown handler a host app registers on the same
  * signals (draining connections, flushing other state, etc.). Node invokes
