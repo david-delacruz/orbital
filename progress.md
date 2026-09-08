@@ -2,6 +2,69 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## 2026-09-09 — P0.8: Exit gate verification — PHASE 0 COMPLETE
+
+**What was done:**
+Ran all 5 literal `plan_v1.md`/task-context Phase 0 exit-gate commands. All 5 PASS. **Phase 0 is
+complete.**
+
+**Verified (commands + results):**
+```
+$ pnpm install && pnpm typecheck && pnpm lint && pnpm test
+pnpm install: "Already up to date"
+pnpm typecheck: clean
+pnpm lint: clean
+CI=true pnpm test: Test Files 14 passed (14), Tests 122 passed (122)
+EXIT: 0 (all four)
+```
+```
+$ pnpm audit
+EXIT: 1 (pnpm's own convention: nonzero on ANY finding, including low)
+Severity: 2 low only — `ai` (GHSA-rwvc-j5jr-mgvh), `@ai-sdk/provider-utils`
+(GHSA-866g-f22w-33x8). 0 high/critical. Satisfies the gate's own stated criterion
+("no high/critical advisories"), documented as accepted/deferred in
+docs/decisions/0001-runtime-and-reuse.md §11.
+```
+```
+$ cat packages/core/package.json
+dependencies: exactly {"@ai-craft/agent-llm":"0.1.1","@ai-craft/agent-observer":"0.1.0","json-canonicalize":"^3.0.0"}
+devDependencies: {}
+EXIT: 0
+```
+```
+$ grep -r "workspace:\|file:" packages/*/package.json
+(no matches)
+EXIT: 1 (grep convention: no match found)
+```
+```
+$ (cd ../ai-craft && git status --porcelain)
+dirty: docs/craftflow.md, tools/craftflow-plugin/*, next_steps.md,
+packages/brain/plan_portal.md, packages/tokentracker/plan_portal.md, plan_portal.md,
+tools/craftflow-plugin/AGENT_CRITICAL_GUARDRAILS.md,
+tools/craftflow-plugin/plugins/craftflow/.craftflow/ — NONE touch packages/agent-loop or
+packages/agent-observer.
+
+$ (cd ../shield && git status --porcelain)
+dirty: docs/plans/2026-08-23-shield-landing-docs-reference-{design,plan}.md — NONE touch
+packages/{audit-log,evaluator,decision-block,policy-schema}.
+
+$ (cd ../pulse && git status --porcelain)
+fully clean.
+
+Confirms this work added nothing new to any sibling repo, and no in-scope extraction source was
+touched.
+```
+
+**What's broken or unverified:**
+- None blocking. The 2 low `pnpm audit` findings and all landmines listed in
+  `session-handoff.md` remain open, tracked follow-ups — none block Phase 0's own exit criteria.
+
+**PHASE 0 COMPLETE.** All 9 tasks (P0.0–P0.8) done; all exit-gate commands green with fresh
+evidence recorded above. Phase 1 (verdict model + evidence chain) requires a fresh PLAN cycle
+before any BUILD work starts on it — see `session-handoff.md`.
+
+---
+
 ## 2026-09-09 — P0.7: Decision doc, progress.md, session-handoff.md
 
 **What was done:**
@@ -174,7 +237,10 @@ EXIT: 0
   `'fail'`, so cluster data never leaves the local model without explicit operator opt-in.
 - `PrometheusExporter` extracted as `packages/core/src/prometheus-sink.ts` (commit `331cacf`,
   temporary — see `docs/decisions/0001-runtime-and-reuse.md` §4), `createRunObserver` composing
-  it with `@ai-craft/agent-observer` (commit `4c93d06`), full barrel export (commit `6648ffb`).
+  it with `@ai-craft/agent-observer` (commit `4c93d06`), full barrel export (commit `6648ffb`,
+  superseding the interim P0.2-P0.3-plus-model-router-only barrel export landed at commit
+  `88f417b` while the prometheus-sink/run-observer extraction was still blocked on the type-shape
+  gate).
   Also fixed a `withFallback` generic-typing bug so `chat()` resolves `ChatResponse` rather than
   `Promise<ChatResponse>` (commit `80e4f96`).
 - **5th REM-FIX cycle (user-approved, commits `34b33ce`, `db046af`, `338c012`):** fixed all 3

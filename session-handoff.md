@@ -2,11 +2,13 @@
 <!-- Overwrite this file at the end of every session. One screen only. -->
 
 ## Resume here
-Phase 0 ("Scaffold and extractions") is complete pending final Task P0.8 (exit-gate
-verification): `pnpm install && pnpm typecheck && pnpm lint && pnpm test`, `pnpm audit`, the
-dependency-list check, the `workspace:`/`file:` grep, and the 3 sibling-repo
-`git status --porcelain` checks, all appended to `progress.md`'s final entry. Run P0.8 next, then
-declare Phase 0 done. Do not start Phase 1 work before P0.8 is green and recorded.
+**Phase 0 ("Scaffold and extractions") is fully complete** — all 9 tasks (P0.0–P0.8) done, and the
+exit gate (Task P0.8) has passed: `pnpm install && pnpm typecheck && pnpm lint && pnpm test`,
+`pnpm audit` (2 low findings only, 0 high/critical), the dependency-list check, the
+`workspace:`/`file:` grep, and the 3 sibling-repo `git status --porcelain` checks are all green
+and recorded in `progress.md`'s top entry. **Phase 1 (verdict model + evidence chain) requires a
+fresh PLAN cycle before any BUILD work starts on it** — do not begin Phase 1 BUILD work from this
+handoff alone.
 
 ## Active feature
 None — between phases. Phase 0 plan: `docs/plans/2026-09-08-plan-phase-0-scaffold-extraction-plan.md`.

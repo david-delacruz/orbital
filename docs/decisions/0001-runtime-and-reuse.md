@@ -19,8 +19,15 @@ These were fixed at planning time (`plan_v1.md`) and re-verified against the act
   `packages/core` with the source repo, path, and commit recorded in the file's header comment.
   Orbital owns the ported copy; it does not import the source packages for that code.
 - **Never modify sibling repos:** `../ai-craft`, `../shield`, `../pulse` were not written to from
-  this repo at any point in Phase 0 (verified at the P0.8 exit gate via `git status --porcelain`
-  in each).
+  this repo at any point in Phase 0. Verified at the P0.8 exit gate via `git status --porcelain` in
+  each: `../ai-craft`'s dirty files are `docs/craftflow.md`, `tools/craftflow-plugin/*`,
+  `next_steps.md`, `packages/brain/plan_portal.md`, `packages/tokentracker/plan_portal.md`,
+  `plan_portal.md`, `tools/craftflow-plugin/AGENT_CRITICAL_GUARDRAILS.md`,
+  `tools/craftflow-plugin/plugins/craftflow/.craftflow/` — none touch `packages/agent-loop` or
+  `packages/agent-observer`, the two Orbital extraction sources; `../shield`'s dirty files are
+  `docs/plans/2026-08-23-shield-landing-docs-reference-{design,plan}.md` — none touch
+  `packages/{audit-log,evaluator,decision-block,policy-schema}`, the four Orbital extraction
+  sources; `../pulse` is fully clean.
 - **Read-only agents:** every tool goes through `TrustedToolRegistry`; RBAC is `get`/`list`/`watch`
   only; a test (`registry-denylist.spec.ts`) enumerates the registry against a write-verb
   denylist (see decisions 9–10 for that denylist's own remediation history).
