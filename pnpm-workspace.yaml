@@ -1,2 +1,6 @@
 packages:
-  - 'packages/*'
+  - packages/*
+
+patchedDependencies:
+  '@ai-craft/agent-llm@0.1.1': patches/@ai-craft__agent-llm@0.1.1.patch
+  '@ai-craft/agent-observer@0.1.0': patches/@ai-craft__agent-observer@0.1.0.patch

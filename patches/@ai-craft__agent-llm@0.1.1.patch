@@ -1,0 +1,1459 @@
+diff --git a/dist/anthropic-auth.d.ts b/dist/anthropic-auth.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..fe11efa35d513747daff916413d3fee3c4c88af9
+--- /dev/null
++++ b/dist/anthropic-auth.d.ts
+@@ -0,0 +1,29 @@
++export declare class AuthConfigError extends Error {
++    constructor(message: string);
++}
++export interface Credentials {
++    accessToken: string;
++    refreshToken: string;
++    expiresAt: string;
++    tokenType?: string;
++}
++export interface AuthClient {
++    /** Read credentials from the given path. Returns null if file doesn't exist. */
++    readCredentials(path: string): Credentials | null;
++    /** Request a token refresh. Returns the new access token or null on failure. */
++    refresh(refreshToken: string): Promise<string | null>;
++}
++export type AuthResult = {
++    mode: 'api-key';
++    apiKey: string;
++} | {
++    mode: 'subscription';
++    accessToken: string;
++    refreshToken: string;
++    client: AuthClient;
++};
++export declare function resolveApiKey(apiKey?: string): string;
++export declare function resolveAuth(opts: {
++    apiKey?: string;
++    credentialsPath?: string;
++}, authClient?: AuthClient): AuthResult;
+diff --git a/dist/anthropic-auth.js b/dist/anthropic-auth.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..4485a8e45e9786f98a5899e03f00edaffaf82de0
+--- /dev/null
++++ b/dist/anthropic-auth.js
+@@ -0,0 +1,141 @@
++import * as fs from 'node:fs';
++export class AuthConfigError extends Error {
++    constructor(message) {
++        super(message);
++        this.name = 'AuthConfigError';
++    }
++}
++// ── Constants ──────────────────────────────────────────────────────────────
++const DEFAULT_CREDENTIALS_PATH = '/etc/ai-agent/credentials.json';
++// Anthropic public OAuth client (same client_id used by Claude Code)
++const OAUTH_CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
++const OAUTH_TOKEN_URL = 'https://console.anthropic.com/v1/oauth/token';
++// ── Helpers ────────────────────────────────────────────────────────────────
++function isExpired(expiresAt) {
++    const d = new Date(expiresAt);
++    if (isNaN(d.getTime()))
++        return true; // treat malformed as expired → force fallback
++    return d <= new Date();
++}
++function atomicWriteCredentials(credPath, creds) {
++    const tmp = `${credPath}.tmp.${process.pid}`;
++    try {
++        fs.writeFileSync(tmp, JSON.stringify(creds, null, 2), { mode: 0o600 });
++        fs.renameSync(tmp, credPath);
++    }
++    catch {
++        try {
++            fs.unlinkSync(tmp);
++        }
++        catch { /* ignore cleanup error */ }
++        throw new AuthConfigError('Failed to write refreshed credentials to disk');
++    }
++}
++function makeDefaultAuthClient(credPath) {
++    return {
++        readCredentials(path) {
++            try {
++                const raw = fs.readFileSync(path, 'utf8');
++                return JSON.parse(raw);
++            }
++            catch {
++                return null;
++            }
++        },
++        async refresh(refreshToken) {
++            const refreshUrl = process.env['AI_AGENT_AUTH_REFRESH_URL'];
++            if (refreshUrl) {
++                // Pod path: delegate to host-side runtime-shell /auth/refresh
++                const egressToken = process.env['AI_AGENT_EGRESS_TOKEN'] ?? '';
++                let response;
++                try {
++                    response = await fetch(refreshUrl, {
++                        method: 'POST',
++                        headers: {
++                            'Content-Type': 'application/json',
++                            Authorization: `Bearer ${egressToken}`,
++                        },
++                        body: JSON.stringify({ refresh_token: refreshToken }),
++                    });
++                }
++                catch (err) {
++                    console.warn('[auth] Pod refresh network error:', err);
++                    return null;
++                }
++                if (!response.ok)
++                    return null;
++                const data = (await response.json());
++                return data.accessToken ?? null;
++            }
++            // Host path: call Anthropic token endpoint directly and rewrite credentials file
++            const params = new URLSearchParams({
++                grant_type: 'refresh_token',
++                client_id: OAUTH_CLIENT_ID,
++                refresh_token: refreshToken,
++            });
++            let response;
++            try {
++                response = await fetch(OAUTH_TOKEN_URL, {
++                    method: 'POST',
++                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
++                    body: params.toString(),
++                });
++            }
++            catch (err) {
++                console.warn('[auth] Host refresh network error:', err);
++                return null;
++            }
++            if (!response.ok)
++                return null;
++            const data = (await response.json());
++            const newCreds = {
++                accessToken: data.access_token,
++                refreshToken: data.refresh_token ?? refreshToken,
++                expiresAt: new Date(Date.now() + data.expires_in * 1000).toISOString(),
++                tokenType: data.token_type ?? 'Bearer',
++            };
++            try {
++                atomicWriteCredentials(credPath, newCreds);
++            }
++            catch (err) {
++                // Non-fatal: return the new token even if the file write failed
++                // (the current session continues; next session re-auths if file is stale)
++                console.warn('[auth] Failed to persist refreshed credentials to disk:', err);
++            }
++            return newCreds.accessToken;
++        },
++    };
++}
++// ── Public API ─────────────────────────────────────────────────────────────
++export function resolveApiKey(apiKey) {
++    const key = apiKey ?? process.env['ANTHROPIC_API_KEY'];
++    if (!key) {
++        throw new AuthConfigError('No Anthropic API key found. Set ANTHROPIC_API_KEY or run `ai-agent auth login` on the host.');
++    }
++    return key;
++}
++export function resolveAuth(opts, authClient) {
++    // Explicit API key takes priority over all other auth methods
++    if (opts.apiKey) {
++        return { mode: 'api-key', apiKey: opts.apiKey };
++    }
++    // Try credentials file (subscription mode)
++    const credPath = opts.credentialsPath ?? process.env['AI_AGENT_CREDENTIALS'] ?? DEFAULT_CREDENTIALS_PATH;
++    const client = authClient ?? makeDefaultAuthClient(credPath);
++    const creds = client.readCredentials(credPath);
++    if (creds && creds.accessToken && !isExpired(creds.expiresAt)) {
++        return {
++            mode: 'subscription',
++            accessToken: creds.accessToken,
++            refreshToken: creds.refreshToken,
++            client,
++        };
++    }
++    // Fall back to API key from environment
++    const envKey = process.env['ANTHROPIC_API_KEY'];
++    if (envKey) {
++        return { mode: 'api-key', apiKey: envKey };
++    }
++    // Nothing available
++    throw new AuthConfigError('No auth configured. Set ANTHROPIC_API_KEY or run `ai-agent auth login` on the host.');
++}
+diff --git a/dist/anthropic.d.ts b/dist/anthropic.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..4b605ecdf215aadb50c6bd36dcc8bc3ae1d5a697
+--- /dev/null
++++ b/dist/anthropic.d.ts
+@@ -0,0 +1,2 @@
++import type { LLMClient, AnthropicOpts } from './client.js';
++export declare function createAnthropic(opts: AnthropicOpts): LLMClient;
+diff --git a/dist/anthropic.js b/dist/anthropic.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..49782b4d657c73a63e877f74ef9e6a56715a4e09
+--- /dev/null
++++ b/dist/anthropic.js
+@@ -0,0 +1,292 @@
++import Anthropic from '@anthropic-ai/sdk';
++import { resolveAuth, AuthConfigError } from './anthropic-auth.js';
++// ── Cache control mapping helper ──────────────────────────────────────────────
++/**
++ * Translate our `CacheControl` marker into the Anthropic API shape.
++ *
++ * - When `ttl` is omitted we emit exactly `{ type: 'ephemeral' }` (no `ttl` key)
++ *   to preserve compatibility with cassettes / fixtures that key on the bare
++ *   default shape.
++ * - When `ttl: '1h'` is set we emit `{ type: 'ephemeral', ttl: '1h' }`.
++ * - When `ttl: '5m'` is set explicitly we emit `{ type: 'ephemeral', ttl: '5m' }`.
++ */
++function toApiCacheControl(marker) {
++    if (marker.ttl === undefined) {
++        return { type: 'ephemeral' };
++    }
++    return { type: 'ephemeral', ttl: marker.ttl };
++}
++// ── Usage mapping ──────────────────────────────────────────────────────────────
++function mapUsage(raw) {
++    const usage = {
++        inputTokens: raw.input_tokens,
++        outputTokens: raw.output_tokens,
++    };
++    if (raw.cache_creation_input_tokens != null) {
++        usage.cacheCreationTokens = raw.cache_creation_input_tokens;
++    }
++    if (raw.cache_read_input_tokens != null) {
++        usage.cacheReadTokens = raw.cache_read_input_tokens;
++    }
++    return usage;
++}
++// ── Stop reason mapping ────────────────────────────────────────────────────────
++function mapStopReason(raw) {
++    if (raw === null)
++        return 'end_turn'; // interrupted/in-progress — closest valid value
++    if (raw === 'tool_use')
++        return 'tool_use';
++    if (raw === 'max_tokens')
++        return 'max_tokens';
++    if (raw === 'stop_sequence')
++        return 'stop_sequence';
++    return 'end_turn';
++}
++// ── Content block mapping (API → our types) ────────────────────────────────────
++function mapContentBlock(block) {
++    if (block.type === 'text') {
++        return { type: 'text', text: block.text };
++    }
++    if (block.type === 'tool_use') {
++        return { type: 'tool_use', id: block.id, name: block.name, input: block.input };
++    }
++    // Fallback for unexpected block types
++    return { type: 'text', text: '' };
++}
++function buildSystemParam(msg) {
++    if (typeof msg.content === 'string') {
++        const block = { type: 'text', text: msg.content };
++        if (msg.cacheControl?.type === 'ephemeral') {
++            block.cache_control = toApiCacheControl(msg.cacheControl);
++        }
++        return [block];
++    }
++    return msg.content
++        .filter((b) => b.type === 'text')
++        .map((b) => {
++        const block = { type: 'text', text: b.text };
++        if (b.cacheControl?.type === 'ephemeral') {
++            block.cache_control = toApiCacheControl(b.cacheControl);
++        }
++        return block;
++    });
++}
++function buildMessages(messages) {
++    const result = [];
++    for (const msg of messages) {
++        if (msg.role === 'system') {
++            continue; // extracted as top-level system param
++        }
++        if (msg.role === 'tool') {
++            if (typeof msg.content === 'string') {
++                throw new Error('[agent-llm] tool message content must be ContentBlock[], got string');
++            }
++            const toolBlocks = [];
++            let markedToolResultCount = 0;
++            for (const block of msg.content) {
++                if (block.type === 'tool_result') {
++                    const mapped = {
++                        type: 'tool_result',
++                        tool_use_id: block.tool_use_id,
++                        content: block.content,
++                    };
++                    if (block.cacheControl?.type === 'ephemeral') {
++                        mapped.cache_control = toApiCacheControl(block.cacheControl);
++                        markedToolResultCount++;
++                    }
++                    toolBlocks.push(mapped);
++                }
++            }
++            if (markedToolResultCount > 1) {
++                throw new Error(`[agent-llm] at most one tool_result block per content array may carry cache_control, found ${markedToolResultCount}`);
++            }
++            result.push({ role: 'user', content: toolBlocks });
++            continue;
++        }
++        // user | assistant
++        const role = msg.role;
++        if (typeof msg.content === 'string') {
++            result.push({ role, content: msg.content });
++        }
++        else {
++            let markedToolResultCount = 0;
++            const content = msg.content.map((block) => {
++                if (block.type === 'text') {
++                    const mapped = {
++                        type: 'text',
++                        text: block.text,
++                    };
++                    if (block.cacheControl?.type === 'ephemeral') {
++                        mapped.cache_control = toApiCacheControl(block.cacheControl);
++                    }
++                    return mapped;
++                }
++                if (block.type === 'tool_use') {
++                    return { type: 'tool_use', id: block.id, name: block.name, input: block.input };
++                }
++                if (block.type === 'tool_result') {
++                    const mapped = {
++                        type: 'tool_result',
++                        tool_use_id: block.tool_use_id,
++                        content: block.content,
++                    };
++                    if (block.cacheControl?.type === 'ephemeral') {
++                        mapped.cache_control = toApiCacheControl(block.cacheControl);
++                        markedToolResultCount++;
++                    }
++                    return mapped;
++                }
++                return { type: 'text', text: '' };
++            });
++            if (markedToolResultCount > 1) {
++                throw new Error(`[agent-llm] at most one tool_result block per content array may carry cache_control, found ${markedToolResultCount}`);
++            }
++            result.push({ role, content: content });
++        }
++    }
++    return result;
++}
++// ── 401-check helper ──────────────────────────────────────────────────────────
++function is401Error(err) {
++    if (err instanceof Error) {
++        const statusErr = err;
++        return statusErr.status === 401;
++    }
++    return false;
++}
++// ── Subscription chat with refresh-on-401 ─────────────────────────────────────
++async function chatWithRefresh(req, opts, auth, doChat, maxRetries = 3) {
++    let currentAccessToken = auth.accessToken;
++    let sdkClient = new Anthropic({ apiKey: currentAccessToken });
++    for (let attempt = 0; attempt < maxRetries; attempt++) {
++        try {
++            return await doChat(sdkClient, req);
++        }
++        catch (err) {
++            if (!is401Error(err))
++                throw err; // non-401 → always re-throw immediately
++            if (attempt >= maxRetries - 1)
++                break; // exhausted retries → exit loop
++            const newToken = await auth.client.refresh(auth.refreshToken);
++            if (!newToken)
++                break; // refresh failed → exit loop
++            currentAccessToken = newToken;
++            sdkClient = new Anthropic({ apiKey: currentAccessToken });
++        }
++    }
++    throw new AuthConfigError(`Token refresh failed after ${maxRetries} attempts`);
++}
++// ── Core chat implementation (SDK call) ───────────────────────────────────────
++async function executeChatRequest(sdkClient, req, model) {
++    const systemMsg = req.messages.find((m) => m.role === 'system');
++    const systemParam = systemMsg ? buildSystemParam(systemMsg) : undefined;
++    const messages = buildMessages(req.messages);
++    const params = {
++        model,
++        max_tokens: req.maxTokens ?? 1024,
++        messages: messages,
++    };
++    if (systemParam && systemParam.length > 0) {
++        params.system = systemParam;
++    }
++    if (req.tools && req.tools.length > 0) {
++        const lastIdx = req.tools.length - 1;
++        params.tools = req.tools.map((t, idx) => {
++            const tool = {
++                name: t.name,
++                description: t.description,
++                input_schema: t.inputSchema,
++            };
++            // Mark the LAST tool entry — Anthropic caches the entire tools array as one
++            // prefix anchor when only the trailing entry carries cache_control. Honor
++            // the caller-supplied ttl when present; otherwise default to 5m (no ttl key).
++            if (idx === lastIdx) {
++                const marker = t.cacheControl ?? { type: 'ephemeral' };
++                tool.cache_control = toApiCacheControl(marker);
++            }
++            return tool;
++        });
++    }
++    // Defense-in-depth: count cache_control markers across the full request
++    // body and fail fast if we exceed Anthropic's hard cap of 4. Without this,
++    // the SDK call returns an opaque 400 error that's hard to diagnose at the
++    // call site. Counts: system blocks + tools + per-message ContentBlocks.
++    let markerCount = 0;
++    if (params.system) {
++        for (const block of params.system) {
++            if (block.cache_control)
++                markerCount++;
++        }
++    }
++    if (params.tools) {
++        for (const tool of params.tools) {
++            if (tool.cache_control)
++                markerCount++;
++        }
++    }
++    for (const msg of params.messages) {
++        if (Array.isArray(msg.content)) {
++            for (const block of msg.content) {
++                if (block.cache_control)
++                    markerCount++;
++            }
++        }
++    }
++    if (markerCount > 4) {
++        throw new Error(`[agent-llm] cache_control breakpoint cap exceeded: ${markerCount}>4 markers in request`);
++    }
++    const response = await sdkClient.messages.create(params);
++    return {
++        content: response.content.map(mapContentBlock),
++        usage: mapUsage(response.usage),
++        stopReason: mapStopReason(response.stop_reason),
++    };
++}
++// ── Factory ───────────────────────────────────────────────────────────────────
++export function createAnthropic(opts) {
++    const authClient = opts.authClient;
++    const authResult = resolveAuth({ apiKey: opts.apiKey, credentialsPath: opts.credentialsPath }, authClient);
++    const authMode = authResult.mode;
++    // For api-key mode: build SDK client once (stable)
++    const apiKeySdkClient = authResult.mode === 'api-key' ? new Anthropic({ apiKey: authResult.apiKey }) : null;
++    const client = {
++        provider: 'anthropic',
++        auth: authMode,
++        model: { id: opts.model, tier: opts.tier },
++        with(overrides) {
++            return createAnthropic({
++                ...opts,
++                model: overrides.model ?? opts.model,
++                tier: overrides.tier ?? opts.tier,
++            });
++        },
++        async chat(req) {
++            if (authResult.mode === 'subscription') {
++                return chatWithRefresh(req, opts, authResult, (sdk, r) => executeChatRequest(sdk, r, opts.model));
++            }
++            // api-key mode — simple single call
++            return executeChatRequest(apiKeySdkClient, req, opts.model);
++        },
++        async *stream(req) {
++            // Use chat() internally for p2/p3 — real streaming optimization is post-MVP
++            const resp = await client.chat(req);
++            for (const block of resp.content) {
++                if (block.type === 'text') {
++                    yield { type: 'text', delta: block.text };
++                }
++                else if (block.type === 'tool_use') {
++                    yield { type: 'tool_use', id: block.id, name: block.name, input: block.input };
++                }
++            }
++            yield { type: 'usage', usage: resp.usage };
++            yield { type: 'stop', stopReason: resp.stopReason };
++        },
++        cacheControl(block) {
++            if (block.type === 'text') {
++                return { ...block, cacheControl: { type: 'ephemeral' } };
++            }
++            return block;
++        },
++    };
++    return client;
++}
+diff --git a/dist/cache.d.ts b/dist/cache.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..75c51ce9ddbd928ca58c388b8ec5e2f23e441ff5
+--- /dev/null
++++ b/dist/cache.d.ts
+@@ -0,0 +1,7 @@
++import type { ContentBlock } from './client.js';
++/**
++ * Marks a TextBlock or ToolResultBlock with `cache_control: ephemeral`.
++ * Returns a NEW object (no in-place mutation). Identity for other block types
++ * (e.g., `tool_use`) which Anthropic does not cache-anchor.
++ */
++export declare function applyEphemeral(block: ContentBlock): ContentBlock;
+diff --git a/dist/cache.js b/dist/cache.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..36572f98d3eb42868efe12744878bc6d5e890ad9
+--- /dev/null
++++ b/dist/cache.js
+@@ -0,0 +1,17 @@
++/**
++ * Marks a TextBlock or ToolResultBlock with `cache_control: ephemeral`.
++ * Returns a NEW object (no in-place mutation). Identity for other block types
++ * (e.g., `tool_use`) which Anthropic does not cache-anchor.
++ */
++export function applyEphemeral(block) {
++    if (block.type === 'text') {
++        return { ...block, cacheControl: { type: 'ephemeral' } };
++    }
++    if (block.type === 'tool_result') {
++        return {
++            ...block,
++            cacheControl: { type: 'ephemeral' },
++        };
++    }
++    return block;
++}
+diff --git a/dist/client.d.ts b/dist/client.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d5d1e2da788c7b6762bd16e21430d6fc6328bde
+--- /dev/null
++++ b/dist/client.d.ts
+@@ -0,0 +1,110 @@
++export type Tier = 'routine' | 'architect';
++export type AuthMode = 'api-key' | 'subscription';
++export type LLMProvider = 'anthropic' | 'openai' | 'azure-foundry' | 'fake';
++/** Anthropic prompt-cache marker. `ttl` defaults to '5m' when omitted. */
++export interface CacheControl {
++    type: 'ephemeral';
++    ttl?: '5m' | '1h';
++}
++export interface TextBlock {
++    type: 'text';
++    text: string;
++    cacheControl?: CacheControl;
++}
++export interface ToolUseBlock {
++    type: 'tool_use';
++    id: string;
++    name: string;
++    input: unknown;
++}
++export interface ToolResultBlock {
++    type: 'tool_result';
++    tool_use_id: string;
++    content: string;
++    cacheControl?: CacheControl;
++}
++export type ContentBlock = TextBlock | ToolUseBlock | ToolResultBlock;
++export interface Message {
++    role: 'system' | 'user' | 'assistant' | 'tool';
++    content: string | ContentBlock[];
++    cacheControl?: CacheControl;
++}
++export interface ToolSpec {
++    name: string;
++    description: string;
++    inputSchema: object;
++    cacheControl?: CacheControl;
++}
++export interface ChatRequest {
++    messages: Message[];
++    tools?: ToolSpec[];
++    maxTokens?: number;
++}
++export interface Usage {
++    inputTokens: number;
++    outputTokens: number;
++    cacheReadTokens?: number;
++    cacheCreationTokens?: number;
++}
++export interface ChatResponse {
++    content: ContentBlock[];
++    usage: Usage;
++    stopReason: 'end_turn' | 'tool_use' | 'max_tokens' | 'stop_sequence';
++}
++export type StreamEvent = {
++    type: 'text';
++    delta: string;
++} | {
++    type: 'tool_use';
++    id: string;
++    name: string;
++    input: unknown;
++} | {
++    type: 'usage';
++    usage: Usage;
++} | {
++    type: 'stop';
++    stopReason: ChatResponse['stopReason'];
++};
++export interface LLMClient {
++    readonly provider: LLMProvider;
++    readonly auth: AuthMode;
++    readonly model: {
++        id: string;
++        tier: Tier;
++    };
++    with(opts: {
++        tier?: Tier;
++        model?: string;
++    }): LLMClient;
++    chat(req: ChatRequest): Promise<ChatResponse>;
++    stream(req: ChatRequest): AsyncIterable<StreamEvent>;
++    cacheControl(block: ContentBlock): ContentBlock;
++}
++export interface AnthropicOpts {
++    apiKey?: string;
++    credentialsPath?: string;
++    model: string;
++    tier: Tier;
++    /** Injectable AuthClient for testing. Uses filesystem-based client by default. */
++    authClient?: {
++        readCredentials(path: string): unknown;
++        refresh(refreshToken: string): Promise<string | null>;
++    };
++}
++export interface OpenAIOpts {
++    apiKey: string;
++    baseUrl?: string;
++    model: string;
++    tier: Tier;
++}
++export interface FakeOpts {
++    responses?: StreamEvent[][];
++}
++export interface FoundryOpts {
++    endpoint?: string;
++    apiKey?: string;
++    deploymentName?: string;
++    model?: string;
++    tier?: Tier;
++}
+diff --git a/dist/client.js b/dist/client.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..cb0ff5c3b541f646105198ee23ac0fc3d805023e
+--- /dev/null
++++ b/dist/client.js
+@@ -0,0 +1 @@
++export {};
+diff --git a/dist/fake.d.ts b/dist/fake.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1ad79f73a207750cf20d0535f80fe6c4a48687eb
+--- /dev/null
++++ b/dist/fake.d.ts
+@@ -0,0 +1,2 @@
++import type { LLMClient, FakeOpts } from './client.js';
++export declare function createFake(opts?: FakeOpts): LLMClient;
+diff --git a/dist/fake.js b/dist/fake.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..1d913f4649c84863c116491c5f3eb4ec9f889b00
+--- /dev/null
++++ b/dist/fake.js
+@@ -0,0 +1,57 @@
++const DEFAULT_USAGE = { inputTokens: 10, outputTokens: 20 };
++const DEFAULT_MODEL = 'fake-1';
++const DEFAULT_TIER = 'routine';
++export function createFake(opts = {}) {
++    const responses = opts.responses ? [...opts.responses] : [];
++    function nextResponse() {
++        return responses.shift() ?? [
++            { type: 'text', delta: 'Hello from FakeProvider' },
++            { type: 'usage', usage: DEFAULT_USAGE },
++            { type: 'stop', stopReason: 'end_turn' },
++        ];
++    }
++    const client = {
++        provider: 'fake',
++        auth: 'api-key',
++        model: { id: DEFAULT_MODEL, tier: DEFAULT_TIER },
++        with(overrides) {
++            const next = createFake({ responses: [...responses] });
++            return Object.assign(next, {
++                model: {
++                    id: overrides.model ?? client.model.id,
++                    tier: overrides.tier ?? client.model.tier,
++                },
++            });
++        },
++        async chat(req) {
++            const content = [];
++            let usage = DEFAULT_USAGE;
++            let stopReason = 'end_turn';
++            for await (const ev of client.stream(req)) {
++                if (ev.type === 'text') {
++                    content.push({ type: 'text', text: ev.delta });
++                }
++                else if (ev.type === 'tool_use') {
++                    content.push({ type: 'tool_use', id: ev.id, name: ev.name, input: ev.input });
++                }
++                else if (ev.type === 'usage') {
++                    usage = ev.usage;
++                }
++                else if (ev.type === 'stop') {
++                    stopReason = ev.stopReason;
++                }
++            }
++            return { content, usage, stopReason };
++        },
++        async *stream(_req) {
++            const events = nextResponse();
++            for (const ev of events) {
++                yield ev;
++            }
++        },
++        cacheControl(block) {
++            return block;
++        },
++    };
++    return client;
++}
+diff --git a/dist/foundry.d.ts b/dist/foundry.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c20276231ca55e0c5f9af33e3cdec7608d6d8b6e
+--- /dev/null
++++ b/dist/foundry.d.ts
+@@ -0,0 +1,2 @@
++import type { LLMClient, FoundryOpts } from './client.js';
++export declare function createFoundry(factoryOpts?: FoundryOpts): LLMClient;
+diff --git a/dist/foundry.js b/dist/foundry.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..14415878735f18c20113da6a3990558bf0a0c0a8
+--- /dev/null
++++ b/dist/foundry.js
+@@ -0,0 +1,218 @@
++import { createAzure } from '@ai-sdk/azure';
++import { generateText, streamText, jsonSchema, tool } from 'ai';
++// ── Helpers ───────────────────────────────────────────────────────────────────
++function extractResourceName(endpoint) {
++    const url = new URL(endpoint);
++    const parts = url.hostname.split('.');
++    if (parts.length >= 3 && parts[1] === 'openai' && parts[2] === 'azure') {
++        return parts[0];
++    }
++    throw new Error(`[agent-llm/foundry] Invalid Azure endpoint: ${endpoint}. ` +
++        `Expected: https://{resource}.openai.azure.com/`);
++}
++function mapUsage(raw) {
++    return { inputTokens: raw.promptTokens, outputTokens: raw.completionTokens };
++}
++function mapStopReason(raw) {
++    if (raw === 'tool-calls' || raw === 'tool_calls')
++        return 'tool_use';
++    if (raw === 'length')
++        return 'max_tokens';
++    return 'end_turn';
++}
++function buildMessages(messages) {
++    return messages.map((msg) => {
++        if (typeof msg.content === 'string') {
++            return { role: msg.role, content: msg.content };
++        }
++        const blocks = msg.content;
++        if (msg.role === 'system' || msg.role === 'user') {
++            const text = blocks
++                .filter((b) => b.type === 'text')
++                .map((b) => b.text)
++                .join('');
++            return { role: msg.role, content: text };
++        }
++        if (msg.role === 'tool') {
++            const parts = blocks
++                .filter((b) => b.type === 'tool_result')
++                .map((b) => {
++                const tr = b;
++                return { type: 'tool-result', toolCallId: tr.tool_use_id, result: tr.content };
++            });
++            return { role: 'tool', content: parts };
++        }
++        // assistant
++        const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('');
++        const toolCalls = blocks
++            .filter((b) => b.type === 'tool_use')
++            .map((b) => ({ type: 'tool-call', toolCallId: b.id, toolName: b.name, args: b.input }));
++        if (toolCalls.length > 0) {
++            return {
++                role: 'assistant',
++                content: [...(text ? [{ type: 'text', text }] : []), ...toolCalls],
++            };
++        }
++        return { role: 'assistant', content: text };
++    });
++}
++function buildVercelTools(specs) {
++    return Object.fromEntries(specs.map((spec) => [
++        spec.name,
++        tool({
++            description: spec.description,
++            parameters: jsonSchema(spec.inputSchema),
++        }),
++    ]));
++}
++// ── Rate-limit helpers (ported from foundry-vercel.service.ts) ────────────────
++function isRateLimitError(error) {
++    const err = error;
++    const msg = (typeof err?.['message'] === 'string' ? err['message'] : '').toLowerCase();
++    const code = err?.['status'] ?? err?.['statusCode'] ?? err?.['code'];
++    return (msg.includes('rate limit') ||
++        msg.includes('rate_limit') ||
++        msg.includes('too many requests') ||
++        code === 429 ||
++        code === '429');
++}
++function extractRetryAfter(error) {
++    const err = error;
++    const headers = err?.['response']?.['headers'] ??
++        err?.['headers'];
++    const header = headers?.['retry-after'] ?? headers?.['Retry-After'];
++    if (header) {
++        const n = parseInt(header, 10);
++        if (!isNaN(n))
++            return n;
++    }
++    const msg = typeof err?.['message'] === 'string' ? err['message'] : '';
++    const match = msg.match(/retry after (\d+)\s*(?:second|sec)/i);
++    if (match?.[1]) {
++        const n = parseInt(match[1], 10);
++        if (!isNaN(n))
++            return n;
++    }
++    return null;
++}
++// BASE_DELAY_MS is intentionally small so rate-limit retry tests don't hang.
++const MAX_RETRIES = 3;
++const BASE_DELAY_MS = 50;
++async function withRetry(fn) {
++    let lastError;
++    for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
++        try {
++            return await fn();
++        }
++        catch (err) {
++            if (!isRateLimitError(err))
++                throw err;
++            lastError = err;
++            const retryAfterSecs = extractRetryAfter(err);
++            const delay = retryAfterSecs != null
++                ? retryAfterSecs * 1000
++                : BASE_DELAY_MS * Math.pow(2, attempt);
++            await new Promise((r) => setTimeout(r, delay));
++        }
++    }
++    throw lastError;
++}
++// ── Factory ───────────────────────────────────────────────────────────────────
++export function createFoundry(factoryOpts = {}) {
++    const endpoint = factoryOpts.endpoint ?? process.env['AZURE_AI_FOUNDRY_ENDPOINT'];
++    const apiKey = factoryOpts.apiKey ?? process.env['AZURE_AI_FOUNDRY_API_KEY'];
++    if (!endpoint) {
++        throw new Error('[agent-llm/foundry] AZURE_AI_FOUNDRY_ENDPOINT is required. ' +
++            'Set the env var or pass endpoint to createFoundry().');
++    }
++    if (!apiKey) {
++        throw new Error('[agent-llm/foundry] AZURE_AI_FOUNDRY_API_KEY is required. ' +
++            'Set the env var or pass apiKey to createFoundry().');
++    }
++    const resourceName = extractResourceName(endpoint);
++    // `model` is an OpenAI/Anthropic-style alias for `deploymentName` — lets callers use a
++    // familiar key without learning the Azure-specific name.
++    const deploymentName = factoryOpts.deploymentName ?? factoryOpts.model ?? process.env['AZURE_AI_FOUNDRY_DEPLOYMENT_NAME'];
++    if (!deploymentName) {
++        throw new Error('[agent-llm/foundry] deploymentName is required. ' +
++            'Set AZURE_AI_FOUNDRY_DEPLOYMENT_NAME env var or pass deploymentName to createFoundry().');
++    }
++    const tier = factoryOpts.tier ?? 'routine';
++    const azure = createAzure({ resourceName, apiKey });
++    const opts = { deploymentName, tier, endpoint, apiKey, resourceName };
++    const client = {
++        provider: 'azure-foundry',
++        auth: 'api-key',
++        model: { id: deploymentName, tier },
++        with(overrides) {
++            return createFoundry({
++                ...factoryOpts,
++                deploymentName: overrides.model ?? opts.deploymentName,
++                tier: overrides.tier ?? opts.tier,
++                endpoint,
++                apiKey,
++            });
++        },
++        async chat(req) {
++            const messages = buildMessages(req.messages);
++            const tools = req.tools && req.tools.length > 0 ? buildVercelTools(req.tools) : undefined;
++            const result = await withRetry(() => generateText({
++                model: azure(deploymentName),
++                messages: messages,
++                ...(tools ? { tools, maxSteps: 1 } : {}),
++                maxTokens: req.maxTokens ?? 4096,
++            }));
++            const content = [];
++            if (result.text) {
++                content.push({ type: 'text', text: result.text });
++            }
++            for (const tc of (result.toolCalls ?? [])) {
++                content.push({
++                    type: 'tool_use',
++                    id: tc.toolCallId,
++                    name: tc.toolName,
++                    input: tc.args,
++                });
++            }
++            return {
++                content,
++                usage: mapUsage(result.usage ?? { promptTokens: 0, completionTokens: 0 }),
++                stopReason: mapStopReason(result.finishReason),
++            };
++        },
++        async *stream(req) {
++            const messages = buildMessages(req.messages);
++            const tools = req.tools && req.tools.length > 0 ? buildVercelTools(req.tools) : undefined;
++            const result = streamText({
++                model: azure(deploymentName),
++                messages: messages,
++                ...(tools ? { tools, maxSteps: 1 } : {}),
++                maxTokens: req.maxTokens ?? 4096,
++            });
++            let usageEmitted = false;
++            for await (const chunk of result.fullStream) {
++                if (chunk.type === 'text-delta') {
++                    yield { type: 'text', delta: chunk.textDelta };
++                }
++                else if (chunk.type === 'tool-call') {
++                    yield { type: 'tool_use', id: chunk.toolCallId, name: chunk.toolName, input: chunk.args };
++                }
++                else if (chunk.type === 'finish') {
++                    const fin = chunk;
++                    if (fin.usage && !usageEmitted) {
++                        usageEmitted = true;
++                        yield { type: 'usage', usage: mapUsage(fin.usage) };
++                    }
++                    yield { type: 'stop', stopReason: mapStopReason(fin.finishReason) };
++                }
++            }
++            if (!usageEmitted) {
++                yield { type: 'usage', usage: { inputTokens: 0, outputTokens: 0 } };
++            }
++        },
++        cacheControl(block) {
++            return block;
++        },
++    };
++    return client;
++}
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..db01fe6ad095d350d90415966b83bac25d338361
+--- /dev/null
++++ b/dist/index.d.ts
+@@ -0,0 +1,12 @@
++export type { Tier, AuthMode, LLMProvider, CacheControl, TextBlock, ToolUseBlock, ToolResultBlock, ContentBlock, Message, ToolSpec, ChatRequest, Usage, ChatResponse, StreamEvent, LLMClient, AnthropicOpts, OpenAIOpts, FakeOpts, FoundryOpts, } from './client.js';
++export { applyEphemeral } from './cache.js';
++export { toAnthropicTool, toOpenAITool } from './tools.js';
++export type { AnthropicTool, OpenAITool } from './tools.js';
++export { createFake } from './fake.js';
++export { createAnthropic } from './anthropic.js';
++export { AuthConfigError } from './anthropic-auth.js';
++export type { AuthClient, Credentials, AuthResult } from './anthropic-auth.js';
++export { createOpenAI } from './openai.js';
++export { createFoundry } from './foundry.js';
++export type { ModelProfile } from './model-profiles.js';
++export { lookupProfile, registerProfile } from './model-profiles.js';
+diff --git a/dist/index.js b/dist/index.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..c765359f8bd33a7160238c35a76455113da840ab
+--- /dev/null
++++ b/dist/index.js
+@@ -0,0 +1,8 @@
++export { applyEphemeral } from './cache.js';
++export { toAnthropicTool, toOpenAITool } from './tools.js';
++export { createFake } from './fake.js';
++export { createAnthropic } from './anthropic.js';
++export { AuthConfigError } from './anthropic-auth.js';
++export { createOpenAI } from './openai.js';
++export { createFoundry } from './foundry.js';
++export { lookupProfile, registerProfile } from './model-profiles.js';
+diff --git a/dist/model-profiles.d.ts b/dist/model-profiles.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b20de8fccfd836b42698e0d2ddd038b14626bd6d
+--- /dev/null
++++ b/dist/model-profiles.d.ts
+@@ -0,0 +1,28 @@
++/**
++ * ModelProfile — per-model context limits and billing rates.
++ * Single source of truth for @ai-craft packages.
++ */
++export interface ModelProfile {
++    id: string;
++    /** Maximum input context window (tokens). */
++    maxInputTokens: number;
++    /** Maximum output tokens per response. */
++    maxOutputTokens: number;
++    /** Soft cap on tools per call; callers may enforce or ignore. */
++    maxToolsPerCall: number;
++    /** USD per 1 M fresh input tokens. */
++    inUsdPerMtok: number;
++    /** USD per 1 M output tokens. */
++    outUsdPerMtok: number;
++}
++/**
++ * Look up a ModelProfile by model id.
++ * Returns the matching profile if known; otherwise falls back to the Sonnet
++ * profile and emits one console.warn per process per unique unknown id.
++ */
++export declare function lookupProfile(id?: string): ModelProfile;
++/**
++ * Register a custom ModelProfile at runtime.
++ * Overwrites any existing profile with the same id (including built-ins).
++ */
++export declare function registerProfile(profile: ModelProfile): void;
+diff --git a/dist/model-profiles.js b/dist/model-profiles.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..af39e45cdc6aa396e703396e819af903aed2777b
+--- /dev/null
++++ b/dist/model-profiles.js
+@@ -0,0 +1,36 @@
++const PROFILES = new Map([
++    ['claude-sonnet-4-5', { id: 'claude-sonnet-4-5', maxInputTokens: 200_000, maxOutputTokens: 8_192, maxToolsPerCall: 128, inUsdPerMtok: 3, outUsdPerMtok: 15 }],
++    ['claude-sonnet-4-6', { id: 'claude-sonnet-4-6', maxInputTokens: 200_000, maxOutputTokens: 8_192, maxToolsPerCall: 128, inUsdPerMtok: 3, outUsdPerMtok: 15 }],
++    ['claude-opus-4-7', { id: 'claude-opus-4-7', maxInputTokens: 200_000, maxOutputTokens: 8_192, maxToolsPerCall: 128, inUsdPerMtok: 15, outUsdPerMtok: 75 }],
++    ['claude-haiku-4-5-20251001', { id: 'claude-haiku-4-5-20251001', maxInputTokens: 200_000, maxOutputTokens: 8_192, maxToolsPerCall: 128, inUsdPerMtok: 0.8, outUsdPerMtok: 4 }],
++]);
++const FALLBACK_PROFILE = PROFILES.get('claude-sonnet-4-6');
++/**
++ * Module-level dedup set: warn at most once per process per unknown model id.
++ */
++const _warnedUnknownModels = new Set();
++/**
++ * Look up a ModelProfile by model id.
++ * Returns the matching profile if known; otherwise falls back to the Sonnet
++ * profile and emits one console.warn per process per unique unknown id.
++ */
++export function lookupProfile(id) {
++    if (id !== undefined) {
++        const p = PROFILES.get(id);
++        if (p)
++            return p;
++        if (!_warnedUnknownModels.has(id)) {
++            _warnedUnknownModels.add(id);
++            // eslint-disable-next-line no-console
++            console.warn(`[agent-llm/model-profiles] unknown model "${id}" — falling back to Sonnet rates ($3/$15 per Mtok). Costs may be UNDERESTIMATED if the actual model is more expensive (e.g., Opus is 5×).`);
++        }
++    }
++    return FALLBACK_PROFILE;
++}
++/**
++ * Register a custom ModelProfile at runtime.
++ * Overwrites any existing profile with the same id (including built-ins).
++ */
++export function registerProfile(profile) {
++    PROFILES.set(profile.id, profile);
++}
+diff --git a/dist/openai.d.ts b/dist/openai.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec216b22e3007d2072e15a950acf6998df842083
+--- /dev/null
++++ b/dist/openai.d.ts
+@@ -0,0 +1,2 @@
++import type { LLMClient, OpenAIOpts } from './client.js';
++export declare function createOpenAI(opts: OpenAIOpts): LLMClient;
+diff --git a/dist/openai.js b/dist/openai.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..8ebf4103251703f7430af313eb51908f4e3a1c7d
+--- /dev/null
++++ b/dist/openai.js
+@@ -0,0 +1,191 @@
++import OpenAI from 'openai';
++import { toOpenAITool } from './tools.js';
++// ── Usage mapping ──────────────────────────────────────────────────────────────
++function mapUsage(raw) {
++    const usage = {
++        inputTokens: raw.prompt_tokens,
++        outputTokens: raw.completion_tokens,
++    };
++    const cached = raw.prompt_tokens_details?.cached_tokens;
++    if (cached != null && cached > 0) {
++        usage.cacheReadTokens = cached;
++    }
++    return usage;
++}
++// ── Stop reason mapping ────────────────────────────────────────────────────────
++function mapStopReason(raw) {
++    if (raw === 'tool_calls')
++        return 'tool_use';
++    if (raw === 'length')
++        return 'max_tokens';
++    return 'end_turn';
++}
++function buildMessages(messages) {
++    const result = [];
++    for (const msg of messages) {
++        if (msg.role === 'system') {
++            const text = typeof msg.content === 'string'
++                ? msg.content
++                : msg.content
++                    .filter((b) => b.type === 'text')
++                    .map((b) => b.text)
++                    .join('');
++            result.push({ role: 'system', content: text });
++            continue;
++        }
++        if (msg.role === 'tool') {
++            // Each ToolResultBlock becomes one OpenAI 'tool' message.
++            if (typeof msg.content === 'string') {
++                throw new Error('[agent-llm/openai] tool-role message has string content; expected ContentBlock[] with tool_result blocks');
++            }
++            for (const block of msg.content) {
++                if (block.type === 'tool_result') {
++                    result.push({
++                        role: 'tool',
++                        tool_call_id: block.tool_use_id,
++                        content: block.content,
++                    });
++                }
++            }
++            continue;
++        }
++        if (msg.role === 'user') {
++            const text = typeof msg.content === 'string'
++                ? msg.content
++                : msg.content
++                    .filter((b) => b.type === 'text')
++                    .map((b) => b.text)
++                    .join('');
++            result.push({ role: 'user', content: text });
++            continue;
++        }
++        if (msg.role === 'assistant') {
++            if (typeof msg.content === 'string') {
++                result.push({ role: 'assistant', content: msg.content });
++                continue;
++            }
++            // ContentBlock[] — check for tool_use blocks
++            const toolCalls = [];
++            let textContent = '';
++            for (const block of msg.content) {
++                if (block.type === 'text') {
++                    textContent += block.text;
++                }
++                else if (block.type === 'tool_use') {
++                    toolCalls.push({
++                        id: block.id,
++                        type: 'function',
++                        function: {
++                            name: block.name,
++                            arguments: block.input !== undefined ? JSON.stringify(block.input) : '{}',
++                        },
++                    });
++                }
++                // tool_result in assistant role: skip (shouldn't occur per protocol)
++            }
++            if (toolCalls.length > 0) {
++                result.push({
++                    role: 'assistant',
++                    content: textContent || null,
++                    tool_calls: toolCalls,
++                });
++            }
++            else {
++                result.push({ role: 'assistant', content: textContent });
++            }
++            continue;
++        }
++    }
++    return result;
++}
++// ── Response content mapping (OpenAI response → our ContentBlock[]) ───────────
++function mapResponseContent(message) {
++    const content = [];
++    if (message.content) {
++        content.push({ type: 'text', text: message.content });
++    }
++    if (message.tool_calls) {
++        for (const tc of message.tool_calls) {
++            // Only 'function' type tool calls have a `function` property.
++            if (tc.type !== 'function')
++                continue;
++            let input;
++            try {
++                input = JSON.parse(tc.function.arguments);
++            }
++            catch {
++                input = tc.function.arguments;
++            }
++            content.push({
++                type: 'tool_use',
++                id: tc.id,
++                name: tc.function.name,
++                input,
++            });
++        }
++    }
++    return content;
++}
++// ── Core chat implementation ───────────────────────────────────────────────────
++async function executeChat(sdkClient, req, model) {
++    const messages = buildMessages(req.messages);
++    const params = {
++        model,
++        max_tokens: req.maxTokens ?? 1024,
++        messages: messages,
++    };
++    if (req.tools && req.tools.length > 0) {
++        params.tools = req.tools.map(toOpenAITool);
++    }
++    const response = await sdkClient.chat.completions.create(params);
++    const choice = response.choices[0];
++    if (!choice) {
++        throw new Error('[agent-llm/openai] API returned empty choices array');
++    }
++    const messageContent = mapResponseContent(choice.message);
++    const usage = mapUsage(response.usage ?? { prompt_tokens: 0, completion_tokens: 0 });
++    const stopReason = mapStopReason(choice.finish_reason);
++    return { content: messageContent, usage, stopReason };
++}
++// ── Factory ───────────────────────────────────────────────────────────────────
++export function createOpenAI(opts) {
++    const sdkClient = new OpenAI({
++        apiKey: opts.apiKey,
++        ...(opts.baseUrl ? { baseURL: opts.baseUrl } : {}),
++    });
++    const client = {
++        provider: 'openai',
++        auth: 'api-key',
++        model: { id: opts.model, tier: opts.tier },
++        with(overrides) {
++            return createOpenAI({
++                ...opts,
++                model: overrides.model ?? opts.model,
++                tier: overrides.tier ?? opts.tier,
++            });
++        },
++        async chat(req) {
++            return executeChat(sdkClient, req, opts.model);
++        },
++        async *stream(req) {
++            // Fake-stream approach: use chat() internally (same pattern as anthropic.ts).
++            const resp = await client.chat(req);
++            for (const block of resp.content) {
++                if (block.type === 'text') {
++                    yield { type: 'text', delta: block.text };
++                }
++                else if (block.type === 'tool_use') {
++                    yield { type: 'tool_use', id: block.id, name: block.name, input: block.input };
++                }
++            }
++            yield { type: 'usage', usage: resp.usage };
++            yield { type: 'stop', stopReason: resp.stopReason };
++        },
++        cacheControl(block) {
++            // No-op for OpenAI-compatible endpoints: strip cache markers before sending,
++            // return block unchanged so callers don't break.
++            return block;
++        },
++    };
++    return client;
++}
+diff --git a/dist/testing/contract.d.ts b/dist/testing/contract.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..334bce9feb5ac31d6ea8d6748bc89e23aa402a95
+--- /dev/null
++++ b/dist/testing/contract.d.ts
+@@ -0,0 +1,24 @@
++/**
++ * Shared LLMClient contract test suite (A4).
++ *
++ * Verifies the structural and behavioural contract that every LLMClient
++ * implementation must satisfy:
++ *   - provider/auth/model properties are strings
++ *   - chat() returns the correct ChatResponse shape
++ *   - stream() is an async-iterable emitting text, usage, and stop events
++ *   - with({tier}) and with({model}) return a new client with the override applied
++ *   - cacheControl() returns a ContentBlock
++ *
++ * Usage: import in each provider spec and call inside a describe block.
++ *
++ *   import { runLLMClientContract } from './testing/contract.js';
++ *
++ *   describe('LLMClient contract', () => {
++ *     runLLMClientContract('openai', () => createOpenAI({ ... }));
++ *   });
++ *
++ * The contract deliberately does NOT make real network calls — it relies on
++ * mocks already set up by the enclosing spec file.
++ */
++import type { LLMClient } from '../client.js';
++export declare function runLLMClientContract(label: string, makeClient: () => LLMClient): void;
+diff --git a/dist/testing/contract.js b/dist/testing/contract.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..b972c1dcb91aae18a4ddb0efaaef4fee4d5c0dc8
+--- /dev/null
++++ b/dist/testing/contract.js
+@@ -0,0 +1,73 @@
++/**
++ * Shared LLMClient contract test suite (A4).
++ *
++ * Verifies the structural and behavioural contract that every LLMClient
++ * implementation must satisfy:
++ *   - provider/auth/model properties are strings
++ *   - chat() returns the correct ChatResponse shape
++ *   - stream() is an async-iterable emitting text, usage, and stop events
++ *   - with({tier}) and with({model}) return a new client with the override applied
++ *   - cacheControl() returns a ContentBlock
++ *
++ * Usage: import in each provider spec and call inside a describe block.
++ *
++ *   import { runLLMClientContract } from './testing/contract.js';
++ *
++ *   describe('LLMClient contract', () => {
++ *     runLLMClientContract('openai', () => createOpenAI({ ... }));
++ *   });
++ *
++ * The contract deliberately does NOT make real network calls — it relies on
++ * mocks already set up by the enclosing spec file.
++ */
++import { it, expect } from 'vitest';
++export function runLLMClientContract(label, makeClient) {
++    it(`[${label}] provider, auth, model are strings`, () => {
++        const client = makeClient();
++        expect(typeof client.provider).toBe('string');
++        expect(typeof client.auth).toBe('string');
++        expect(typeof client.model.id).toBe('string');
++        expect(typeof client.model.tier).toBe('string');
++    });
++    it(`[${label}] chat() returns correct ChatResponse shape`, async () => {
++        const client = makeClient();
++        const resp = await client.chat({
++            messages: [{ role: 'user', content: 'hello' }],
++        });
++        expect(Array.isArray(resp.content)).toBe(true);
++        expect(typeof resp.usage.inputTokens).toBe('number');
++        expect(typeof resp.usage.outputTokens).toBe('number');
++        expect(typeof resp.stopReason).toBe('string');
++    });
++    it(`[${label}] stream() is async-iterable emitting text, usage, stop events`, async () => {
++        const client = makeClient();
++        const events = [];
++        for await (const ev of client.stream({
++            messages: [{ role: 'user', content: 'hello' }],
++        })) {
++            events.push(ev);
++        }
++        const types = events.map((e) => e.type);
++        expect(types).toContain('text');
++        expect(types).toContain('usage');
++        expect(types).toContain('stop');
++    });
++    it(`[${label}] with({tier}) returns a new client with updated tier`, () => {
++        const client = makeClient();
++        const updated = client.with({ tier: 'architect' });
++        expect(updated.model.tier).toBe('architect');
++        expect(updated.provider).toBe(client.provider);
++    });
++    it(`[${label}] with({model}) returns a new client with updated model id`, () => {
++        const client = makeClient();
++        const updated = client.with({ model: 'contract-test-model' });
++        expect(updated.model.id).toBe('contract-test-model');
++    });
++    it(`[${label}] cacheControl() returns a ContentBlock`, () => {
++        const client = makeClient();
++        const block = { type: 'text', text: 'hello' };
++        const result = client.cacheControl(block);
++        expect(result).toBeDefined();
++        expect(typeof result.type).toBe('string');
++    });
++}
+diff --git a/dist/tools.d.ts b/dist/tools.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e987be05734ec8082f91dcb2280bd63a2edd69f5
+--- /dev/null
++++ b/dist/tools.d.ts
+@@ -0,0 +1,20 @@
++import type { ToolSpec } from './client.js';
++export interface AnthropicTool {
++    name: string;
++    description: string;
++    input_schema: {
++        type: 'object';
++        properties: object;
++        required?: string[];
++    };
++}
++export interface OpenAITool {
++    type: 'function';
++    function: {
++        name: string;
++        description: string;
++        parameters: object;
++    };
++}
++export declare function toAnthropicTool(spec: ToolSpec): AnthropicTool;
++export declare function toOpenAITool(spec: ToolSpec): OpenAITool;
+diff --git a/dist/tools.js b/dist/tools.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..7c40c5cbc211741ae04a3ca09a85f244a62af4e9
+--- /dev/null
++++ b/dist/tools.js
+@@ -0,0 +1,17 @@
++export function toAnthropicTool(spec) {
++    return {
++        name: spec.name,
++        description: spec.description,
++        input_schema: spec.inputSchema,
++    };
++}
++export function toOpenAITool(spec) {
++    return {
++        type: 'function',
++        function: {
++            name: spec.name,
++            description: spec.description,
++            parameters: spec.inputSchema,
++        },
++    };
++}
+diff --git a/index.d.ts b/index.d.ts
+index 986a1a2b96826e337b9e58043b5212be06c2091e..f36e3279ecb80ce20f56cc9bd71f1cd0ddc69f42 100644
+--- a/index.d.ts
++++ b/index.d.ts
+@@ -1,11 +1,3 @@
+-// Dev-mode type-only shim.
+-//
+-// `package.json` declares `types: "./index.d.ts"` so consumers symlinked to
+-// this source folder (via pnpm workspace) can resolve types without
+-// requiring a build first. The published package (under `dist/`) ships a
+-// flat `index.d.ts` generated by tsc; this file mirrors that surface for
+-// in-monorepo consumers.
+-//
+-// Pure re-export, no runtime — `.d.ts` so tsc never tries to compile this
+-// file as part of any consumer's build.
+-export * from './src/index.js';
++// ORBITAL PATCH (temporary, via pnpm patch): see ./index.js for rationale.
++// Type-only re-export of the locally-compiled './dist/index.d.ts'.
++export * from './dist/index.js';
+diff --git a/index.js b/index.js
+index 2d7d9e8d555d071c50e24166ca8a62258c0dfd46..e00d76c150802795a20779cc4eff5550084d1adb 100644
+--- a/index.js
++++ b/index.js
+@@ -1,6 +1,8 @@
+-// Dev-mode runtime shim. See ./index.d.ts for the type-only counterpart.
+-// Re-exports the source entry point so workspace consumers can `import`
+-// the package without requiring a build first. The published package
+-// (dist/...) emits a real `index.js` from tsc; this file plays the same
+-// role inside the monorepo's symlinked workspace.
+-export * from './src/index.js';
++// ORBITAL PATCH (temporary, via pnpm patch): the published dev-mode shim
++// re-exported './src/index.js', which does not exist in the published
++// tarball (only './src/index.ts' ships). This file now re-exports the
++// package's own './src/index.ts' compiled locally by this patch (with the
++// package's own tsconfig.lib.json settings, module=NodeNext) into
++// './dist/index.js'. Remove this patch once ai-craft republishes a real
++// build. See docs/decisions/0001-runtime-and-reuse.md.
++export * from './dist/index.js';

@@ -1,0 +1,1533 @@
+diff --git a/dist/adapters/agent-loop.d.ts b/dist/adapters/agent-loop.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..661baa0f179c343e1f53ed7389e6541b867770fd
+--- /dev/null
++++ b/dist/adapters/agent-loop.d.ts
+@@ -0,0 +1,13 @@
++import type { AgentRunEvent } from '../core/types.js';
++interface LoopEventLike {
++    kind?: string;
++    type?: string;
++    usage?: {
++        input_tokens?: number;
++        output_tokens?: number;
++    };
++    model?: string;
++    runId?: string;
++}
++export declare function mapLoopEvent(event: LoopEventLike, provider?: string): AgentRunEvent | null;
++export {};
+diff --git a/dist/adapters/agent-loop.js b/dist/adapters/agent-loop.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..fdde73af440a3421d767b9988fc0cb39ecea9d67
+--- /dev/null
++++ b/dist/adapters/agent-loop.js
+@@ -0,0 +1,22 @@
++export function mapLoopEvent(event, provider = 'agent-loop') {
++    const discriminant = event.kind ?? event.type;
++    if (discriminant !== 'usage')
++        return null;
++    const input = event.usage?.input_tokens ?? null;
++    const output = event.usage?.output_tokens ?? null;
++    const total = input !== null && output !== null ? input + output : null;
++    return {
++        event_type: 'run_complete',
++        run_id: event.runId ?? `run-loop-${Date.now()}`,
++        turn: 1,
++        ts: new Date().toISOString(),
++        provider,
++        model: event.model ?? null,
++        usage: {
++            input_tokens: input,
++            output_tokens: output,
++            total_tokens: total,
++            token_source: 'api',
++        },
++    };
++}
+diff --git a/dist/adapters/anthropic.d.ts b/dist/adapters/anthropic.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..0bc986593593b59ec9d7c6fdcfc541d4831bc7a5
+--- /dev/null
++++ b/dist/adapters/anthropic.d.ts
+@@ -0,0 +1,11 @@
++import type { AgentRunEvent } from '../core/types.js';
++interface AnthropicContext {
++    run_id: string;
++    session_id?: string;
++    turn: number;
++    provider: string;
++    model: string | null;
++    input_tokens?: number;
++}
++export declare function mapAnthropicEvent(raw: Record<string, unknown>, context: AnthropicContext): AgentRunEvent | null;
++export {};
+diff --git a/dist/adapters/anthropic.js b/dist/adapters/anthropic.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..80f302e3b4f0751c3cc72cc4cad045290f475ffd
+--- /dev/null
++++ b/dist/adapters/anthropic.js
+@@ -0,0 +1,73 @@
++export function mapAnthropicEvent(raw, context) {
++    const base = {
++        run_id: context.run_id,
++        ...(context.session_id !== undefined ? { session_id: context.session_id } : {}),
++        turn: context.turn,
++        ts: new Date().toISOString(),
++        provider: context.provider,
++        model: context.model,
++        raw,
++    };
++    const type = raw['type'];
++    if (type === 'message_start') {
++        const message = raw['message'];
++        const usage = message?.['usage'];
++        const inputTokens = typeof usage?.['input_tokens'] === 'number' ? usage['input_tokens'] : null;
++        return {
++            ...base,
++            event_type: 'run_start',
++            usage: {
++                input_tokens: inputTokens,
++                output_tokens: null,
++                total_tokens: null,
++                token_source: 'api',
++            },
++        };
++    }
++    if (type === 'content_block_delta') {
++        const delta = raw['delta'];
++        const deltaType = delta?.['type'];
++        if (deltaType === 'text_delta') {
++            return {
++                ...base,
++                event_type: 'text_delta',
++                text: typeof delta?.['text'] === 'string' ? delta['text'] : undefined,
++            };
++        }
++        if (deltaType === 'thinking_delta') {
++            return {
++                ...base,
++                event_type: 'thinking_delta',
++                text: typeof delta?.['thinking'] === 'string' ? delta['thinking'] : undefined,
++            };
++        }
++        return null;
++    }
++    if (type === 'content_block_start') {
++        const block = raw['content_block'];
++        if (block?.['type'] === 'tool_use') {
++            return { ...base, event_type: 'tool_use' };
++        }
++        return null;
++    }
++    if (type === 'message_delta') {
++        const usage = raw['usage'];
++        const outputTokens = typeof usage?.['output_tokens'] === 'number' ? usage['output_tokens'] : null;
++        const inputTokens = context.input_tokens ?? null;
++        const total = inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null;
++        return {
++            ...base,
++            event_type: 'run_complete',
++            usage: {
++                input_tokens: inputTokens,
++                output_tokens: outputTokens,
++                total_tokens: total,
++                token_source: 'api',
++            },
++        };
++    }
++    if (type === 'message_stop') {
++        return null;
++    }
++    return null;
++}
+diff --git a/dist/adapters/cortex.d.ts b/dist/adapters/cortex.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9560a25bea83824c05e769d41da21cea424a942f
+--- /dev/null
++++ b/dist/adapters/cortex.d.ts
+@@ -0,0 +1,13 @@
++import type { AgentRunEvent } from '../core/types.js';
++interface CortexContext {
++    run_id: string;
++    session_id?: string;
++    turn: number;
++    provider: string;
++    model: string | null;
++}
++export declare function mapCortexEvent(raw: {
++    event: string;
++    data: unknown;
++}, context: CortexContext): AgentRunEvent | null;
++export {};
+diff --git a/dist/adapters/cortex.js b/dist/adapters/cortex.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..b56787cb6f8ebf6920ad036b1168410646f53eaa
+--- /dev/null
++++ b/dist/adapters/cortex.js
+@@ -0,0 +1,65 @@
++export function mapCortexEvent(raw, context) {
++    const base = {
++        run_id: context.run_id,
++        ...(context.session_id !== undefined ? { session_id: context.session_id } : {}),
++        turn: context.turn,
++        ts: new Date().toISOString(),
++        provider: context.provider,
++        model: context.model,
++        raw,
++    };
++    const data = raw.data;
++    switch (raw.event) {
++        case 'response.status':
++            return {
++                ...base,
++                event_type: 'status',
++                status_message: typeof data['message'] === 'string' ? data['message'] : undefined,
++            };
++        case 'response.text.delta':
++            return {
++                ...base,
++                event_type: 'text_delta',
++                text: typeof data['text'] === 'string' ? data['text'] : undefined,
++            };
++        case 'response.thinking.delta':
++            return {
++                ...base,
++                event_type: 'thinking_delta',
++                text: typeof data['text'] === 'string' ? data['text'] : undefined,
++            };
++        case 'response.tool_use': {
++            const tu = data['tool_use'];
++            const toolCall = {
++                tool_use_id: typeof tu?.['tool_use_id'] === 'string' ? tu['tool_use_id'] : '',
++                name: typeof tu?.['name'] === 'string' ? tu['name'] : '',
++                type: typeof tu?.['type'] === 'string' ? tu['type'] : 'function',
++                input: tu?.['input'],
++                client_side_execute: typeof tu?.['client_side_execute'] === 'boolean'
++                    ? tu['client_side_execute']
++                    : undefined,
++            };
++            return { ...base, event_type: 'tool_use', tool_calls: [toolCall] };
++        }
++        case 'response.tool_result':
++            return { ...base, event_type: 'tool_result' };
++        case 'response':
++            return {
++                ...base,
++                event_type: 'run_complete',
++                usage: {
++                    input_tokens: null,
++                    output_tokens: null,
++                    total_tokens: null,
++                    token_source: 'unavailable',
++                },
++            };
++        case 'error': {
++            const code = typeof data['code'] === 'string' ? data['code'] : undefined;
++            const message = typeof data['message'] === 'string' ? data['message'] : 'Unknown error';
++            return { ...base, event_type: 'error', error: { code, message } };
++        }
++        default:
++            return null;
++    }
++}
+diff --git a/dist/adapters/gemini.d.ts b/dist/adapters/gemini.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f9159b66eec3cd9c4f81cce14502a94022a20e79
+--- /dev/null
++++ b/dist/adapters/gemini.d.ts
+@@ -0,0 +1,35 @@
++import type { AgentRunEvent } from '../core/types.js';
++interface GeminiContext {
++    run_id: string;
++    session_id?: string;
++    turn: number;
++    provider: string;
++    model: string | null;
++}
++interface GeminiPart {
++    text?: string;
++}
++interface GeminiContent {
++    parts?: GeminiPart[];
++    role?: string;
++}
++interface GeminiCandidate {
++    content?: GeminiContent;
++    finishReason?: string;
++}
++interface GeminiUsageMetadata {
++    promptTokenCount?: number;
++    candidatesTokenCount?: number;
++    totalTokenCount?: number;
++}
++interface GeminiChunk {
++    candidates?: GeminiCandidate[];
++    usageMetadata?: GeminiUsageMetadata;
++}
++/**
++ * Maps a Gemini/Vertex AI streaming chunk to an AgentRunEvent.
++ * A chunk with usageMetadata + candidates[0].finishReason produces run_complete.
++ * A chunk with text content in candidates[0].content.parts produces text_delta.
++ */
++export declare function mapGeminiChunk(raw: GeminiChunk, context: GeminiContext): AgentRunEvent | null;
++export {};
+diff --git a/dist/adapters/gemini.js b/dist/adapters/gemini.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..a16cf7db4e1df8df665ec04d90095101d38a059e
+--- /dev/null
++++ b/dist/adapters/gemini.js
+@@ -0,0 +1,42 @@
++/**
++ * Maps a Gemini/Vertex AI streaming chunk to an AgentRunEvent.
++ * A chunk with usageMetadata + candidates[0].finishReason produces run_complete.
++ * A chunk with text content in candidates[0].content.parts produces text_delta.
++ */
++export function mapGeminiChunk(raw, context) {
++    const base = {
++        run_id: context.run_id,
++        ...(context.session_id !== undefined ? { session_id: context.session_id } : {}),
++        turn: context.turn,
++        ts: new Date().toISOString(),
++        provider: context.provider,
++        model: context.model,
++        raw: raw,
++    };
++    const candidate = raw.candidates?.[0];
++    const finishReason = candidate?.finishReason;
++    const usage = raw.usageMetadata;
++    // Final chunk: has usageMetadata and a finish reason
++    if (usage && finishReason && finishReason !== 'OTHER') {
++        const input = typeof usage.promptTokenCount === 'number' ? usage.promptTokenCount : null;
++        const output = typeof usage.candidatesTokenCount === 'number' ? usage.candidatesTokenCount : null;
++        const total = typeof usage.totalTokenCount === 'number' ? usage.totalTokenCount : null;
++        return {
++            ...base,
++            event_type: 'run_complete',
++            usage: {
++                input_tokens: input,
++                output_tokens: output,
++                total_tokens: total,
++                token_source: input !== null ? 'api' : 'unavailable',
++            },
++        };
++    }
++    // Text delta from content parts
++    const parts = candidate?.content?.parts ?? [];
++    const texts = parts.map((p) => p.text ?? '').filter(Boolean);
++    if (texts.length > 0) {
++        return { ...base, event_type: 'text_delta', text: texts.join('') };
++    }
++    return null;
++}
+diff --git a/dist/adapters/openai.d.ts b/dist/adapters/openai.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b01c8a29d229114e4a9dbab727b84645da23c127
+--- /dev/null
++++ b/dist/adapters/openai.d.ts
+@@ -0,0 +1,10 @@
++import type { AgentRunEvent } from '../core/types.js';
++interface OpenAIContext {
++    run_id: string;
++    session_id?: string;
++    turn: number;
++    provider: string;
++    model: string | null;
++}
++export declare function mapOpenAIChunk(raw: Record<string, unknown>, context: OpenAIContext): AgentRunEvent | null;
++export {};
+diff --git a/dist/adapters/openai.js b/dist/adapters/openai.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b26e9329ac7ea1e6dafc13030ebe9466a01f994
+--- /dev/null
++++ b/dist/adapters/openai.js
+@@ -0,0 +1,55 @@
++export function mapOpenAIChunk(raw, context) {
++    const base = {
++        run_id: context.run_id,
++        ...(context.session_id !== undefined ? { session_id: context.session_id } : {}),
++        turn: context.turn,
++        ts: new Date().toISOString(),
++        provider: context.provider,
++        model: context.model,
++        raw,
++    };
++    const choices = raw['choices'];
++    const topUsage = raw['usage'];
++    if (topUsage && typeof topUsage['prompt_tokens'] === 'number') {
++        return {
++            ...base,
++            event_type: 'run_complete',
++            usage: {
++                input_tokens: typeof topUsage['prompt_tokens'] === 'number' ? topUsage['prompt_tokens'] : null,
++                output_tokens: typeof topUsage['completion_tokens'] === 'number'
++                    ? topUsage['completion_tokens']
++                    : null,
++                total_tokens: typeof topUsage['total_tokens'] === 'number' ? topUsage['total_tokens'] : null,
++                token_source: 'api',
++            },
++        };
++    }
++    const choice = choices?.[0];
++    const delta = choice?.['delta'];
++    const finishReason = choice?.['finish_reason'];
++    if (delta?.['tool_calls']) {
++        const rawCalls = delta['tool_calls'];
++        const tool_calls = rawCalls.map((tc) => ({
++            tool_use_id: String(tc['index'] ?? ''),
++            name: String(tc['function']?.['name'] ?? ''),
++            type: 'function',
++        }));
++        return { ...base, event_type: 'tool_use', tool_calls };
++    }
++    if (typeof delta?.['content'] === 'string' && delta['content'] !== null) {
++        return { ...base, event_type: 'text_delta', text: delta['content'] };
++    }
++    if (finishReason === 'stop') {
++        return {
++            ...base,
++            event_type: 'run_complete',
++            usage: {
++                input_tokens: null,
++                output_tokens: null,
++                total_tokens: null,
++                token_source: 'unavailable',
++            },
++        };
++    }
++    return null;
++}
+diff --git a/dist/core/event-bus.d.ts b/dist/core/event-bus.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..43103fcdc4e0c64abbf465e55162e4e6e2e28253
+--- /dev/null
++++ b/dist/core/event-bus.d.ts
+@@ -0,0 +1,15 @@
++import type { AgentRunEvent } from './types.js';
++export interface Sink {
++    onEvent(event: AgentRunEvent): void | Promise<void>;
++}
++export interface EventBusOptions {
++    /** 0–1 fraction of publish() calls to process. Default 1 (all). */
++    sampleRate?: number;
++}
++export declare class EventBus {
++    private sinks;
++    private sampleRate;
++    constructor(options?: EventBusOptions);
++    register(sink: Sink): void;
++    publish(event: AgentRunEvent): void;
++}
+diff --git a/dist/core/event-bus.js b/dist/core/event-bus.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..8a60f06a4c49ec5e17d574e521740d29ee96cea8
+--- /dev/null
++++ b/dist/core/event-bus.js
+@@ -0,0 +1,17 @@
++export class EventBus {
++    sinks = [];
++    sampleRate;
++    constructor(options) {
++        this.sampleRate = options?.sampleRate ?? 1;
++    }
++    register(sink) {
++        this.sinks.push(sink);
++    }
++    publish(event) {
++        if (this.sampleRate < 1 && Math.random() >= this.sampleRate)
++            return;
++        for (const sink of this.sinks) {
++            sink.onEvent(event);
++        }
++    }
++}
+diff --git a/dist/core/observer.d.ts b/dist/core/observer.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..85d930634042f6fc9c704c5c893a1c5d227553e7
+--- /dev/null
++++ b/dist/core/observer.d.ts
+@@ -0,0 +1,10 @@
++import { RunSession } from './run-session.js';
++import type { EventBus } from './event-bus.js';
++export declare class AgentObserver {
++    private bus;
++    constructor(bus: EventBus);
++    startRun(opts: {
++        provider: string;
++        model?: string | null;
++    }): RunSession;
++}
+diff --git a/dist/core/observer.js b/dist/core/observer.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..88abd013e9ffdaadc43c2e6fa0312db7287b45d6
+--- /dev/null
++++ b/dist/core/observer.js
+@@ -0,0 +1,12 @@
++import { RunSession } from './run-session.js';
++export class AgentObserver {
++    bus;
++    constructor(bus) {
++        this.bus = bus;
++    }
++    startRun(opts) {
++        const session = new RunSession(this.bus, opts.provider, opts.model ?? null);
++        session.emit({ event_type: 'run_start' });
++        return session;
++    }
++}
+diff --git a/dist/core/run-session.d.ts b/dist/core/run-session.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1aec64089f26058d8faa92924e49a1191faaff32
+--- /dev/null
++++ b/dist/core/run-session.d.ts
+@@ -0,0 +1,23 @@
++import type { AgentRunEvent, AgentUsage } from './types.js';
++import type { EventBus } from './event-bus.js';
++export interface RunSessionOptions {
++    sessionId?: string;
++    /** Externally-supplied run_id, e.g. to correlate with a `request_sent`
++     * event published before this RunSession is constructed. Falls back to
++     * auto-generation when omitted (existing, unchanged default behavior). */
++    runId?: string;
++}
++export declare class RunSession {
++    private bus;
++    private provider;
++    private model;
++    readonly run_id: string;
++    private turn;
++    private sessionId;
++    private runStartTs;
++    private ttftMs;
++    constructor(bus: EventBus, provider: string, model: string | null, options?: RunSessionOptions);
++    emit(partial: Omit<AgentRunEvent, 'run_id' | 'turn' | 'ts' | 'provider' | 'model'>): void;
++    complete(latency_ms: number, usage?: AgentUsage): void;
++    error(err: unknown): void;
++}
+diff --git a/dist/core/run-session.js b/dist/core/run-session.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..1aa4f14d1d5ed14c8cc4fc45c1994e7eec6550a6
+--- /dev/null
++++ b/dist/core/run-session.js
+@@ -0,0 +1,54 @@
++export class RunSession {
++    bus;
++    provider;
++    model;
++    run_id;
++    turn = 0;
++    sessionId;
++    runStartTs = 0;
++    ttftMs;
++    constructor(bus, provider, model, options) {
++        this.bus = bus;
++        this.provider = provider;
++        this.model = model;
++        this.run_id = options?.runId ?? `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
++        this.sessionId = options?.sessionId;
++    }
++    emit(partial) {
++        if (partial.event_type === 'run_start') {
++            this.turn = 1;
++            this.runStartTs = Date.now();
++            this.ttftMs = undefined;
++        }
++        else if (partial.event_type === 'text_delta') {
++            this.turn++;
++            if (this.ttftMs === undefined && this.runStartTs > 0) {
++                this.ttftMs = Date.now() - this.runStartTs;
++            }
++        }
++        else if (partial.event_type === 'tool_use') {
++            this.turn++;
++        }
++        const event = {
++            ...partial,
++            run_id: this.run_id,
++            ...(this.sessionId !== undefined ? { session_id: this.sessionId } : {}),
++            turn: this.turn,
++            ts: new Date().toISOString(),
++            provider: this.provider,
++            model: this.model,
++        };
++        if (event.event_type === 'run_complete' && this.ttftMs !== undefined) {
++            event.ttft_ms = this.ttftMs;
++        }
++        this.bus.publish(event);
++    }
++    complete(latency_ms, usage) {
++        this.emit({ event_type: 'run_complete', latency_ms, usage });
++    }
++    error(err) {
++        const message = err instanceof Error ? err.message : String(err);
++        const code = err instanceof Error && 'code' in err ? String(err.code) : undefined;
++        this.emit({ event_type: 'error', error: { message, ...(code ? { code } : {}) } });
++    }
++}
+diff --git a/dist/core/types.d.ts b/dist/core/types.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..de3c17742f389d840016c3ec38746b296f802fb2
+--- /dev/null
++++ b/dist/core/types.d.ts
+@@ -0,0 +1,40 @@
++export type AgentEventType = 'run_start' | 'request_sent' | 'text_delta' | 'thinking_delta' | 'status' | 'tool_use' | 'tool_result' | 'run_complete' | 'error' | 'probe_start' | 'probe_round' | 'probe_complete';
++export type TokenSource = 'api' | 'estimated' | 'unavailable';
++export interface ToolCallRecord {
++    tool_use_id: string;
++    name: string;
++    type: string;
++    input?: Record<string, unknown>;
++    client_side_execute?: boolean;
++}
++export interface AgentUsage {
++    input_tokens: number | null;
++    output_tokens: number | null;
++    total_tokens: number | null;
++    token_source: TokenSource;
++}
++export interface AgentRunEvent {
++    event_type: AgentEventType;
++    run_id: string;
++    session_id?: string;
++    turn: number;
++    ts: string;
++    provider: string;
++    model: string | null;
++    usage?: AgentUsage;
++    latency_ms?: number;
++    ttft_ms?: number;
++    cost_usd?: number;
++    text?: string;
++    /** Outbound request payload — only present on `request_sent` events.
++     * Shape is provider-specific (e.g. Cortex's message array); consumers
++     * must treat it as opaque and serialize defensively (e.g. JSON.stringify). */
++    messages?: unknown;
++    tool_calls?: ToolCallRecord[];
++    status_message?: string;
++    error?: {
++        code?: string;
++        message: string;
++    };
++    raw?: unknown;
++}
+diff --git a/dist/core/types.js b/dist/core/types.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..cb0ff5c3b541f646105198ee23ac0fc3d805023e
+--- /dev/null
++++ b/dist/core/types.js
+@@ -0,0 +1 @@
++export {};
+diff --git a/dist/costs.d.ts b/dist/costs.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1d4345bc50582e1424faea1808c45dbcea4dc2cd
+--- /dev/null
++++ b/dist/costs.d.ts
+@@ -0,0 +1,44 @@
++/** Per-million-token pricing (USD). Key: `${provider}/${model}` */
++export type DirectPriceEntry = {
++    input: number;
++    output: number;
++};
++/** Snowflake Cortex credit pricing. Credits per million tokens. */
++export type CreditPriceEntry = {
++    inputCredits: number;
++    outputCredits: number;
++    cacheWriteCredits?: number;
++    cacheReadCredits?: number;
++};
++export type PriceEntry = DirectPriceEntry | CreditPriceEntry;
++export declare const PRICE_MAP: Record<string, PriceEntry>;
++/**
++ * Snowflake Cortex credit rates (AI Credits per million tokens).
++ * Source: Snowflake AI Features Table 6(d) — Snowflake CoWork, Cortex Agents & Cortex Analyst.
++ * Key format: `cortex/${model}` (use the Snowflake model name exactly as shown).
++ * Convert to USD: cost = (tokens / 1M) × credits × SNOWFLAKE_CREDIT_COST_USD
++ */
++export declare const CORTEX_PRICE_MAP: Record<string, CreditPriceEntry>;
++/** 1 Snowflake AI Credit = $2.16 USD (Snowflake-managed compute, as of 2026). */
++export declare const SNOWFLAKE_CREDIT_COST_USD = 2.16;
++/** Register additional model prices at runtime (e.g. new Cortex models, private deployments). */
++export declare function registerPrices(map: Record<string, PriceEntry>): void;
++/**
++ * Compute cost in USD given provider, model, and token counts.
++ * Returns null if the model is not in the price map or tokens are unavailable.
++ *
++ * For Snowflake Cortex (credit-based): cost = (tokens/1M) × creditsPerMillion × creditCostUsd.
++ * creditCostUsd is taken from opts.creditCostUsd, then AGENT_OBSERVER_SNOWFLAKE_CREDIT_COST_USD
++ * env var, then SNOWFLAKE_CREDIT_COST_USD ($2.16). Returns null only if creditCostUsd is NaN.
++ */
++export declare function computeCost(provider: string, model: string | null, inputTokens: number | null, outputTokens: number | null, opts?: {
++    creditCostUsd?: number;
++}): number | null;
++/**
++ * Flat-rate cost estimate for a token count with no per-model pricing
++ * entry (e.g. Snowflake Cortex, which is not in PRICE_MAP and never
++ * reports real usage). Distinct from computeCost()'s per-model $/1M
++ * lookup — this is a single, developer-configured $/1K rate, used only
++ * for the token_source: "estimated" path (see TokentrackerSink).
++ */
++export declare function computeEstimatedCost(totalTokens: number, ratePerThousandTokens: number): number;
+diff --git a/dist/costs.js b/dist/costs.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..09b5464fa4234bca8194f5e5b69e488d7c5bfd62
+--- /dev/null
++++ b/dist/costs.js
+@@ -0,0 +1,100 @@
++export const PRICE_MAP = {
++    // Anthropic Claude 4.x
++    'anthropic/claude-opus-4-8': { input: 15.0 / 1e6, output: 75.0 / 1e6 },
++    'anthropic/claude-sonnet-4-6': { input: 3.0 / 1e6, output: 15.0 / 1e6 },
++    'anthropic/claude-haiku-4-5-20251001': { input: 0.8 / 1e6, output: 4.0 / 1e6 },
++    // Anthropic Claude 3.x (legacy)
++    'anthropic/claude-3-5-sonnet-20241022': { input: 3.0 / 1e6, output: 15.0 / 1e6 },
++    'anthropic/claude-3-5-haiku-20241022': { input: 0.8 / 1e6, output: 4.0 / 1e6 },
++    'anthropic/claude-3-opus-20240229': { input: 15.0 / 1e6, output: 75.0 / 1e6 },
++    // OpenAI
++    'openai/gpt-4o': { input: 2.5 / 1e6, output: 10.0 / 1e6 },
++    'openai/gpt-4o-mini': { input: 0.15 / 1e6, output: 0.6 / 1e6 },
++    'openai/gpt-4-turbo': { input: 10.0 / 1e6, output: 30.0 / 1e6 },
++    'openai/o1': { input: 15.0 / 1e6, output: 60.0 / 1e6 },
++    'openai/o1-mini': { input: 3.0 / 1e6, output: 12.0 / 1e6 },
++    // Google Gemini
++    'google/gemini-2.0-flash': { input: 0.075 / 1e6, output: 0.3 / 1e6 },
++    'google/gemini-2.5-pro': { input: 3.5 / 1e6, output: 10.5 / 1e6 },
++    'google/gemini-1.5-pro': { input: 3.5 / 1e6, output: 10.5 / 1e6 },
++    'google/gemini-1.5-flash': { input: 0.075 / 1e6, output: 0.3 / 1e6 },
++};
++/**
++ * Snowflake Cortex credit rates (AI Credits per million tokens).
++ * Source: Snowflake AI Features Table 6(d) — Snowflake CoWork, Cortex Agents & Cortex Analyst.
++ * Key format: `cortex/${model}` (use the Snowflake model name exactly as shown).
++ * Convert to USD: cost = (tokens / 1M) × credits × SNOWFLAKE_CREDIT_COST_USD
++ */
++export const CORTEX_PRICE_MAP = {
++    // Claude models
++    'cortex/claude-fable-5': { inputCredits: 6.50, outputCredits: 32.50, cacheWriteCredits: 8.13, cacheReadCredits: 0.65 },
++    'cortex/claude-haiku-4-5': { inputCredits: 0.65, outputCredits: 3.25, cacheWriteCredits: 0.81, cacheReadCredits: 0.06 },
++    'cortex/claude-opus-4-5': { inputCredits: 3.25, outputCredits: 16.26, cacheWriteCredits: 4.07, cacheReadCredits: 0.33 },
++    'cortex/claude-opus-4-6': { inputCredits: 3.25, outputCredits: 16.26, cacheWriteCredits: 4.07, cacheReadCredits: 0.33 },
++    'cortex/claude-opus-4-7': { inputCredits: 3.25, outputCredits: 16.26, cacheWriteCredits: 4.07, cacheReadCredits: 0.33 },
++    'cortex/claude-opus-4-8': { inputCredits: 3.25, outputCredits: 16.26, cacheWriteCredits: 4.07, cacheReadCredits: 0.33 },
++    'cortex/claude-sonnet-4-5': { inputCredits: 1.95, outputCredits: 9.76, cacheWriteCredits: 2.44, cacheReadCredits: 0.20 },
++    'cortex/claude-sonnet-4-6': { inputCredits: 1.95, outputCredits: 9.76, cacheWriteCredits: 2.44, cacheReadCredits: 0.20 },
++    'cortex/claude-sonnet-5': { inputCredits: 1.30, outputCredits: 6.50, cacheWriteCredits: 1.625, cacheReadCredits: 0.13 },
++    // Gemini models
++    'cortex/gemini-2-5-flash': { inputCredits: 0.18, outputCredits: 1.48, cacheReadCredits: 0.02 },
++    'cortex/gemini-3-1-pro': { inputCredits: 1.30, outputCredits: 7.81, cacheReadCredits: 0.13 },
++    // OpenAI models
++    'cortex/openai-gpt-4-1': { inputCredits: 1.30, outputCredits: 5.20, cacheReadCredits: 0.33 },
++    'cortex/openai-gpt-5': { inputCredits: 0.81, outputCredits: 6.51, cacheReadCredits: 0.08 },
++    'cortex/openai-gpt-5-mini': { inputCredits: 0.16, outputCredits: 1.30, cacheReadCredits: 0.02 },
++    'cortex/openai-gpt-5-1': { inputCredits: 0.81, outputCredits: 6.51, cacheReadCredits: 0.08 },
++    'cortex/openai-gpt-5-2': { inputCredits: 1.14, outputCredits: 9.11, cacheReadCredits: 0.11 },
++    'cortex/openai-gpt-5-4': { inputCredits: 1.63, outputCredits: 9.76, cacheReadCredits: 0.16 },
++    'cortex/openai-gpt-5-5': { inputCredits: 3.25, outputCredits: 19.50, cacheReadCredits: 0.33 },
++    'cortex/openai-gpt-5-5-long-context': { inputCredits: 6.50, outputCredits: 29.25, cacheReadCredits: 0.65 },
++    'cortex/openai-gpt-5-6-luna': { inputCredits: 0.65, outputCredits: 3.90, cacheReadCredits: 0.065 },
++    'cortex/openai-gpt-5-6-sol': { inputCredits: 3.25, outputCredits: 19.50, cacheReadCredits: 0.325 },
++    'cortex/openai-gpt-5-6-terra': { inputCredits: 1.625, outputCredits: 9.75, cacheReadCredits: 0.163 },
++};
++/** 1 Snowflake AI Credit = $2.16 USD (Snowflake-managed compute, as of 2026). */
++export const SNOWFLAKE_CREDIT_COST_USD = 2.16;
++const _customPrices = {};
++/** Register additional model prices at runtime (e.g. new Cortex models, private deployments). */
++export function registerPrices(map) {
++    Object.assign(_customPrices, map);
++}
++function isCreditEntry(e) {
++    return 'inputCredits' in e;
++}
++/**
++ * Compute cost in USD given provider, model, and token counts.
++ * Returns null if the model is not in the price map or tokens are unavailable.
++ *
++ * For Snowflake Cortex (credit-based): cost = (tokens/1M) × creditsPerMillion × creditCostUsd.
++ * creditCostUsd is taken from opts.creditCostUsd, then AGENT_OBSERVER_SNOWFLAKE_CREDIT_COST_USD
++ * env var, then SNOWFLAKE_CREDIT_COST_USD ($2.16). Returns null only if creditCostUsd is NaN.
++ */
++export function computeCost(provider, model, inputTokens, outputTokens, opts) {
++    if (!model || inputTokens === null || outputTokens === null)
++        return null;
++    const key = `${provider}/${model}`;
++    const entry = _customPrices[key] ?? PRICE_MAP[key] ?? CORTEX_PRICE_MAP[key];
++    if (!entry)
++        return null;
++    if (isCreditEntry(entry)) {
++        const envRate = process.env['AGENT_OBSERVER_SNOWFLAKE_CREDIT_COST_USD'];
++        const creditCost = opts?.creditCostUsd ??
++            (envRate !== undefined ? parseFloat(envRate) : SNOWFLAKE_CREDIT_COST_USD);
++        if (isNaN(creditCost))
++            return null;
++        return (inputTokens / 1e6) * entry.inputCredits * creditCost +
++            (outputTokens / 1e6) * entry.outputCredits * creditCost;
++    }
++    return entry.input * inputTokens + entry.output * outputTokens;
++}
++/**
++ * Flat-rate cost estimate for a token count with no per-model pricing
++ * entry (e.g. Snowflake Cortex, which is not in PRICE_MAP and never
++ * reports real usage). Distinct from computeCost()'s per-model $/1M
++ * lookup — this is a single, developer-configured $/1K rate, used only
++ * for the token_source: "estimated" path (see TokentrackerSink).
++ */
++export function computeEstimatedCost(totalTokens, ratePerThousandTokens) {
++    return (totalTokens / 1000) * ratePerThousandTokens;
++}
+diff --git a/dist/estimation.d.ts b/dist/estimation.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..12b1578dd1d20e97feea518133687938aa85b5f9
+--- /dev/null
++++ b/dist/estimation.d.ts
+@@ -0,0 +1,11 @@
++/**
++ * Directional token-count estimate for text with no API-reported usage
++ * (e.g. Snowflake Cortex, whose SSE stream never returns token counts —
++ * see docs/plans/2026-07-15-cortex-cost-tracking-design.md). Heuristic:
++ * ~4 characters per token, the commonly-cited English-text rule of thumb
++ * (OpenAI/Anthropic docs use the same approximation). NOT a real
++ * tokenizer — deliberately simple and dependency-free, matching this
++ * package's zero-runtime-dependency design. "Directional accuracy is
++ * fine" is an explicit, approved requirement for this estimate.
++ */
++export declare function estimateTokenCount(text: string): number;
+diff --git a/dist/estimation.js b/dist/estimation.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..82e973e28a935bd3201a2a1a3de3a508a5f9abef
+--- /dev/null
++++ b/dist/estimation.js
+@@ -0,0 +1,15 @@
++/**
++ * Directional token-count estimate for text with no API-reported usage
++ * (e.g. Snowflake Cortex, whose SSE stream never returns token counts —
++ * see docs/plans/2026-07-15-cortex-cost-tracking-design.md). Heuristic:
++ * ~4 characters per token, the commonly-cited English-text rule of thumb
++ * (OpenAI/Anthropic docs use the same approximation). NOT a real
++ * tokenizer — deliberately simple and dependency-free, matching this
++ * package's zero-runtime-dependency design. "Directional accuracy is
++ * fine" is an explicit, approved requirement for this estimate.
++ */
++export function estimateTokenCount(text) {
++    if (!text)
++        return 0;
++    return Math.max(1, Math.ceil(text.length / 4));
++}
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7dd61d1a27dde8a8d7e66777afad227c6b57e1b1
+--- /dev/null
++++ b/dist/index.d.ts
+@@ -0,0 +1,21 @@
++export type { AgentEventType, AgentRunEvent, AgentUsage, ToolCallRecord, TokenSource, } from './core/types.js';
++export type { Sink, EventBusOptions } from './core/event-bus.js';
++export { EventBus } from './core/event-bus.js';
++export { RunSession } from './core/run-session.js';
++export type { RunSessionOptions } from './core/run-session.js';
++export { AgentObserver } from './core/observer.js';
++export { mapCortexEvent } from './adapters/cortex.js';
++export { mapAnthropicEvent } from './adapters/anthropic.js';
++export { mapOpenAIChunk } from './adapters/openai.js';
++export { mapLoopEvent } from './adapters/agent-loop.js';
++export { mapGeminiChunk } from './adapters/gemini.js';
++export { TokentrackerSink } from './sinks/tokentracker.js';
++export { ConsoleSink } from './sinks/console.js';
++export { HttpSink } from './sinks/http.js';
++export { AlertSink } from './sinks/alert.js';
++export type { AlertThresholds } from './sinks/alert.js';
++export { DebuggerSink } from './sinks/debugger.js';
++export type { DebuggerSinkOptions } from './sinks/debugger.js';
++export type { DirectPriceEntry, CreditPriceEntry, PriceEntry } from './costs.js';
++export { PRICE_MAP, CORTEX_PRICE_MAP, SNOWFLAKE_CREDIT_COST_USD, computeCost, computeEstimatedCost, registerPrices } from './costs.js';
++export { estimateTokenCount } from './estimation.js';
+diff --git a/dist/index.js b/dist/index.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..d2dff2bc90d678fce077fa9e354f04427ce27f64
+--- /dev/null
++++ b/dist/index.js
+@@ -0,0 +1,15 @@
++export { EventBus } from './core/event-bus.js';
++export { RunSession } from './core/run-session.js';
++export { AgentObserver } from './core/observer.js';
++export { mapCortexEvent } from './adapters/cortex.js';
++export { mapAnthropicEvent } from './adapters/anthropic.js';
++export { mapOpenAIChunk } from './adapters/openai.js';
++export { mapLoopEvent } from './adapters/agent-loop.js';
++export { mapGeminiChunk } from './adapters/gemini.js';
++export { TokentrackerSink } from './sinks/tokentracker.js';
++export { ConsoleSink } from './sinks/console.js';
++export { HttpSink } from './sinks/http.js';
++export { AlertSink } from './sinks/alert.js';
++export { DebuggerSink } from './sinks/debugger.js';
++export { PRICE_MAP, CORTEX_PRICE_MAP, SNOWFLAKE_CREDIT_COST_USD, computeCost, computeEstimatedCost, registerPrices } from './costs.js';
++export { estimateTokenCount } from './estimation.js';
+diff --git a/dist/sinks/alert.d.ts b/dist/sinks/alert.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..09e0f4eb6b657e7a8dbec3f47e2e6b2b29893243
+--- /dev/null
++++ b/dist/sinks/alert.d.ts
+@@ -0,0 +1,18 @@
++import type { AgentRunEvent } from '../core/types.js';
++import type { Sink } from '../core/event-bus.js';
++export interface AlertThresholds {
++    /** Fire when latency_ms exceeds this value */
++    latencyThresholdMs?: number;
++    /** Fire when total_tokens exceeds this value */
++    tokenThreshold?: number;
++    /** Optional webhook URL — receives POST with JSON body {event, reason} */
++    webhook?: string;
++    /** Programmatic callback fired synchronously before any webhook */
++    onAlert?: (event: AgentRunEvent, reason: string) => void;
++}
++export declare class AlertSink implements Sink {
++    private thresholds;
++    constructor(thresholds: AlertThresholds);
++    onEvent(event: AgentRunEvent): void;
++    private _postWebhook;
++}
+diff --git a/dist/sinks/alert.js b/dist/sinks/alert.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..b945985875a1a9e1b2719aaf0452071bd8aa428f
+--- /dev/null
++++ b/dist/sinks/alert.js
+@@ -0,0 +1,41 @@
++export class AlertSink {
++    thresholds;
++    constructor(thresholds) {
++        this.thresholds = thresholds;
++    }
++    onEvent(event) {
++        if (event.event_type !== 'run_complete')
++            return;
++        const reasons = [];
++        if (this.thresholds.latencyThresholdMs !== undefined &&
++            event.latency_ms !== undefined &&
++            event.latency_ms > this.thresholds.latencyThresholdMs) {
++            reasons.push(`latency ${event.latency_ms}ms exceeds threshold ${this.thresholds.latencyThresholdMs}ms`);
++        }
++        if (this.thresholds.tokenThreshold !== undefined &&
++            event.usage?.total_tokens !== null &&
++            event.usage?.total_tokens !== undefined &&
++            event.usage.total_tokens > this.thresholds.tokenThreshold) {
++            reasons.push(`tokens ${event.usage.total_tokens} exceeds threshold ${this.thresholds.tokenThreshold}`);
++        }
++        for (const reason of reasons) {
++            this.thresholds.onAlert?.(event, reason);
++            this._postWebhook(event, reason);
++        }
++    }
++    _postWebhook(event, reason) {
++        if (!this.thresholds.webhook)
++            return;
++        // Fire-and-forget — never throw into the event pipeline
++        try {
++            fetch(this.thresholds.webhook, {
++                method: 'POST',
++                headers: { 'Content-Type': 'application/json' },
++                body: JSON.stringify({ event, reason }),
++            }).catch(() => { });
++        }
++        catch {
++            /* ignore */
++        }
++    }
++}
+diff --git a/dist/sinks/console.d.ts b/dist/sinks/console.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..15daad7600c8ea10bcb22de14a05c34f52300dfd
+--- /dev/null
++++ b/dist/sinks/console.d.ts
+@@ -0,0 +1,5 @@
++import type { AgentRunEvent } from '../core/types.js';
++import type { Sink } from '../core/event-bus.js';
++export declare class ConsoleSink implements Sink {
++    onEvent(event: AgentRunEvent): void;
++}
+diff --git a/dist/sinks/console.js b/dist/sinks/console.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..4da44fc01d6db973b5b71c51affba77de732d79c
+--- /dev/null
++++ b/dist/sinks/console.js
+@@ -0,0 +1,28 @@
++const SYMBOLS = {
++    run_start: '▶',
++    request_sent: '→',
++    text_delta: '…',
++    thinking_delta: '💭',
++    status: 'ℹ',
++    tool_use: '🔧',
++    tool_result: '✓',
++    run_complete: '◀',
++    error: '⚠',
++    probe_start: '🔍',
++    probe_round: '↺',
++    probe_complete: '✔',
++};
++export class ConsoleSink {
++    onEvent(event) {
++        try {
++            const sym = SYMBOLS[event.event_type] ?? '?';
++            const detail = event.text
++                ? event.text.slice(0, 60)
++                : event.status_message ?? event.error?.message ?? '';
++            process.stderr.write(`[observer] ${event.ts} ${event.provider}/${event.model ?? '?'} ${sym} ${event.event_type} ${detail}\n`);
++        }
++        catch {
++            /* never throw */
++        }
++    }
++}
+diff --git a/dist/sinks/debugger.d.ts b/dist/sinks/debugger.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..0940491ca9c050c064408708eb154be46c03116d
+--- /dev/null
++++ b/dist/sinks/debugger.d.ts
+@@ -0,0 +1,26 @@
++import type { AgentRunEvent } from '../core/types.js';
++import type { Sink } from '../core/event-bus.js';
++export interface DebuggerSinkOptions {
++    /** HTTP server port. Default: 7799. Pass 0 for OS-assigned port (useful in tests). */
++    port?: number;
++    /** When true, opens the dashboard URL in the default browser on start. Default: false. */
++    autoOpen?: boolean;
++}
++export declare class DebuggerSink implements Sink {
++    private readonly _server;
++    private readonly _clients;
++    private _port;
++    private _url;
++    /** Resolves when the HTTP server is listening and `port`/`url` are available. */
++    readonly ready: Promise<void>;
++    constructor(options?: DebuggerSinkOptions);
++    /** The actual port the server is listening on (0 until `ready` resolves). */
++    get port(): number;
++    /** The base URL of the debug server (empty string until `ready` resolves). */
++    get url(): string;
++    /** Broadcasts the event to all connected SSE clients. */
++    onEvent(event: AgentRunEvent): void;
++    /** Closes all SSE connections and shuts down the HTTP server. */
++    close(): Promise<void>;
++    private _handleRequest;
++}
+diff --git a/dist/sinks/debugger.js b/dist/sinks/debugger.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..58de81dc9f141af70504db83c58ae1e7ef5dc46d
+--- /dev/null
++++ b/dist/sinks/debugger.js
+@@ -0,0 +1,318 @@
++import { createServer } from 'node:http';
++import { exec } from 'node:child_process';
++// ---------------------------------------------------------------------------
++// Dashboard HTML (self-contained: no CDN, no external fonts)
++// ---------------------------------------------------------------------------
++const DASHBOARD_HTML = `<!DOCTYPE html>
++<html lang="en">
++<head>
++<meta charset="UTF-8">
++<meta name="viewport" content="width=device-width,initial-scale=1">
++<title>agent-observer debugger</title>
++<style>
++*{box-sizing:border-box;margin:0;padding:0}
++:root{
++  --bg:#0d1117;--surface:#161b22;--surface2:#21262d;
++  --border:#30363d;--text:#e6edf3;--muted:#8b949e;
++  --blue:#58a6ff;--green:#3fb950;--purple:#d2a8ff;
++  --orange:#ffa657;--teal:#39d353;--gray:#8b949e;--red:#f85149;
++}
++body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,sans-serif;font-size:14px;height:100vh;display:flex;flex-direction:column}
++header{display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-bottom:1px solid var(--border);background:var(--surface);flex-shrink:0}
++header h1{font-size:15px;font-weight:600;letter-spacing:.02em}
++#conn-status{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px}
++#dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--gray)}
++#dot.live{background:#3fb950;animation:pulse 1.4s infinite}
++@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
++#stats-bar{display:flex;gap:20px;padding:6px 16px;border-bottom:1px solid var(--border);background:var(--surface2);font-size:12px;color:var(--muted);flex-shrink:0}
++.stat label{font-weight:600;color:var(--text)}
++#toolbar{display:flex;align-items:center;justify-content:flex-end;padding:6px 12px;border-bottom:1px solid var(--border);background:var(--surface);flex-shrink:0}
++button{background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 12px;cursor:pointer;font-size:12px}
++button:hover{background:var(--border)}
++#feed{flex:1;overflow-y:auto;padding:8px 0}
++.event-row{display:flex;align-items:baseline;gap:8px;padding:4px 14px;border-bottom:1px solid #0d1117;font-size:12px;line-height:1.5;cursor:pointer}
++.event-row:hover{background:var(--surface)}
++.raw-json{display:none;white-space:pre-wrap;word-break:break-word;background:var(--surface2);border-bottom:1px solid #0d1117;margin:0;padding:8px 14px 8px 36px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:var(--text)}
++.raw-json.open{display:block}
++.ts{color:var(--muted);font-variant-numeric:tabular-nums;flex-shrink:0;font-size:11px}
++.badge{display:inline-block;border-radius:4px;padding:1px 6px;font-size:11px;font-weight:600;flex-shrink:0}
++.badge-run_start{background:#1d4ed8;color:#dbeafe}
++.badge-text_delta{background:#15803d;color:#dcfce7}
++.badge-thinking_delta{background:#6d28d9;color:#ede9fe}
++.badge-tool_use{background:#c2410c;color:#ffedd5}
++.badge-tool_result{background:#b45309;color:#fef3c7}
++.badge-run_complete{background:#0f766e;color:#ccfbf1}
++.badge-status{background:#374151;color:#d1d5db}
++.badge-error{background:#b91c1c;color:#fee2e2}
++.provider-model{color:var(--muted);flex-shrink:0;font-size:11px}
++.run-id{font-family:monospace;color:var(--muted);font-size:11px;flex-shrink:0}
++.turn{color:var(--muted);font-size:11px;flex-shrink:0}
++.detail{color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
++.detail-cost{color:var(--muted)}
++#empty{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;color:var(--muted);gap:8px}
++#empty svg{opacity:.3}
++#tab-bar{display:flex;padding:0 16px;border-bottom:1px solid var(--border);background:var(--surface);flex-shrink:0}
++.tab-btn{background:none;border:none;border-bottom:2px solid transparent;color:var(--muted);padding:6px 12px;cursor:pointer;font-size:13px;border-radius:0}
++.tab-btn.active{color:var(--text);border-bottom-color:var(--blue)}
++#view-probe{display:none;flex:1;overflow-y:auto;flex-direction:column}
++#probe-content{padding:12px}
++</style>
++</head>
++<body>
++<header>
++  <h1>agent-observer debugger</h1>
++  <div id="conn-status"><span id="dot"></span><span id="conn-text">○ disconnected</span></div>
++</header>
++<div id="stats-bar">
++  <div class="stat"><label>Events: </label><span id="st-events">0</span></div>
++  <div class="stat"><label>Runs completed: </label><span id="st-runs">0</span></div>
++  <div class="stat"><label>Avg latency: </label><span id="st-latency">—</span></div>
++</div>
++<div id="tab-bar"><button class="tab-btn active" id="tab-events" onclick="showTab('events')">Events</button><button class="tab-btn" id="tab-probe" onclick="showTab('probe')" style="display:none">Probe</button></div>
++<div id="view-events" style="display:flex;flex-direction:column;flex:1;overflow:hidden">
++<div id="toolbar"><button onclick="clearFeed()">Clear</button></div>
++<div id="feed"><div id="empty"><svg width="32" height="32" viewBox="0 0 16 16" fill="currentColor"><path d="M8 1a7 7 0 100 14A7 7 0 008 1zM0 8a8 8 0 1116 0A8 8 0 010 8z"/><path d="M8 4a.75.75 0 01.75.75V8a.75.75 0 01-1.5 0V4.75A.75.75 0 018 4zm0 7.5a1 1 0 100-2 1 1 0 000 2z"/></svg><span>Waiting for events…</span></div></div>
++</div>
++<div id="view-probe"><div id="probe-content"><div id="empty-probe" style="padding:24px;color:var(--muted)">No probe session yet.</div></div></div>
++
++<script>
++function showTab(name){['events','probe'].forEach(function(t){var btn=document.getElementById('tab-'+t);var view=document.getElementById('view-'+t);if(btn){btn.className='tab-btn'+(t===name?' active':'');}if(view){view.style.display=t===name?(t==='probe'?'block':'flex'):'none';}});}window.showTab=showTab;
++(function(){
++  var totalEvents=0, runsCompleted=0, latencies=[];
++
++  var probeSession=null;
++  function initProbeSession(ev){var raw=ev.raw||{};var t=raw.target||{};probeSession={id:ev.run_id,provider:esc(t.provider||'?'),model:esc(t.model||'?'),strategies:{},status:'running'};document.getElementById('tab-probe').style.display='';renderProbePanel();showTab('probe');}
++  function updateProbeRound(ev){if(!probeSession||probeSession.id!==ev.run_id)return;var raw=ev.raw||{};if(raw.strategy)probeSession.strategies[raw.strategy]=raw;renderProbePanel();}
++  function completeProbe(ev){if(!probeSession||probeSession.id!==ev.run_id)return;var raw=ev.raw||{};if(raw.strategies){raw.strategies.forEach(function(s){if(s.strategy)probeSession.strategies[s.strategy]=s;});}probeSession.status='complete';renderProbePanel();}
++  function renderProbePanel(){if(!probeSession)return;var statusColor=probeSession.status==='complete'?'var(--green)':'var(--orange)';var html='<div style="border-bottom:1px solid var(--border);padding:8px 0;margin-bottom:8px"><b>Target:</b> '+probeSession.provider+' / '+probeSession.model+'&nbsp;&nbsp;<span style="color:'+statusColor+'">['+probeSession.status.toUpperCase()+']</span></div>';['system-prompt','tool-enum','identity','capability'].forEach(function(name){var s=probeSession.strategies[name];if(!s){html+='<div style="padding:3px 0;color:var(--muted)">○ '+name+'</div>';return;}var conf=s.confidence||'low';var confColor=conf==='high'?'var(--green)':conf==='medium'?'var(--orange)':'var(--muted)';html+='<div style="padding:3px 0">✓ <b>'+esc(name)+'</b>&nbsp;<span style="color:'+confColor+'">['+esc(conf).toUpperCase()+']</span></div>';});var content=document.getElementById('probe-content');if(content)content.innerHTML=html;}
++
++  function fmt(ts){
++    var d=new Date(ts);
++    var h=String(d.getHours()).padStart(2,'0');
++    var m=String(d.getMinutes()).padStart(2,'0');
++    var s=String(d.getSeconds()).padStart(2,'0');
++    var ms=String(d.getMilliseconds()).padStart(3,'0');
++    return h+':'+m+':'+s+'.'+ms;
++  }
++
++  function badge(type){
++    return '<span class="badge badge-'+type+'">'+type+'</span>';
++  }
++
++  function detail(ev){
++    var t=ev.event_type;
++    if(t==='run_complete'){
++      var parts=[];
++      if(ev.latency_ms!=null) parts.push(ev.latency_ms+'ms');
++      if(ev.ttft_ms!=null) parts.push('ttft:'+ev.ttft_ms+'ms');
++      var estimated=ev.usage&&ev.usage.token_source==='estimated';
++      if(ev.usage){
++        var u=ev.usage;
++        if(u.input_tokens!=null) parts.push('in:'+u.input_tokens+(estimated?' (est.)':''));
++        if(u.output_tokens!=null) parts.push('out:'+u.output_tokens+(estimated?' (est.)':''));
++      }
++      if(ev.cost_usd!=null) parts.push('$'+ev.cost_usd.toFixed(4)+(estimated?' (est.)':''));
++      return '<span class="detail detail-cost">'+parts.join(' · ')+'</span>';
++    }
++    if(t==='text_delta'&&ev.text){
++      return '<span class="detail">'+esc(ev.text.slice(0,60))+'</span>';
++    }
++    if(t==='tool_use'&&ev.tool_calls&&ev.tool_calls.length){
++      return '<span class="detail">'+esc(ev.tool_calls[0].name)+'</span>';
++    }
++    if(t==='error'&&ev.error){
++      return '<span class="detail" style="color:var(--red)">'+esc(ev.error.message)+'</span>';
++    }
++    if(t==='status'&&ev.status_message){
++      return '<span class="detail">'+esc(ev.status_message)+'</span>';
++    }
++    return '<span class="detail"></span>';
++  }
++
++  function esc(s){
++    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
++  }
++
++  function renderRow(ev){
++    var runSuffix=ev.run_id.slice(-8);
++    return '<div class="event-row" onclick="toggleDetail(this)">'
++      +'<span class="ts">'+fmt(ev.ts)+'</span>'
++      +badge(ev.event_type)
++      +'<span class="provider-model">'+esc(ev.provider)+(ev.model?'/'+esc(ev.model):'')+'</span>'
++      +'<span class="run-id">'+esc(runSuffix)+'</span>'
++      +'<span class="turn">t'+ev.turn+'</span>'
++      +detail(ev)
++      +'</div>'
++      +'<pre class="raw-json">'+esc(JSON.stringify(ev, null, 2))+'</pre>';
++  }
++
++  function toggleDetail(rowEl){
++    var pre=rowEl.nextElementSibling;
++    if(pre) pre.classList.toggle('open');
++  }
++  window.toggleDetail=toggleDetail;
++
++  function updateStats(){
++    document.getElementById('st-events').textContent=totalEvents;
++    document.getElementById('st-runs').textContent=runsCompleted;
++    var avg=latencies.length
++      ? Math.round(latencies.reduce(function(a,b){return a+b},0)/latencies.length)+'ms'
++      : '—';
++    document.getElementById('st-latency').textContent=avg;
++  }
++
++  function clearFeed(){
++    totalEvents=0; runsCompleted=0; latencies=[];
++    document.getElementById('feed').innerHTML='<div id="empty"><span>Waiting for events…</span></div>';
++    updateStats();
++  }
++  window.clearFeed=clearFeed;
++
++  function setConnected(live){
++    var dot=document.getElementById('dot');
++    var txt=document.getElementById('conn-text');
++    if(live){ dot.className='live'; txt.textContent='● LIVE'; }
++    else { dot.className=''; txt.textContent='○ disconnected'; }
++  }
++
++  function connect(){
++    var es=new EventSource('/events');
++    es.onopen=function(){ setConnected(true); };
++    es.onmessage=function(e){
++      try{
++        var ev=JSON.parse(e.data);
++        if(ev.event_type==='probe_start'){initProbeSession(ev);}else if(ev.event_type==='probe_round'){updateProbeRound(ev);}else if(ev.event_type==='probe_complete'){completeProbe(ev);}
++        totalEvents++;
++        if(ev.event_type==='run_complete'){
++          runsCompleted++;
++          if(ev.latency_ms!=null) latencies.push(ev.latency_ms);
++        }
++        var feed=document.getElementById('feed');
++        var empty=document.getElementById('empty');
++        if(empty) empty.remove();
++        feed.insertAdjacentHTML('afterbegin', renderRow(ev));
++        updateStats();
++      }catch(err){ console.warn('[debugger] parse error', err); }
++    };
++    es.onerror=function(){
++      setConnected(false);
++      es.close();
++      setTimeout(connect, 3000);
++    };
++  }
++
++  connect();
++})();
++</script>
++</body>
++</html>`;
++export class DebuggerSink {
++    _server;
++    _clients = new Set();
++    _port = 0;
++    _url = '';
++    /** Resolves when the HTTP server is listening and `port`/`url` are available. */
++    ready;
++    constructor(options) {
++        const { port = 7799, autoOpen = false } = options ?? {};
++        this._server = createServer((req, res) => this._handleRequest(req, res));
++        this.ready = new Promise((resolve) => {
++            this._server.listen(port, () => {
++                const addr = this._server.address();
++                this._port = addr.port;
++                this._url = `http://localhost:${this._port}`;
++                if (autoOpen) {
++                    exec(`open "${this._url}"`);
++                }
++                resolve();
++            });
++        });
++    }
++    /** The actual port the server is listening on (0 until `ready` resolves). */
++    get port() {
++        return this._port;
++    }
++    /** The base URL of the debug server (empty string until `ready` resolves). */
++    get url() {
++        return this._url;
++    }
++    /** Broadcasts the event to all connected SSE clients. */
++    onEvent(event) {
++        if (this._clients.size === 0)
++            return;
++        const line = `data: ${JSON.stringify(event)}\n\n`;
++        for (const client of this._clients) {
++            try {
++                client.write(line);
++            }
++            catch {
++                this._clients.delete(client);
++            }
++        }
++    }
++    /** Closes all SSE connections and shuts down the HTTP server. */
++    close() {
++        for (const client of this._clients) {
++            try {
++                client.end();
++            }
++            catch {
++                /* ignore */
++            }
++        }
++        this._clients.clear();
++        return new Promise((resolve, reject) => {
++            this._server.close((err) => {
++                if (err)
++                    reject(err);
++                else
++                    resolve();
++            });
++        });
++    }
++    // ---------------------------------------------------------------------------
++    // Private
++    // ---------------------------------------------------------------------------
++    _handleRequest(req, res) {
++        const url = req.url ?? '/';
++        if (url === '/' || url === '/index.html') {
++            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
++            res.end(DASHBOARD_HTML);
++            return;
++        }
++        if (url === '/events') {
++            res.writeHead(200, {
++                'Content-Type': 'text/event-stream',
++                'Cache-Control': 'no-cache',
++                Connection: 'keep-alive',
++                'Access-Control-Allow-Origin': '*',
++            });
++            res.flushHeaders();
++            this._clients.add(res);
++            req.on('close', () => {
++                this._clients.delete(res);
++            });
++            return;
++        }
++        if (req.method === 'POST' && req.url === '/probe-events') {
++            const chunks = [];
++            req.on('data', (chunk) => chunks.push(chunk));
++            req.on('end', () => {
++                try {
++                    const body = Buffer.concat(chunks).toString('utf-8');
++                    const event = JSON.parse(body);
++                    this.onEvent(event);
++                    res.writeHead(204);
++                    res.end();
++                }
++                catch {
++                    res.writeHead(400, { 'Content-Type': 'text/plain' });
++                    res.end('Bad Request');
++                }
++            });
++            return;
++        }
++        res.writeHead(404, { 'Content-Type': 'text/plain' });
++        res.end('Not Found');
++    }
++}
+diff --git a/dist/sinks/http.d.ts b/dist/sinks/http.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..193d1accf079d75e4d36d8d67b653229b7104359
+--- /dev/null
++++ b/dist/sinks/http.d.ts
+@@ -0,0 +1,8 @@
++import type { AgentRunEvent } from '../core/types.js';
++import type { Sink } from '../core/event-bus.js';
++export declare class HttpSink implements Sink {
++    private url;
++    private headers?;
++    constructor(url: string, headers?: Record<string, string>);
++    onEvent(event: AgentRunEvent): Promise<void>;
++}
+diff --git a/dist/sinks/http.js b/dist/sinks/http.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..3f67e38b0e38d46ed54ec9a0cd7321c74724c737
+--- /dev/null
++++ b/dist/sinks/http.js
+@@ -0,0 +1,20 @@
++export class HttpSink {
++    url;
++    headers;
++    constructor(url, headers) {
++        this.url = url;
++        this.headers = headers;
++    }
++    async onEvent(event) {
++        try {
++            await fetch(this.url, {
++                method: 'POST',
++                headers: { 'Content-Type': 'application/json', ...this.headers },
++                body: JSON.stringify(event),
++            });
++        }
++        catch (err) {
++            process.stderr.write(`[observer/http] fetch error: ${err}\n`);
++        }
++    }
++}
+diff --git a/dist/sinks/tokentracker.d.ts b/dist/sinks/tokentracker.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..53bb08f0f726ae6e78f4b02ac4d492ff33f4ef58
+--- /dev/null
++++ b/dist/sinks/tokentracker.d.ts
+@@ -0,0 +1,10 @@
++import type { AgentRunEvent } from '../core/types.js';
++import type { Sink } from '../core/event-bus.js';
++export declare class TokentrackerSink implements Sink {
++    private ledgerPath;
++    private costPerThousandTokens;
++    private pendingRequests;
++    private pendingResponseText;
++    constructor(ledgerPath?: string, costPerThousandTokens?: number);
++    onEvent(event: AgentRunEvent): void;
++}
+diff --git a/dist/sinks/tokentracker.js b/dist/sinks/tokentracker.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..46648baa8687b4f8c1fe2fcd79a8636ea4cd25d1
+--- /dev/null
++++ b/dist/sinks/tokentracker.js
+@@ -0,0 +1,112 @@
++import { appendFileSync, mkdirSync } from 'node:fs';
++import { homedir } from 'node:os';
++import { join, dirname } from 'node:path';
++import { computeCost, computeEstimatedCost } from '../costs.js';
++import { estimateTokenCount } from '../estimation.js';
++export class TokentrackerSink {
++    ledgerPath;
++    costPerThousandTokens;
++    pendingRequests = new Map();
++    pendingResponseText = new Map();
++    constructor(ledgerPath, costPerThousandTokens) {
++        this.ledgerPath =
++            ledgerPath ??
++                process.env['AICRAFT_USAGE_LOG'] ??
++                join(homedir(), '.ai-craft', 'usage.jsonl');
++        const configuredRate = costPerThousandTokens ?? Number(process.env['AGENT_OBSERVER_COST_PER_1K_TOKENS']);
++        this.costPerThousandTokens =
++            Number.isFinite(configuredRate) && configuredRate > 0 ? configuredRate : null;
++    }
++    onEvent(event) {
++        if (event.event_type === 'request_sent') {
++            this.pendingRequests.set(event.run_id, event.messages);
++            return;
++        }
++        if (event.event_type === 'text_delta' || event.event_type === 'thinking_delta') {
++            if (typeof event.text === 'string') {
++                const existing = this.pendingResponseText.get(event.run_id) ?? '';
++                this.pendingResponseText.set(event.run_id, existing + event.text);
++            }
++            return;
++        }
++        if (event.event_type === 'error') {
++            this.pendingRequests.delete(event.run_id);
++            this.pendingResponseText.delete(event.run_id);
++            return;
++        }
++        if (event.event_type !== 'run_complete')
++            return;
++        let inputTokens = event.usage?.input_tokens ?? null;
++        let outputTokens = event.usage?.output_tokens ?? null;
++        let tokenSource = event.usage?.token_source ?? 'unavailable';
++        let cost = computeCost(event.provider, event.model, inputTokens, outputTokens);
++        // Estimate only when BOTH a request_sent event AND at least one response-text
++        // event (text_delta/thinking_delta) were observed for this run. A run with
++        // request_sent but zero response text (e.g. an empty/failed response with no
++        // deltas) must fall through to the existing 'unavailable' behavior rather than
++        // silently estimating 0 output tokens from an empty string — see approved
++        // design's "Error Handling" section (docs/plans/2026-07-15-cortex-cost-tracking-design.md).
++        if (tokenSource === 'unavailable' &&
++            this.pendingRequests.has(event.run_id) &&
++            this.pendingResponseText.has(event.run_id)) {
++            try {
++                const requestMessages = this.pendingRequests.get(event.run_id);
++                const responseText = this.pendingResponseText.get(event.run_id) ?? '';
++                inputTokens = estimateTokenCount(JSON.stringify(requestMessages));
++                outputTokens = estimateTokenCount(responseText);
++                tokenSource = 'estimated';
++                if (this.costPerThousandTokens !== null) {
++                    cost = computeEstimatedCost(inputTokens + outputTokens, this.costPerThousandTokens);
++                }
++            }
++            catch {
++                // Estimation must never crash the sink — fall back to unavailable.
++                inputTokens = null;
++                outputTokens = null;
++                tokenSource = 'unavailable';
++                cost = null;
++            }
++        }
++        this.pendingRequests.delete(event.run_id);
++        this.pendingResponseText.delete(event.run_id);
++        // Mutate the event object itself (not just this sink's own ledger line
++        // below) so that sinks registered AFTER TokentrackerSink on the same
++        // EventBus — e.g. DebuggerSink, which broadcasts the event verbatim over
++        // SSE — observe the enriched token/cost figures too. EventBus.publish()
++        // dispatches this SAME object reference synchronously to every sink in
++        // registration order (see core/event-bus.ts); TokentrackerSink is
++        // registered before DebuggerSink in getObserver() (xfuse), so mutating
++        // here — before this method returns — is sufficient with no
++        // republish/duplicate-event mechanism needed.
++        if (event.usage) {
++            event.usage.input_tokens = inputTokens;
++            event.usage.output_tokens = outputTokens;
++            event.usage.total_tokens =
++                inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null;
++            event.usage.token_source = tokenSource;
++        }
++        if (cost !== null) {
++            event.cost_usd = cost;
++        }
++        const line = JSON.stringify({
++            ts: event.ts,
++            run_id: event.run_id,
++            ...(event.session_id !== undefined ? { session_id: event.session_id } : {}),
++            provider: event.provider,
++            model: event.model,
++            input_tokens: inputTokens,
++            output_tokens: outputTokens,
++            token_source: tokenSource,
++            latency_ms: event.latency_ms,
++            ...(event.ttft_ms !== undefined ? { ttft_ms: event.ttft_ms } : {}),
++            ...(cost !== null ? { cost_usd: cost } : {}),
++        });
++        try {
++            mkdirSync(dirname(this.ledgerPath), { recursive: true });
++            appendFileSync(this.ledgerPath, line + '\n');
++        }
++        catch {
++            /* skip silently */
++        }
++    }
++}
+diff --git a/index.d.ts b/index.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f36e3279ecb80ce20f56cc9bd71f1cd0ddc69f42
+--- /dev/null
++++ b/index.d.ts
+@@ -0,0 +1,3 @@
++// ORBITAL PATCH (temporary, via pnpm patch): see ./index.js for rationale.
++// Type-only re-export of the locally-compiled './dist/index.d.ts'.
++export * from './dist/index.js';
+diff --git a/index.js b/index.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..794ef2bf7519099c729928e12e43b55c32b194fa
+--- /dev/null
++++ b/index.js
+@@ -0,0 +1,11 @@
++// ORBITAL PATCH (temporary, via pnpm patch): the published tarball for
++// @ai-craft/agent-observer@0.1.0 declares "main": "./index.js" /
++// "types": "./index.d.ts" in package.json but ships NEITHER file — only
++// './src/index.ts' sources are published (worse than @ai-craft/agent-llm's
++// broken-shim defect: this package has no root entry file at all). This
++// file is new, created by this patch, re-exporting the package's own
++// './src/index.ts' compiled locally by this patch (with the package's own
++// tsconfig.lib.json settings, module=NodeNext) into './dist/index.js'.
++// Remove this patch once ai-craft republishes a real build. See
++// docs/decisions/0001-runtime-and-reuse.md.
++export * from './dist/index.js';
