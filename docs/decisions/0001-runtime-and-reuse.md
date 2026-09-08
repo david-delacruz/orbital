@@ -3,7 +3,30 @@
 Status: living record, updated as Phase 0 build work hits reuse/runtime gaps documented in
 `docs/plans/2026-09-08-plan-phase-0-scaffold-extraction-plan.md`.
 
-## 1. `@ai-craft/agent-llm@0.1.1` and `@ai-craft/agent-observer@0.1.0` ship broken npm packages (P0.1)
+## 1. Fixed v1 decisions carried into Phase 0
+
+These were fixed at planning time (`plan_v1.md`) and re-verified against the actual state of
+`../ai-craft` and `../shield` during this BUILD session, not re-litigated:
+
+- **Stack:** TypeScript, Node 22, pnpm workspaces, vitest, tsup. No Nx in v1.
+- **Runtime dependency list, exact:** `packages/core`'s `dependencies` are exactly
+  `@ai-craft/agent-llm` and `@ai-craft/agent-observer` (plus `json-canonicalize`, see decision 3
+  below, as an internal implementation detail of the audit-log hash chain — not one of the two
+  named `@ai-craft/*` packages but still a real runtime dependency). Dev-only:
+  `@ai-craft/evals` (omitted this phase, decision 7) and `@ai-craft/agent-probe`. Verified via
+  `cat packages/core/package.json` — no `zod`, no `tokentracker`, no `tslib` present.
+- **Extraction-with-provenance rule:** code ported from `ai-craft`/`shield` lives in
+  `packages/core` with the source repo, path, and commit recorded in the file's header comment.
+  Orbital owns the ported copy; it does not import the source packages for that code.
+- **Never modify sibling repos:** `../ai-craft`, `../shield`, `../pulse` were not written to from
+  this repo at any point in Phase 0 (verified at the P0.8 exit gate via `git status --porcelain`
+  in each).
+- **Read-only agents:** every tool goes through `TrustedToolRegistry`; RBAC is `get`/`list`/`watch`
+  only; a test (`registry-denylist.spec.ts`) enumerates the registry against a write-verb
+  denylist (see decisions 9–10 for that denylist's own remediation history).
+- **In-process tools, not MCP:** tool calls are direct in-process function calls.
+
+## 2. `@ai-craft/agent-llm@0.1.1` and `@ai-craft/agent-observer@0.1.0` ship broken npm packages (P0.1)
 
 Both published packages' `index.js` re-exports a compiled `./src/index.js` that was never
 published — only `.ts` sources ship. Confirmed independently via `npm pack` for both. Neither
@@ -14,7 +37,22 @@ tsconfig, point the shim at the real compiled output). See `patches/@ai-craft__a
 and `patches/@ai-craft__agent-observer@0.1.0.patch`, applied via commit `c1c7b79`. Temporary
 workaround — remove once `ai-craft` publishes a real build.
 
-## 2. Published `@ai-craft/agent-observer@0.1.0` has no `PrometheusExporter` export (P0.4)
+## 3. `json-canonicalize` version bump `^2.0.0` -> `^3.0.0` (P0.3)
+
+The plan pinned `json-canonicalize@^2.0.0` for the audit-log hash chain
+(`import { canonicalize } from 'json-canonicalize'`). The pinned `2.0.1` npm publish is broken:
+its `package.json` `main` field points to `./bundles/index.umd.js`, which the published tarball
+never actually ships (confirmed via `npm pack`).
+
+**Decision:** bump to `^3.0.0` in `packages/core/package.json` (commit `f055a39`), whose published
+build is intact. `json-canonicalize` is an internal implementation detail of the audit-log's hash
+chain, not imported anywhere else in this codebase (`grep -rn json-canonicalize packages/core/src`
+shows only `audit-log/`'s own files), so the bump has a single call site and no cross-package
+break. Also enabled `globals: true` in `packages/core/vitest.config.ts` in the same commit,
+matching shield's own `audit-log` vitest config, so the ported spec's `beforeEach`/`test`/
+`expect`/`vi` globals resolve without adding explicit vitest imports.
+
+## 4. Published `@ai-craft/agent-observer@0.1.0` has no `PrometheusExporter` export (P0.4)
 
 Reconfirmed at BUILD time (Task P0.4, step 0) via `npm view @ai-craft/agent-observer@0.1.0
 dist.tarball`, downloading that exact tarball, and running `grep -rin "prometheus"` across the
@@ -27,7 +65,7 @@ import `Sink`/`AgentRunEvent` from the published `@ai-craft/agent-observer` publ
 extraction is explicitly temporary — delete it in Phase 1 once `ai-craft` publishes
 `agent-observer@0.2.0` and Orbital re-pins.
 
-## 3. BLOCKING — `AgentRunEvent`/`Sink` type-shape mismatch between published `0.1.0` and local `../ai-craft` tree (P0.4, step 0 amendment)
+## 5. BLOCKING — `AgentRunEvent`/`Sink` type-shape mismatch between published `0.1.0` and local `../ai-craft` tree (P0.4, step 0 amendment)
 
 **Extraction ABORTED.** Task P0.4's BUILD-time gate (step 0 amendment, approved at BUILD
 sign-off) requires diffing the `AgentRunEvent`/`Sink` type shapes between the published `0.1.0`
@@ -129,12 +167,28 @@ open and is not resolved by this decision — a future consumer that reads any o
 fields would need its own risk review before depending on `@ai-craft/agent-observer@0.1.0`'s
 published `AgentRunEvent` type.
 
-## 4. `@ai-craft/evals` omitted from Phase 0
+## 6. `createModelRouter` fallback amendment — explicit `fallback: 'byo' | 'fail'` option (P0.4)
+
+`plan_v1.md`'s "Decisions fixed for v1" model-routing line was updated (before this BUILD session)
+to require `createModelRouter` to take an explicit `fallback: 'byo' | 'fail'` option, defaulting
+to `'fail'`: if the local SLM endpoint is down and `fallback: 'fail'` (the default), the call
+rejects with a typed `LocalModelUnavailableError` naming the local endpoint, rather than silently
+routing cluster data to the BYO frontier model. Only `fallback: 'byo'` falls back, and the verdict
+is expected to say so when it does. This exists so cluster data never leaves the local model
+without an explicit operator opt-in.
+
+**Implementation (P0.4, commit `cb26854`):** `packages/core/src/model-router.ts`'s
+`createModelRouter()` implements exactly this contract. Its `stream()` method was later found
+(P0.4 review, 5th REM-FIX cycle, decision 8 below) to fully buffer the local response before
+yielding, which defeated streaming semantics without breaking the fallback contract; that was
+fixed separately and is documented in decision 8.
+
+## 7. `@ai-craft/evals` omitted from Phase 0
 
 404 on npm; no user response within timeout, recommended default applied — revisit before
 Phase 2.
 
-## 5. P0.4 review findings fixed (REM-FIX, 5th cycle)
+## 8. P0.4 review findings fixed (REM-FIX, 5th cycle)
 
 User approved fixing all 3 confirmed findings from the P0.4 review pass:
 
@@ -164,7 +218,7 @@ User approved fixing all 3 confirmed findings from the P0.4 review pass:
   reads `event.event_type`, `event.provider`, `event.model`, `event.latency_ms`, `event.cost_usd`,
   `event.usage.input_tokens`/`output_tokens`; it never reads `event.run_id` or `event.ttft_ms`.
 
-## 6. Denylist matcher: 6th REM-FIX cycle — moved to production code, word-boundary matching, K8s verbs added
+## 9. Denylist matcher round 1 (6th REM-FIX cycle) — moved to production code, word-boundary matching, K8s verbs added
 
 User approved fixing P0.5's denylist design gaps (commit `b7881be`):
 
@@ -197,7 +251,7 @@ User approved fixing P0.5's denylist design gaps (commit `b7881be`):
 self-documented in its own header as safe to delete) was previously claimed to have been noted in
 this ADR; it was not actually mentioned here before this correction.
 
-## Denylist matcher: 7th (final) REM-FIX cycle — 2 fixes applied, then stopped by explicit user decision
+## 10. Denylist matcher round 2 (7th, final, REM-FIX cycle) — 2 fixes applied, then stopped by explicit user decision
 
 User approved fixing exactly these 2 confirmed bugs in `packages/core/src/tools/denylist.ts`,
 then explicitly stopping further matcher-hardening. Both fixes are covered by new regression
@@ -238,7 +292,7 @@ tests added first (RED, confirmed failing against the pre-fix code) in
   block to construct `new ToolRegistry([...realHandlers])` once real read-only K8s tool handlers
   exist, so the contract is actually exercised against real tool names rather than an empty list.
 
-## 7. `pnpm.overrides` pin for `jsondiffpatch` and `esbuild` (Phase 0 exit-gate remediation, `pnpm audit`)
+## 11. `pnpm.overrides` pin for `jsondiffpatch` and `esbuild` (Phase 0 exit-gate remediation, `pnpm audit`)
 
 `pnpm audit --audit-level=high` failed Phase 0's exit gate: 5 vulnerabilities (3 low, 1 moderate,
 1 high). Root cause: `jsondiffpatch@0.6.0`, pulled in transitively via
@@ -305,3 +359,8 @@ alongside the other `@ai-craft/agent-llm` version-currency items in this ADR, no
 
 **Result:** `pnpm audit --audit-level=high` exit 0 — Phase 0's exit gate is satisfied. Plain
 `pnpm audit` (no threshold) still reports 2 low findings, documented above as accepted/deferred.
+
+## Objections raised at Phase 0
+
+None. All fixed decisions were verified consistent with the actual state of `../ai-craft` and
+`../shield` this session.

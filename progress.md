@@ -1,0 +1,327 @@
+# Progress — ORBITAL
+<!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
+<!-- A fresh agent must be able to resume from this file alone. -->
+
+## 2026-09-09 — P0.7: Decision doc, progress.md, session-handoff.md
+
+**What was done:**
+- Reviewed `docs/decisions/0001-runtime-and-reuse.md` (built up incrementally across P0.4/P0.5/P0.6
+  remediation cycles) for completeness against the plan's P0.7 checklist. Found and fixed gaps:
+  - Added a new "§1 Fixed v1 decisions carried into Phase 0" section (stack, exact runtime-dep
+    list, extraction-with-provenance rule, never-modify-sibling-repos, read-only-agents/RBAC,
+    in-process tools) — previously the ADR jumped straight into workaround-specific decisions
+    without ever stating the fixed baseline.
+  - Added a new "§3 `json-canonicalize` version bump `^2.0.0` -> `^3.0.0`" section (P0.3, commit
+    `f055a39`) — the version bump existed only in a commit-message footnote, not in the ADR.
+  - Added a new "§6 `createModelRouter` fallback amendment" section documenting the
+    `fallback: 'byo' | 'fail'` (default `'fail'`) contract and why `plan_v1.md`'s model-routing
+    line was written that way — previously only mentioned in passing inside the P0.4 review-fix
+    section.
+  - Fixed non-contiguous numbering: the denylist matcher's 7th (final) REM-FIX cycle section had
+    no number at all, breaking the sequence `1,2,3,4,5,6,[none],7`. Renumbered the entire document
+    1–11 contiguously (see below for the final map).
+  - Added a final "Objections raised at Phase 0" section per the plan's required content: "None.
+    All fixed decisions were verified consistent with the actual state of `../ai-craft` and
+    `../shield` this session."
+  - Final section map: §1 fixed v1 decisions, §2 agent-llm/agent-observer pnpm-patch workaround
+    (P0.1), §3 json-canonicalize bump (P0.3), §4 Prometheus sink gap (P0.4), §5 BLOCKING
+    AgentRunEvent/Sink type-shape mismatch + scoped-risk resolution (P0.4), §6 model-router
+    fallback amendment (P0.4), §7 `@ai-craft/evals` omitted, §8 P0.4 review findings fixed (5th
+    REM-FIX cycle), §9 denylist round 1 / 6th REM-FIX cycle, §10 denylist round 2 / 7th (final)
+    REM-FIX cycle, §11 jsondiffpatch/esbuild `pnpm.overrides` pin.
+- Wrote this file (repo-root `progress.md`), reconstructed from `git log` — one entry per
+  P0.0–P0.7 task cluster, including every REM-FIX/circuit-breaker cycle as part of the honest
+  history (not glossed over).
+- Wrote repo-root `session-handoff.md` with the volkz-GitHub-account landmine, the
+  prometheus-sink.ts temporary-extraction landmine, the 2 pnpm-patch landmines, the
+  evaluator.spec.ts test-quality gap, the vacuous registry-denylist.spec.ts empty-registry test,
+  the 2 remaining LOW pnpm-audit findings, and the 2 leftover untracked scratch paths
+  (`packages/core/src/__scratch_close_before_ready.spec.ts` and `/tmp/orbital-clean-clone`) that
+  a repo safety hook has repeatedly blocked automated deletion of.
+
+**Verified (commands + results):**
+```
+$ CI=true pnpm -F @orbital/core exec vitest run
+ Test Files  14 passed (14)
+      Tests  122 passed (122)
+EXIT: 0
+```
+(122 = 121 real ported/new specs + 1 leftover untracked scratch spec,
+`packages/core/src/__scratch_close_before_ready.spec.ts` — matches the expected count for this
+phase; that scratch file is a known landmine, see `session-handoff.md`, not deleted by this
+doc-only task per its own scope.)
+```
+$ grep -n "^## " docs/decisions/0001-runtime-and-reuse.md
+1,2,3,4,5,6,7,8,9,10,11 (contiguous) + trailing "Objections raised at Phase 0"
+EXIT: 0
+```
+```
+$ pgrep -f "vitest|jest" || echo "Clean"
+Clean
+```
+
+**What's broken or unverified:**
+- P0.8 (final exit-gate verification: `pnpm install && pnpm typecheck && pnpm lint && pnpm test`,
+  `pnpm audit`, dependency-list grep, workspace/file: grep, sibling-repo `git status --porcelain`
+  checks) has not run yet as its own task — this session only re-ran the test suite as this
+  phase's own required check, not the full P0.8 gate.
+
+**Concrete next step:**
+Run Task P0.8 — the exit-gate verification — and append its results as the final `progress.md`
+entry, then declare Phase 0 complete.
+
+---
+
+## 2026-09-08 — P0.6: CI workflow (typecheck/lint/test/audit on push/PR)
+
+**What was done:**
+- Added `.github/workflows/` CI mirroring the locally-verified commands exactly: `pnpm install`,
+  `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm audit --audit-level=high`, triggered on
+  push/PR.
+- Ahead of the P0.8 exit gate, ran `pnpm audit --audit-level=high` locally and found 5
+  vulnerabilities (3 low, 1 moderate, 1 high) rooted in a transitively-pulled
+  `jsondiffpatch@0.6.0` (via `@ai-craft/agent-llm > ai > jsondiffpatch`) — prototype pollution
+  (`GHSA-j4fx-xxwh-2485`, high) and an `HtmlFormatter` XSS issue (`GHSA-33vc-wfww-vjfv`,
+  moderate). Fixed via a root `pnpm.overrides` pin (`jsondiffpatch: ">=0.7.6"`), plus a bonus
+  `esbuild: ">=0.28.1"` override closing a low-severity dev-only finding
+  (`GHSA-g7r4-m6w7-qqqr`) since `tsup`/`vite`'s own peer ranges already accept that version. Two
+  low-severity findings (`ai`, `@ai-sdk/provider-utils`) were left unfixed — both require a major
+  version bump that would break `@ai-craft/agent-llm`'s own declared dependency contract;
+  documented as a Phase 2+ follow-up in `docs/decisions/0001-runtime-and-reuse.md` §11.
+
+**Verified (commands + results):**
+```
+$ pnpm audit --audit-level=high
+EXIT: 0 (was exit 1, 5 vulnerabilities, before the override)
+```
+```
+$ pnpm why jsondiffpatch -r
+only the 0.7.6 resolution under @ai-craft/agent-llm > ai > jsondiffpatch
+```
+```
+$ CI=true pnpm -F @orbital/core exec vitest run
+122/122 passing (unchanged)
+```
+```
+$ pnpm typecheck && pnpm lint
+EXIT: 0 (both)
+```
+
+**What's broken or unverified:**
+- Plain `pnpm audit` (no `--audit-level` threshold) still reports 2 low findings — accepted risk,
+  documented, not blocking the `--audit-level=high` gate P0.8 checks.
+- CI has not yet been triggered by a push at time of writing (no remote configured this session).
+
+---
+
+## 2026-09-08 — P0.5: Write-verb denylist (initial pass + 2 REM-FIX rounds)
+
+**What was done:**
+- Initial pass (commit `1c1820c`): added `registry-denylist.spec.ts`, a contract test asserting
+  `ToolRegistry` never registers a tool whose name matches a write-verb denylist.
+- **Round 1 (6th REM-FIX cycle, user-approved, commit `b7881be`):** review found the denylist
+  unreachable from `dist/` (it lived inline in the `.spec.ts` file, which `tsup` never builds) and
+  a substring-matching false positive (`'bind'` matched inside the legitimate noun `'bindings'`,
+  which would have wrongly flagged `list_rbac_bindings`, a real planned Phase 2 read tool). Fixed
+  by moving `WRITE_VERB_DENYLIST`/`containsWriteVerb()` into production code
+  (`packages/core/src/tools/denylist.ts`), re-exporting from `index.ts`, switching to
+  word-boundary/segment matching, and expanding the denylist with 11 K8s-specific mutating verbs
+  (`apply`, `scale`, `cordon`, `drain`, `evict`, `expose`, `replace`, `rollout`, `taint`, `label`,
+  `annotate`).
+- **Round 2 (7th, final, REM-FIX cycle, user-approved, commit `9f327b5`):** fixed exactly 2 more
+  confirmed bugs — an acronym-boundary false negative (`auditCRDPatch`/`syncRBACBind` fused into
+  one unmatched segment) and a `portforward` multi-word gap (`port_forward_pod`/`portForwardPod`
+  split into segments that individually didn't match). Regression tests added first (RED verified
+  against pre-fix code), then GREEN. User then explicitly stopped further matcher-hardening;
+  compound-verb tokenization gaps, all-caps-fused names, and the structurally-vacuous
+  empty-registry test are documented as tracked Phase 2 follow-ups in
+  `docs/decisions/0001-runtime-and-reuse.md` §10, not fixed now.
+- ADR correction (commit `d7b6aae`): the ADR's denylist history had skipped documenting Round 1
+  entirely (jumped from the 5th REM-FIX cycle straight to the 7th) — added the missing section.
+
+**Verified (commands + results):**
+```
+$ pnpm -F @orbital/core build && grep -rn "WRITE_VERB_DENYLIST" packages/core/dist
+(match found post-fix; no match pre-fix — confirms dist/ reachability)
+```
+```
+$ CI=true pnpm -F @orbital/core exec vitest run -- registry-denylist
+containsWriteVerb() cases pass: list_rbac_bindings/getRoleBindings/listCRDBindings -> false;
+bindRole/auditCRDPatch/syncRBACBind/watchPVCEvict/port_forward_pod/portForwardPod -> true
+EXIT: 0
+```
+
+**What's broken or unverified:**
+- `registry-denylist.spec.ts`'s first `describe` block constructs `new ToolRegistry([])` — an
+  empty registry structurally cannot fail this assertion. Tracked as a Phase 2 rewrite item
+  (construct `new ToolRegistry([...realHandlers])` once real tool handlers exist).
+- Compound-verb tokenization (`autoscale`, `rescale`) and all-caps-fused names (`DELETEPOD`)
+  remain unhandled by design — deferred to Phase 2 per explicit user scope boundary.
+
+---
+
+## 2026-09-08 — P0.4: model-router, prometheus-sink, run-observer (+ 5th REM-FIX cycle)
+
+**What was done:**
+- Step-0 type-shape gate: diffed `AgentRunEvent`/`Sink` between the published
+  `@ai-craft/agent-observer@0.1.0` tarball and the local `../ai-craft` tree at the pinned commit.
+  Found a real divergence (4 optional fields present locally, absent from the published type).
+  Extraction **aborted** per the gate's unconditional rule; recorded in
+  `docs/decisions/0001-runtime-and-reuse.md` §5 (commit `e2b80c5`). User was consulted with the
+  exact diff and approved **scoped risk acceptance**, since `PrometheusExporter.onEvent` only
+  reads fields common to both versions — proceed with the extraction on that explicit basis.
+- `createModelRouter` (commit `cb26854`): explicit `fallback: 'byo' | 'fail'` option, default
+  `'fail'`, so cluster data never leaves the local model without explicit operator opt-in.
+- `PrometheusExporter` extracted as `packages/core/src/prometheus-sink.ts` (commit `331cacf`,
+  temporary — see `docs/decisions/0001-runtime-and-reuse.md` §4), `createRunObserver` composing
+  it with `@ai-craft/agent-observer` (commit `4c93d06`), full barrel export (commit `6648ffb`).
+  Also fixed a `withFallback` generic-typing bug so `chat()` resolves `ChatResponse` rather than
+  `Promise<ChatResponse>` (commit `80e4f96`).
+- **5th REM-FIX cycle (user-approved, commits `34b33ce`, `db046af`, `338c012`):** fixed all 3
+  confirmed review findings — (1) CRITICAL: `PrometheusExporter.ready`'s unguarded promise
+  rejection could crash the whole process on Node 22 unhandled-rejection termination; fixed by
+  attaching an internal `.catch()` to `this.ready` itself, exposing a `degraded` getter. (2) HIGH:
+  `model-router.stream()` fully buffered the local response into an array before yielding,
+  defeating streaming semantics; rewritten to yield incrementally. (3) HIGH (doc-only): ADR's
+  `PrometheusExporter.onEvent` field list was wrong (claimed fields never read, omitted fields
+  actually read) — corrected.
+
+**Verified (commands + results):**
+```
+$ CI=true pnpm -F @orbital/core exec vitest run
+PROM-P5-1212/1213 (unhandled-rejection regression) pass; 4 new stream() specs pass
+EXIT: 0
+```
+```
+$ pnpm typecheck && pnpm lint
+EXIT: 0 (both)
+```
+
+**What's broken or unverified:**
+- The accepted type-shape divergence risk (`parent_run_id`, `tool_result_content`,
+  `retry_count`, `insight` absent from published `AgentRunEvent`) remains open for any *future*
+  consumer of these published types that reads one of those 4 fields — not resolved by this
+  decision, only scoped to `PrometheusExporter`'s actual field usage.
+
+---
+
+## 2026-09-08 — P0.3: audit-log, evaluator, decision-block, policy-schema (+ pnpm-patch workaround, + 4th REM-FIX cycle)
+
+**What was done:**
+- Ported `audit-log` (hash-chained evidence log) from `shield` (commit `f055a39`). Bumped
+  `json-canonicalize` `^2.0.0` -> `^3.0.0` in the same commit — the pinned `2.0.1` npm publish is
+  broken (`main` points at a bundle the tarball never ships). Enabled `globals: true` in
+  `packages/core/vitest.config.ts` to match shield's own audit-log vitest config.
+- Ported `evaluator`, `decision-block`, `policy-schema` from `shield`, colocated (commit
+  `70f9471`); rewrote the `@shieldhq/decision-block` import to a relative path and fixed leftover
+  `@shieldhq/*` references in JSDoc headers (the plan's grep exit criterion is a literal string
+  match, so doc comments count).
+- **Runtime dependency workaround (commit `c1c7b79`):** both `@ai-craft/agent-llm@0.1.1` and
+  `@ai-craft/agent-observer@0.1.0` ship an unimportable entry point on npm (re-export a
+  never-published compiled path). `pnpm patch`'d both locally (compiles each package's own source
+  with its own tsconfig, points the shim at the real compiled output) — temporary, to be removed
+  once `ai-craft` republishes a working build. Documented in
+  `docs/decisions/0001-runtime-and-reuse.md` §2. This same commit unblocked and committed
+  `budget.ts`/`budget.spec.ts` from P0.2, which had been blocked on this same defect.
+- **4th REM-FIX cycle (circuit breaker tripped — no user response within timeout, recommended
+  default applied, commit `f745de6`):** fixed `tsc --noEmit` (missing `@types/node`, missing
+  `vitest/globals` tsconfig types) and `eslint` (6 errors, incl. 2 pre-existing shield type bugs
+  carried over verbatim in ported spec fixtures) across both P0.2 and P0.3.
+
+**Verified (commands + results):**
+```
+$ tsc --noEmit && eslint src && CI=true vitest run
+tsc: EXIT 0
+eslint: EXIT 0
+vitest: 83/83 passing
+```
+(per commit `f745de6`'s own recorded verification, at that point in the build before P0.4/P0.5
+added more specs)
+
+**What's broken or unverified:**
+- `evaluator.spec.ts`'s fixture never exercises the real threat-matching logic
+  (`matched_on: 'none'` short-circuits before `matchesThreat`/`matchPattern`/
+  `getMostRestrictiveAction` run) — pre-existing weakness carried over from the shield port, not a
+  regression introduced here. Documented as a known test-quality gap, deferred.
+
+---
+
+## 2026-09-08 — P0.2: ToolRegistry, TrustedToolRegistry, compressOutput, ContextGate, compactMessages
+
+**What was done:**
+- Ported from `ai-craft`, each with source repo/path/commit recorded in its file header:
+  `ToolRegistry` (commit `7b33941`), `TrustedToolRegistry` (commit `b6cd751`), `compressOutput`
+  (commit `3ff8fec`, a `compact.ts` transitive dependency), `ContextGate` (commit `8a3d28f`,
+  tokentracker thresholds inlined rather than pulling in the whole `tokentracker` package), and
+  `compactMessages` (commit `d63ca5c`).
+- `budget.ts`/`budget.spec.ts` (also part of P0.2's file list) were ported but blocked on the
+  broken `@ai-craft/agent-llm` npm publish until the pnpm-patch workaround landed with P0.3's
+  work (commit `c1c7b79`) — see that entry.
+- Covered by the same 4th REM-FIX cycle (`tsc`/`eslint` fixes) recorded under the P0.3 entry
+  above, since that cycle fixed both packages' spec files together.
+
+**Verified (commands + results):**
+```
+$ CI=true pnpm -F @orbital/core exec vitest run -- registry trust compress context-gate compact budget
+all specs passing (see P0.3 entry's combined 83/83 count, which includes these)
+```
+
+**What's broken or unverified:**
+- None specific to this cluster beyond what's recorded under P0.3's 4th REM-FIX cycle (which this
+  cluster shares).
+
+---
+
+## 2026-09-08 — P0.1: Workspace scaffold
+
+**What was done:**
+- `pnpm-workspace.yaml`, root `package.json`, `.nvmrc` (Node 22), `tsconfig.base.json`, root
+  `eslint.config.js`, `packages/core`'s `package.json`/`tsconfig.json`/`tsup.config.ts`/
+  `vitest.config.ts`, and 4 README-only stub packages (`orbit-workloads`, `orchestrator`,
+  `server`, `ui`) (commit `e957354`).
+- Follow-up fix (commit `ab1c75c`): `tsconfig.base.json` needed `ignoreDeprecations: "6.0"` so
+  `tsup`'s dts step (which injects a deprecated `baseUrl` option) doesn't hard-error under
+  `typescript@6.0.3`; pinned `typescript` to the exact version `6.0.3` (was `^6.0.3`) so the range
+  actually enforces the `<6.1.0` ceiling `typescript-eslint@8.70.0`'s peer dependency requires;
+  added `"type": "module"` to silence a benign Node ESM reparse warning.
+
+**Verified (commands + results):**
+```
+$ pnpm install
+EXIT: 0
+$ ls packages/*/package.json
+packages/core/package.json   (only real package.json; the other 4 are README-only stubs)
+$ pnpm --filter @orbital/core run build
+EXIT: 0 (after ab1c75c's fix; failed before it)
+```
+
+**What's broken or unverified:**
+- None outstanding from this cluster.
+
+---
+
+## 2026-09-08 — P0.0: Git init and root housekeeping
+
+**What was done:**
+- `git init`, wrote `.gitignore` (`node_modules/`, `dist/`, `*.tsbuildinfo`, `coverage/`,
+  `.DS_Store`, `.env`, `.env.local`), committed the pre-existing untracked docs (`CLAUDE.md`,
+  `plan_v1.md`, `docs/`) as the initial commit (commit `c29cc5b`).
+- Follow-up (commit `b0486f5`): added `.craftflow/` to `.gitignore` — REM-FIX scope was
+  CRITICAL_ONLY (no user response within timeout, recommended default applied);
+  `.claude/settings.local.json` gitignore portability and explicit default-branch pinning were
+  deferred to `docs/decisions/0001-runtime-and-reuse.md` as noted follow-ups, not fixed in this
+  cluster.
+
+**Verified (commands + results):**
+```
+$ git log --oneline
+c29cc5b chore: initial commit (CLAUDE.md, plan_v1.md, docs)
+(one commit, as expected — b0486f5 landed immediately after as the CRITICAL_ONLY fix)
+$ git status
+clean tree, docs tracked
+```
+
+**What's broken or unverified:**
+- None outstanding from this cluster.
+
+<!-- Add older entries below this line -->
