@@ -48,7 +48,7 @@ export function parseDecisionBlock(content: string): DecisionBlock | null {
   const decisionMatch = content.match(/DECISION\s*\n([\s\S]*?)(?=\n\n|$|```)/);
   if (decisionMatch) {
     const lines = decisionMatch[1].split('\n').filter((line) => line.trim());
-    const decision: Partial<DecisionBlock> = {};
+    const decision: Partial<Record<keyof DecisionBlock, string>> = {};
 
     for (const line of lines) {
       const colonIndex = line.indexOf(':');
@@ -64,7 +64,7 @@ export function parseDecisionBlock(content: string): DecisionBlock | null {
         key === 'matched_on' ||
         key === 'reason'
       ) {
-        (decision as any)[key] = value;
+        decision[key] = value;
       }
     }
 

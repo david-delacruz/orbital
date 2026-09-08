@@ -1,11 +1,12 @@
 // Ported from shield@5186f7666df26fb4437b401290150366676e3019:packages/decision-block/src/index.spec.ts
 import { describe, it, expect } from 'vitest';
 import { parseDecisionBlock, validateDecisionBlock } from './decision-block';
+import type { DecisionBlock } from './decision-block';
 
 describe('decision-block', () => {
   describe('validateDecisionBlock', () => {
     it('should validate a correct decision block', () => {
-      const block = {
+      const block: DecisionBlock = {
         action: 'log',
         scope: 'tool.call',
         threat_id: 'none',
@@ -26,7 +27,7 @@ describe('decision-block', () => {
         threat_id: 'none',
         matched_on: 'none',
         reason: 'File read operation',
-      } as any;
+      } as unknown as DecisionBlock;
 
       const result = validateDecisionBlock(block);
       expect(result.valid).toBe(false);
@@ -39,7 +40,7 @@ describe('decision-block', () => {
         threat_id: 'none',
         matched_on: 'none',
         reason: 'File read operation',
-      } as any;
+      } as unknown as DecisionBlock;
 
       const result = validateDecisionBlock(block);
       expect(result.valid).toBe(false);

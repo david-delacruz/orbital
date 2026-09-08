@@ -14,6 +14,7 @@
     "audit": "pnpm audit --audit-level=high"
   },
   "devDependencies": {
+    "@types/node": "^26.5.0",
     "eslint": "^10.10.0",
     "tsup": "^8.5.1",
     "typescript": "6.0.3",

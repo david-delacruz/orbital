@@ -8,9 +8,11 @@ describe('evaluator', () => {
     threats: [
       {
         id: 'T-001',
+        category: 'test',
         severity: 'critical',
         action: 'block',
-        matchRules: {
+        description: 'Test threat fixture for evaluator unit tests',
+        match: {
           tool: 'dangerous_tool',
         },
       },
@@ -26,8 +28,12 @@ describe('evaluator', () => {
     it('should evaluate a decision block', () => {
       const evaluator = createEvaluator(mockPolicy);
       const decision: DecisionBlock = {
-        intent: 'call_tool',
-        action: 'read_file',
+        action: 'log',
+        scope: 'tool.call',
+        threat_id: 'none',
+        matched_on: 'none',
+        reason: 'call_tool decision fixture',
+        context: { tool: 'read_file' },
       };
 
       const result = evaluator.evaluate(decision);
@@ -39,8 +45,12 @@ describe('evaluator', () => {
     it('should check if action should be blocked', () => {
       const evaluator = createEvaluator(mockPolicy);
       const decision: DecisionBlock = {
-        intent: 'call_tool',
-        action: 'read_file',
+        action: 'log',
+        scope: 'tool.call',
+        threat_id: 'none',
+        matched_on: 'none',
+        reason: 'call_tool decision fixture',
+        context: { tool: 'read_file' },
       };
 
       const shouldBlock = evaluator.shouldBlock(decision);
@@ -50,8 +60,12 @@ describe('evaluator', () => {
     it('should check if action requires approval', () => {
       const evaluator = createEvaluator(mockPolicy);
       const decision: DecisionBlock = {
-        intent: 'call_tool',
-        action: 'read_file',
+        action: 'log',
+        scope: 'tool.call',
+        threat_id: 'none',
+        matched_on: 'none',
+        reason: 'call_tool decision fixture',
+        context: { tool: 'read_file' },
       };
 
       const requiresApproval = evaluator.requiresApproval(decision);
