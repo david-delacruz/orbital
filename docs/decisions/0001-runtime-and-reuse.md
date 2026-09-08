@@ -163,3 +163,44 @@ User approved fixing all 3 confirmed findings from the P0.4 review pass:
 - **ADR field-list inaccuracy (HIGH, doc-only):** corrected above — `PrometheusExporter.onEvent`
   reads `event.event_type`, `event.provider`, `event.model`, `event.latency_ms`, `event.cost_usd`,
   `event.usage.input_tokens`/`output_tokens`; it never reads `event.run_id` or `event.ttft_ms`.
+
+## Denylist matcher: 7th (final) REM-FIX cycle — 2 fixes applied, then stopped by explicit user decision
+
+User approved fixing exactly these 2 confirmed bugs in `packages/core/src/tools/denylist.ts`,
+then explicitly stopping further matcher-hardening. Both fixes are covered by new regression
+tests added first (RED, confirmed failing against the pre-fix code) in
+`registry-denylist.spec.ts`, then made to pass (GREEN) by the production changes below.
+
+- **Acronym-boundary false negative (fixed):** `toWordSegments()`'s camelCase splitter only
+  inserted a boundary on lower->upper transitions, so an all-caps acronym run fused with the
+  capitalized word after it (`auditCRDPatch` -> single segment `crdpatch`, matching nothing).
+  Fixed by adding an acronym->word boundary rule
+  (`.replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')`) BEFORE the existing lower->upper rule. Verified
+  `auditCRDPatch` / `syncRBACBind` / `watchPVCEvict` now all return `true` from
+  `containsWriteVerb`, while previously-passing cases (`list_rbac_bindings` -> false,
+  `getRoleBindings` -> false, `bindRole` -> true, and critically `listCRDBindings` -> false,
+  since `Bindings` there is a plural noun, not the verb `bind`) all still hold.
+- **`portforward` multi-word gap (fixed):** the denylist stored `'portforward'` as one fused
+  token, but `toWordSegments()` splits multi-word tool names on separators/camelCase, so
+  `port_forward_pod` / `portForwardPod` / `port-forward-pod` split into `['port', 'forward', ...]`
+  and neither segment alone matched. Checked for a legitimate K8s read-only tool name that would
+  contain `forward` as its own segment (e.g. a network-policy/route inspector) and found none in
+  this project's target domain; added `'forward'` to `WRITE_VERB_DENYLIST` alongside the existing
+  `'portforward'` entry (kept for a hypothetical fused single-token name). Verified
+  `port_forward_pod` / `portForwardPod` / `port-forward-pod` now all return `true`.
+- Added general camelCase regression coverage (`bindRoleToSubject`, `scaleDeployment`,
+  `getPodLogs`) since the prior 6 REM-FIX cycles left `toWordSegments()`'s camelCase-support
+  docstring claim untested by any actual camelCase case.
+
+**Explicitly deferred to Phase 2 (not fixed in this cycle, per user's hard scope boundary):**
+
+- Compound-verb tokenization gaps (e.g. `autoscale`, `rescale` — a verb fused with a prefix that
+  is itself meaningful, as opposed to an acronym).
+- All-caps-fused tool names (e.g. `DELETEPOD` with no lowercase anywhere to anchor a boundary
+  rule against).
+- The empty-registry test structural limitation: `registry-denylist.spec.ts`'s first `describe`
+  block (`'ToolRegistry write-verb denylist contract'`) constructs `new ToolRegistry([])` — an
+  empty registry can never fail this assertion, since there are no tool names to check. This test
+  is permanently vacuous until Phase 2 registers real tool handlers. Phase 2 must rewrite that
+  block to construct `new ToolRegistry([...realHandlers])` once real read-only K8s tool handlers
+  exist, so the contract is actually exercised against real tool names rather than an empty list.

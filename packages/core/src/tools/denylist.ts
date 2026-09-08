@@ -19,6 +19,12 @@ export const WRITE_VERB_DENYLIST = [
   'escalate',
   'bind',
   'impersonate',
+  // 'forward' complements 'portforward' below: real tool names split
+  // 'portforward' into ['port', 'forward', ...] on separators/camelCase
+  // (e.g. `port_forward_pod`, `portForwardPod`), so neither the fused
+  // 'portforward' token nor either half alone would be flagged without this
+  // entry. 'portforward' is kept for a hypothetical fused single-token name.
+  'forward',
   'apply',
   'scale',
   'cordon',
@@ -39,9 +45,19 @@ export type WriteVerb = (typeof WRITE_VERB_DENYLIST)[number];
  * camelCase capital-letter boundaries as separators. e.g.
  * `list_rbac_bindings` -> ['list', 'rbac', 'bindings'],
  * `bindRoleToSubject` -> ['bind', 'role', 'to', 'subject'].
+ *
+ * Acronym runs (e.g. `CRD`, `RBAC`, `PVC`) are also split from the
+ * capitalized word that follows them: the acronym->word boundary rule runs
+ * BEFORE the plain lower->upper rule so `auditCRDPatch` splits as
+ * `['audit', 'crd', 'patch']`, not a single fused `['auditcrdpatch']`-style
+ * segment. A trailing plural/compound like `CRDBindings` still splits as a
+ * single `['crd', 'bindings']` segment (not `['crd', 'bind', 'ings']`),
+ * since the rule only inserts a boundary right before the last capital of
+ * an acronym run, not inside the following word.
  */
 function toWordSegments(name: string): string[] {
   return name
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .toLowerCase()
     .split(/[_-]+/)

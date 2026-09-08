@@ -56,6 +56,55 @@ describe('containsWriteVerb word-boundary matching', () => {
   it('does not flag a plain read tool name', () => {
     expect(containsWriteVerb('get_pod_logs')).toBe(false);
   });
+
+  it('flags camelCase tool names using standard (non-acronym) camelCase boundaries', () => {
+    // General camelCase coverage: toWordSegments' docstring claims camelCase
+    // support (`bindRoleToSubject` -> ['bind', 'role', 'to', 'subject']), but
+    // no prior test exercised a plain (non-acronym) camelCase split.
+    expect(containsWriteVerb('bindRoleToSubject')).toBe(true);
+    expect(containsWriteVerb('scaleDeployment')).toBe(true);
+    expect(containsWriteVerb('getPodLogs')).toBe(false);
+  });
+
+  it('flags an acronym-boundary write verb: auditCRDPatch (CRD acronym then Patch)', () => {
+    // Acronym-boundary false negative: the camelCase splitter only inserted
+    // a boundary on lower->upper transitions, so 'CRDPatch' fused into one
+    // segment ('crdpatch') that matched nothing. An acronym->word boundary
+    // rule is required before the existing lower->upper rule.
+    expect(containsWriteVerb('auditCRDPatch')).toBe(true);
+  });
+
+  it('flags an acronym-boundary write verb: syncRBACBind (RBAC acronym then Bind)', () => {
+    expect(containsWriteVerb('syncRBACBind')).toBe(true);
+  });
+
+  it('flags an acronym-boundary write verb: watchPVCEvict (PVC acronym then Evict)', () => {
+    expect(containsWriteVerb('watchPVCEvict')).toBe(true);
+  });
+
+  it('still does NOT flag listCRDBindings after the acronym-boundary fix (Bindings is a plural noun, not the verb "bind")', () => {
+    // Regression guard: the acronym rule must split 'CRDBindings' into
+    // ['crd', 'bindings'], not ['crd', 'bind', 'ings'] or similar — 'bindings'
+    // must remain a single segment that does not equal the verb 'bind'.
+    expect(containsWriteVerb('listCRDBindings')).toBe(false);
+  });
+
+  it('flags port_forward_pod (snake_case multi-word split of portforward)', () => {
+    // portforward multi-word gap: the denylist stores 'portforward' as one
+    // fused token, but toWordSegments splits multi-word tool names on
+    // separators/camelCase, so realistic tool names like port_forward_pod
+    // split into ['port', 'forward', 'pod'] and neither segment alone
+    // matched the fused 'portforward' entry.
+    expect(containsWriteVerb('port_forward_pod')).toBe(true);
+  });
+
+  it('flags portForwardPod (camelCase multi-word split of portforward)', () => {
+    expect(containsWriteVerb('portForwardPod')).toBe(true);
+  });
+
+  it('flags port-forward-pod (kebab-case multi-word split of portforward)', () => {
+    expect(containsWriteVerb('port-forward-pod')).toBe(true);
+  });
 });
 
 describe('WRITE_VERB_DENYLIST coverage', () => {
@@ -71,6 +120,7 @@ describe('WRITE_VERB_DENYLIST coverage', () => {
       'escalate',
       'bind',
       'impersonate',
+      'forward',
       'apply',
       'scale',
       'cordon',
