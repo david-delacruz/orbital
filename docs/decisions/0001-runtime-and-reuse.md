@@ -90,8 +90,8 @@ hard rule, `../ai-craft` is never modified from this repo.
 (`import type { AgentRunEvent, Sink } from '@ai-craft/agent-observer';`) would bind
 `PrometheusExporter`'s logic — written and tested against the local tree's richer shape — to the
 published package's narrower shape. `PrometheusExporter.onEvent` itself only reads
-`event.event_type`, `event.run_id`, `event.latency_ms`/`ttft_ms`/`cost_usd`,
-`event.usage?.input_tokens`/`output_tokens` — none of the newly-diverged fields — so this specific
+`event.event_type`, `event.provider`, `event.model`, `event.latency_ms`, `event.cost_usd`,
+`event.usage.input_tokens`/`output_tokens` — none of the newly-diverged fields — so this specific
 extraction is very likely incidentally safe at the field level actually read. The gate's
 instruction is unconditional ("if they differ in ANY way, abort"), independent of whether this
 particular consumer happens to read only the unchanged fields, because the risk it guards against
@@ -120,8 +120,8 @@ proceed."** This selects the second follow-up option: proceed with the `promethe
 accepting the documented type-shape divergence (`parent_run_id`, `tool_result_content`,
 `retry_count`, `insight` — all absent from the published `AgentRunEvent`, present locally),
 scoped specifically to the fact that `PrometheusExporter.onEvent` only reads `event.event_type`,
-`event.run_id`, `event.latency_ms`/`ttft_ms`/`cost_usd`, and
-`event.usage?.input_tokens`/`output_tokens` — none of which are among the 4 diverged fields.
+`event.provider`, `event.model`, `event.latency_ms`, `event.cost_usd`, and
+`event.usage.input_tokens`/`output_tokens` — none of which are among the 4 diverged fields.
 This is an explicit user decision, not a builder-agent improvisation. Steps 1–9 of Task P0.4
 (prometheus-sink and run-observer extraction) proceed on this basis; the accepted structural-drift
 risk for any *future* consumer of these published types (not just `PrometheusExporter`) remains
@@ -133,3 +133,33 @@ published `AgentRunEvent` type.
 
 404 on npm; no user response within timeout, recommended default applied — revisit before
 Phase 2.
+
+## 5. P0.4 review findings fixed (REM-FIX, 5th cycle)
+
+User approved fixing all 3 confirmed findings from the P0.4 review pass:
+
+- **`PrometheusExporter` unguarded promise rejection (CRITICAL, process-crash risk):**
+  `PrometheusExporter`'s constructor now attaches an internal `.catch()` handler to `this.ready`
+  itself (not a separate derived promise), setting a new `degraded` getter and logging via
+  `console.error`. This prevents Node 22 from treating `.ready` as an unhandled rejection when a
+  caller (e.g. `createRunObserver()`) never awaits or catches it, while callers that do
+  `await`/`.catch()` `this.ready` still observe the original rejection normally — multiple
+  handlers on the same promise all run independently. `createRunObserver()`'s signature is
+  unchanged (still synchronous) to avoid a breaking API change; the fix is fully contained in
+  `PrometheusExporter`. Covered by `prometheus-sink.spec.ts` PROM-P5-1212/1213, the latter
+  reproducing the exact crash shape (two exporters on the same explicit port, second constructed
+  without ever touching `.ready`) with a `process.on('unhandledRejection', ...)` listener
+  asserting zero unhandled rejections.
+- **`model-router.ts` `stream()` fully buffered before yielding (HIGH):** rewritten to `yield`
+  each event from `local.stream()` incrementally inside the `for await` loop instead of
+  collecting into an array first. Fallback-safety preserved: if `local.stream()` throws before
+  any event was yielded, behavior is unchanged (fallback to `byo.stream()` when
+  `fallback: 'byo'`, otherwise `LocalModelUnavailableError`). If `local.stream()` throws *after*
+  at least one event was already yielded to the caller, the generator now rethrows the raw local
+  error as a terminal failure for that call — it no longer silently falls back to `byo` mid-stream
+  (which would previously interleave a byo event into what the caller believed was the local
+  stream). Covered by 4 new specs in `model-router.spec.ts` under `describe('createModelRouter
+  stream()')`.
+- **ADR field-list inaccuracy (HIGH, doc-only):** corrected above — `PrometheusExporter.onEvent`
+  reads `event.event_type`, `event.provider`, `event.model`, `event.latency_ms`, `event.cost_usd`,
+  `event.usage.input_tokens`/`output_tokens`; it never reads `event.run_id` or `event.ttft_ms`.
