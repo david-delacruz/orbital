@@ -1,0 +1,295 @@
+// Ported from shield@5186f7666df26fb4437b401290150366676e3019:packages/audit-log/src/jsonl-store.ts
+import * as fs from 'fs';
+import { AuditEntry, AuditEntryInput, AuditRange, AuditStore } from './types';
+import { GENESIS_HASH, computeEntryHash } from './hash';
+
+/**
+ * REM-FIX MEDIUM: module-level (not per-instance) registry of advisory lock
+ * paths owned by THIS process, so a single set of process-level 'exit' /
+ * 'SIGINT' / 'SIGTERM' handlers can clean up every lock file this process
+ * created — regardless of how many JsonlAuditStore instances were
+ * constructed — without piling up a new listener per instance (which would
+ * trip Node's MaxListenersExceededWarning in tests that construct many
+ * instances).
+ */
+const ownedLockPaths = new Set<string>();
+let lockCleanupHandlersRegistered = false;
+
+function cleanupOwnedLockFiles(): void {
+  for (const lockPath of ownedLockPaths) {
+    try {
+      fs.unlinkSync(lockPath);
+    } catch {
+      // Best-effort: the file may already be gone, or unremovable. Never
+      // throw from a teardown handler.
+    }
+  }
+  ownedLockPaths.clear();
+}
+
+function registerLockCleanupHandlers(): void {
+  if (lockCleanupHandlersRegistered) return;
+  lockCleanupHandlersRegistered = true;
+  // 'exit' covers normal completion and explicit process.exit() calls.
+  process.on('exit', cleanupOwnedLockFiles);
+  // SIGINT/SIGTERM do NOT fire 'exit' via Node's default handling unless a
+  // listener is registered, so they need their own handlers. Once any
+  // listener is added for these signals, Node no longer exits by default,
+  // so the handler must call process.exit() itself to preserve normal
+  // Ctrl+C / `kill` behavior (128 + signal number, matching shell
+  // convention).
+  process.on('SIGINT', () => {
+    cleanupOwnedLockFiles();
+    process.exit(130);
+  });
+  process.on('SIGTERM', () => {
+    cleanupOwnedLockFiles();
+    process.exit(143);
+  });
+}
+
+export interface JsonlAuditStoreOptions {
+  /**
+   * SHIELD_AUDIT_HMAC_KEY — required for regulated contexts (PCI-DSS / FFIEC).
+   * Without it, an attacker with file write access can forge the chain by
+   * recomputing plain SHA-256 hashes. Set this to a server-side secret that
+   * is never stored in the JSONL file.
+   */
+  hmacKey?: string;
+}
+
+/**
+ * REM-FIX HIGH-1: JsonlAuditStore's `mutex` above only serializes appends
+ * WITHIN one instance/process — it does NOT protect against a second
+ * instance (in this process or another process) targeting the same
+ * `filePath` concurrently. Two writers can race on `_readTail()` then
+ * `fs.appendFileSync()` (TOCTOU on `seq`/`prevHash`), corrupting the hash
+ * chain. CONSTRAINT: one process, one JsonlAuditStore instance per
+ * filePath for WRITES. A construction-time advisory lock file
+ * (`${filePath}.lock`) detects and warns about a second instance targeting
+ * the same file — it is deliberately non-blocking (never throws) and is
+ * NOT full OS-level locking or a distributed lock; it is a same-process-tree
+ * advisory sufficient for this local/demo-scale feature. A read-only
+ * instance (e.g. a dashboard-serving gateway reading the same file a proxy
+ * writes to) will also trigger this warning; that is an expected,
+ * documented trade-off, not a bug.
+ *
+ * REM-FIX MEDIUM (cycle 2) -- PROCESS-LEVEL SIGNAL HANDLERS, READ THIS
+ * BEFORE ADDING YOUR OWN SIGINT/SIGTERM HANDLER: constructing a
+ * JsonlAuditStore registers process-level SIGINT/SIGTERM handlers (see
+ * registerLockCleanupHandlers above) that call process.exit(130) /
+ * process.exit(143) after best-effort lock-file cleanup. @shieldhq/audit-log
+ * is a LIBRARY imported into host processes (e.g. apps/gateway,
+ * packages/mcp-proxy) -- it does not know about, and cannot coordinate
+ * with, any graceful-shutdown handler a host app registers on the same
+ * signals (draining connections, flushing other state, etc.). Node invokes
+ * listeners for a given signal in registration order but does not run them
+ * concurrently or wait for async work between them, so if this library's
+ * handler runs first and calls process.exit(), a host handler registered
+ * afterward may never finish -- or run at all, depending on ordering. No
+ * active conflict exists today (no host app in this repo currently
+ * registers its own SIGINT/SIGTERM handler), but any future host app that
+ * adds one MUST be aware this library also owns these signals.
+ */
+export class JsonlAuditStore implements AuditStore {
+  private filePath: string;
+  private hmacKey?: string;
+  // Serial append gate — ensures concurrent callers produce monotonic seq with
+  // unbroken hash chain. Each call chains onto the prior promise so _doAppend
+  // is never interleaved.
+  private mutex: Promise<void> = Promise.resolve();
+
+  constructor(filePath: string, options?: JsonlAuditStoreOptions) {
+    this.filePath = filePath;
+    this.hmacKey = options?.hmacKey;
+    if (!this.hmacKey) {
+      // warn: without hmacKey, chain can be forged by an attacker with file write access
+      console.warn(
+        '[SHIELD] JsonlAuditStore: hmacKey not set — chain can be forged by file-write attacker. ' +
+        'Set SHIELD_AUDIT_HMAC_KEY in production.'
+      );
+    }
+    this._acquireAdvisoryLock();
+  }
+
+  /**
+   * REM-FIX HIGH-1: best-effort, non-blocking advisory lock. Creates
+   * `${filePath}.lock` exclusively (fails with EEXIST if it already
+   * exists) — a simple, always-on signal that some JsonlAuditStore instance
+   * has already claimed this filePath. Never throws: a pre-existing lock
+   * file, or any other filesystem error acquiring it, only logs a warning.
+   *
+   * REM-FIX MEDIUM: on successful acquisition (this instance actually
+   * created the file — not the EEXIST "someone else already owns it"
+   * case), the path is registered for best-effort removal on process
+   * 'exit'/SIGINT/SIGTERM (see registerLockCleanupHandlers above).
+   * Residual limitation: this cannot run on SIGKILL (uncatchable) or a
+   * hard crash/power loss — a lock file left behind by one of those must
+   * still be removed manually. This is an accepted trade-off for a
+   * local/demo-scale advisory lock, not a correctness guarantee.
+   */
+  private _acquireAdvisoryLock(): void {
+    const lockPath = `${this.filePath}.lock`;
+    try {
+      fs.writeFileSync(lockPath, String(process.pid), { flag: 'wx' });
+      ownedLockPaths.add(lockPath);
+      registerLockCleanupHandlers();
+    } catch (err) {
+      const nodeErr = err as NodeJS.ErrnoException;
+      if (nodeErr.code === 'EEXIST') {
+        console.warn(
+          `[SHIELD] JsonlAuditStore: advisory lock file already exists at "${lockPath}" — ` +
+          `another JsonlAuditStore instance (this or another process) may already be targeting ` +
+          `"${this.filePath}". JsonlAuditStore supports one process, one instance per file for ` +
+          `writes; concurrent writers can race on seq/prevHash. This warning is expected and ` +
+          `harmless for a read-only instance (e.g. a gateway route reading the same file a proxy ` +
+          `writes to).`
+        );
+      } else {
+        console.warn(
+          `[SHIELD] JsonlAuditStore: could not create advisory lock file at "${lockPath}" — continuing without lock protection:`,
+          err
+        );
+      }
+    }
+  }
+
+  async append(input: AuditEntryInput): Promise<AuditEntry> {
+    // Build a new serialized execution slot and return its result
+    let resolveSlot!: (entry: AuditEntry) => void;
+    let rejectSlot!: (err: unknown) => void;
+    const result = new Promise<AuditEntry>((res, rej) => {
+      resolveSlot = res;
+      rejectSlot = rej;
+    });
+
+    this.mutex = this.mutex
+      .then(() => this._doAppend(input))
+      .then(resolveSlot, rejectSlot)
+      // Swallow so the chain doesn't break on error for later callers
+      .catch(() => undefined);
+
+    return result;
+  }
+
+  private _safeSerializeArgs(args: Record<string, unknown>): Record<string, unknown> {
+    try {
+      JSON.stringify(args);
+      return args;
+    } catch {
+      return {
+        _serializationError:
+          'args contained non-serializable value — original args dropped for audit safety',
+      };
+    }
+  }
+
+  private async _doAppend(input: AuditEntryInput): Promise<AuditEntry> {
+    const { seq, prevHash } = this._readTail();
+
+    // C1 fix: Strip protected fields before spread — Omit<> is compile-time only.
+    // Runtime callers (JS callers, `as any` casts, deserialized JSON) can inject
+    // seq/prevHash/hash; strip them so store-computed values always win.
+    const {
+      seq: _s,
+      hash: _h,
+      prevHash: _p,
+      ...safeInput
+    } = input as Record<string, unknown>;
+
+    // C3 fix: Defensively serialize args before building the entry.
+    // A circular reference in args would cause JSON.stringify(full) to throw,
+    // silently dropping the audit entry. Catch it here instead.
+    const safeArgs = this._safeSerializeArgs(
+      (safeInput as AuditEntryInput).args ?? {}
+    );
+
+    const entryWithoutHash: Omit<AuditEntry, 'hash'> = {
+      ...(safeInput as AuditEntryInput),
+      args: safeArgs,
+      seq,       // store-computed; always wins
+      prevHash,  // store-computed; always wins
+    };
+    const hash = computeEntryHash(entryWithoutHash, this.hmacKey);
+    const full: AuditEntry = { ...entryWithoutHash, hash };
+    fs.appendFileSync(this.filePath, JSON.stringify(full) + '\n', 'utf8');
+    return full;
+  }
+
+  private _readTail(): { seq: number; prevHash: string } {
+    if (!fs.existsSync(this.filePath)) {
+      return { seq: 1, prevHash: GENESIS_HASH };
+    }
+    const content = fs.readFileSync(this.filePath, 'utf8');
+    const lines = content.split('\n').filter((l) => l.trim());
+    if (lines.length === 0) {
+      return { seq: 1, prevHash: GENESIS_HASH };
+    }
+    // C4 fix: Try lines from most recent to oldest — skip any truncated/corrupt line
+    for (let i = lines.length - 1; i >= 0; i--) {
+      try {
+        const last: AuditEntry = JSON.parse(lines[i]);
+        return { seq: last.seq + 1, prevHash: last.hash };
+      } catch {
+        console.warn(
+          `[SHIELD] JsonlAuditStore: skipping corrupt JSONL line ${i + 1} in _readTail`
+        );
+      }
+    }
+    // All lines corrupt — treat as empty
+    return { seq: 1, prevHash: GENESIS_HASH };
+  }
+
+  /**
+   * REM-FIX HIGH: async, not fs.readFileSync -- this is called on every
+   * GET /api/v1/mcp-audit-logs poll in apps/gateway; a synchronous read
+   * blocks the Node event loop for the gateway's ENTIRE process on every
+   * request. A missing file yields nothing (same as before); any other
+   * read error (e.g. permission denied) is rethrown, same as before (the
+   * prior sync implementation never caught non-ENOENT errors either).
+   */
+  async *read(range?: AuditRange): AsyncIterable<AuditEntry> {
+    let content: string;
+    try {
+      content = await fs.promises.readFile(this.filePath, 'utf8');
+    } catch (err) {
+      const nodeErr = err as NodeJS.ErrnoException;
+      if (nodeErr.code === 'ENOENT') return;
+      throw err;
+    }
+    for (const line of content.split('\n')) {
+      if (!line.trim()) continue;
+      let entry: AuditEntry;
+      try {
+        // H1 / C4 fix: wrap JSON.parse to skip malformed lines gracefully
+        entry = JSON.parse(line) as AuditEntry;
+      } catch {
+        console.warn('[SHIELD] JsonlAuditStore: skipping malformed JSONL line in read()');
+        continue;
+      }
+      if (range?.fromSeq !== undefined && entry.seq < range.fromSeq) continue;
+      // F4 fix: continue (not break) so non-monotonic / out-of-order logs are fully scanned
+      if (range?.toSeq !== undefined && entry.seq > range.toSeq) continue;
+      yield entry;
+    }
+  }
+
+  async verifyChain(): Promise<{ valid: boolean; brokenAt?: number }> {
+    let prevHash = GENESIS_HASH;
+    for await (const entry of this.read()) {
+      const { hash, ...entryWithoutHash } = entry;
+      const computed = computeEntryHash(
+        entryWithoutHash as Omit<AuditEntry, 'hash'>,
+        this.hmacKey   // C2 fix: pass hmacKey so HMAC-protected chains are verified correctly
+      );
+      if (computed !== hash) {
+        return { valid: false, brokenAt: entry.seq };
+      }
+      if (entry.prevHash !== prevHash) {
+        return { valid: false, brokenAt: entry.seq };
+      }
+      prevHash = hash;
+    }
+    return { valid: true };
+  }
+}

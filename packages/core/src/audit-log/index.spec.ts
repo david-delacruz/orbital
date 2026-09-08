@@ -1,0 +1,597 @@
+// Ported from shield@5186f7666df26fb4437b401290150366676e3019:packages/audit-log/src/index.spec.ts
+import * as os from 'os';
+import * as path from 'path';
+import * as fs from 'fs';
+import * as crypto from 'crypto';
+import { canonicalize } from 'json-canonicalize';
+import {
+  AuditEntry,
+  AuditEntryInput,
+  AuditLogContext,
+  ComplianceControl,
+} from './types';
+import { GENESIS_HASH, computeEntryHash } from './hash';
+import { JsonlAuditStore } from './jsonl-store';
+import { AuditLogger } from './logger';
+import { exportEvidence } from './evidence';
+
+// ---------------------------------------------------------------------------
+// Test setup
+// ---------------------------------------------------------------------------
+
+let tmpFile: string;
+
+beforeEach(() => {
+  tmpFile = path.join(
+    os.tmpdir(),
+    `shield-audit-test-${Math.random().toString(36).slice(2)}.jsonl`
+  );
+});
+
+afterEach(() => {
+  if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+  // REM-FIX HIGH-1: JsonlAuditStore now creates an advisory `${filePath}.lock`
+  // file on construction -- clean it up so tests don't leak lock files.
+  const lockFile = `${tmpFile}.lock`;
+  if (fs.existsSync(lockFile)) fs.unlinkSync(lockFile);
+});
+
+// Helper: build a minimal AuditEntryInput
+function makeInput(overrides: Partial<AuditEntryInput> = {}): AuditEntryInput {
+  return {
+    timestamp: '2026-06-01T00:00:00.000Z',
+    actor: 'test-agent',
+    tool: 'read_file',
+    args: { path: '/safe/file.txt' },
+    decision: 'allow',
+    ...overrides,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 1. First append returns seq=1, prevHash=GENESIS_HASH, hash set
+// ---------------------------------------------------------------------------
+
+test('first append returns seq=1, prevHash=GENESIS_HASH, hash set', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  const entry = await store.append(makeInput());
+
+  expect(entry.seq).toBe(1);
+  expect(entry.prevHash).toBe(GENESIS_HASH);
+  expect(typeof entry.hash).toBe('string');
+  expect(entry.hash).toHaveLength(64);
+});
+
+// ---------------------------------------------------------------------------
+// 2. Second append has seq=2 and prevHash equals hash of first entry
+// ---------------------------------------------------------------------------
+
+test('second append has seq=2 and prevHash equals hash of first entry', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  const first = await store.append(makeInput());
+  const second = await store.append(makeInput({ decision: 'block' }));
+
+  expect(second.seq).toBe(2);
+  expect(second.prevHash).toBe(first.hash);
+});
+
+// ---------------------------------------------------------------------------
+// 3. Append uses caller-supplied timestamp (no Date.now() inside)
+// ---------------------------------------------------------------------------
+
+test('append uses caller-supplied timestamp (no Date.now() inside)', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  const fixed = '2025-01-15T12:00:00.000Z';
+  const entry = await store.append(makeInput({ timestamp: fixed }));
+
+  expect(entry.timestamp).toBe(fixed);
+});
+
+// ---------------------------------------------------------------------------
+// 4. verifyChain returns {valid:true} for untampered 3-entry log
+// ---------------------------------------------------------------------------
+
+test('verifyChain returns {valid:true} for untampered 3-entry log', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  await store.append(makeInput());
+  await store.append(makeInput({ decision: 'block' }));
+  await store.append(makeInput({ decision: 'log' }));
+
+  const result = await store.verifyChain();
+  expect(result.valid).toBe(true);
+  expect(result.brokenAt).toBeUndefined();
+});
+
+// ---------------------------------------------------------------------------
+// 5. verifyChain detects tampering: brokenAt=1 when first entry content changed
+// ---------------------------------------------------------------------------
+
+test('verifyChain detects tampering: brokenAt=1 when first entry content changed', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  await store.append(makeInput());
+  await store.append(makeInput({ decision: 'block' }));
+
+  // Read file, tamper with first line
+  const content = fs.readFileSync(tmpFile, 'utf8');
+  const lines = content.split('\n').filter(l => l.trim());
+  const first: AuditEntry = JSON.parse(lines[0]);
+  first.decision = 'block'; // tamper the decision
+  lines[0] = JSON.stringify(first);
+  fs.writeFileSync(tmpFile, lines.join('\n') + '\n', 'utf8');
+
+  const result = await store.verifyChain();
+  expect(result.valid).toBe(false);
+  expect(result.brokenAt).toBe(1);
+});
+
+// ---------------------------------------------------------------------------
+// 6. verifyChain detects tampering: brokenAt=2 when second entry content changed
+// ---------------------------------------------------------------------------
+
+test('verifyChain detects tampering: brokenAt=2 when second entry content changed', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  await store.append(makeInput());
+  await store.append(makeInput({ decision: 'block' }));
+  await store.append(makeInput({ decision: 'log' }));
+
+  // Tamper with second line only (first remains valid)
+  const content = fs.readFileSync(tmpFile, 'utf8');
+  const lines = content.split('\n').filter(l => l.trim());
+  const second: AuditEntry = JSON.parse(lines[1]);
+  second.actor = 'evil-actor'; // tamper actor
+  lines[1] = JSON.stringify(second);
+  fs.writeFileSync(tmpFile, lines.join('\n') + '\n', 'utf8');
+
+  const result = await store.verifyChain();
+  expect(result.valid).toBe(false);
+  expect(result.brokenAt).toBe(2);
+});
+
+// ---------------------------------------------------------------------------
+// 7. read() yields all entries in seq order
+// ---------------------------------------------------------------------------
+
+test('read() yields all entries in seq order', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  await store.append(makeInput({ decision: 'allow' }));
+  await store.append(makeInput({ decision: 'block' }));
+  await store.append(makeInput({ decision: 'log' }));
+
+  const entries: AuditEntry[] = [];
+  for await (const entry of store.read()) {
+    entries.push(entry);
+  }
+
+  expect(entries).toHaveLength(3);
+  expect(entries.map(e => e.seq)).toEqual([1, 2, 3]);
+  expect(entries.map(e => e.decision)).toEqual(['allow', 'block', 'log']);
+});
+
+// ---------------------------------------------------------------------------
+// 8. read({fromSeq:2, toSeq:3}) yields only seq 2 and 3 from a 4-entry log
+// ---------------------------------------------------------------------------
+
+test('read({fromSeq:2, toSeq:3}) yields only seq 2 and 3 from a 4-entry log', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  for (let i = 0; i < 4; i++) {
+    await store.append(makeInput({ decision: i % 2 === 0 ? 'allow' : 'block' }));
+  }
+
+  const entries: AuditEntry[] = [];
+  for await (const entry of store.read({ fromSeq: 2, toSeq: 3 })) {
+    entries.push(entry);
+  }
+
+  expect(entries).toHaveLength(2);
+  expect(entries[0].seq).toBe(2);
+  expect(entries[1].seq).toBe(3);
+});
+
+// ---------------------------------------------------------------------------
+// 9. SIEM sink send() is called once per append
+// ---------------------------------------------------------------------------
+
+test('SIEM sink send() is called once per append', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  const siemCalls: AuditEntry[] = [];
+  const siemSink = {
+    send: async (entry: AuditEntry) => {
+      siemCalls.push(entry);
+    },
+  };
+  const logger = new AuditLogger(store, siemSink);
+
+  const ctx: AuditLogContext = {
+    timestamp: '2026-06-01T00:00:00.000Z',
+    actor: 'test-agent',
+    tool: 'read_file',
+    args: { path: '/safe' },
+  };
+
+  await logger.log('allow', ctx);
+  await logger.log('block', ctx);
+
+  expect(siemCalls).toHaveLength(2);
+  expect(siemCalls[0].decision).toBe('allow');
+  expect(siemCalls[1].decision).toBe('block');
+});
+
+// ---------------------------------------------------------------------------
+// 10. SIEM sink failure is non-fatal (append still succeeds)
+// ---------------------------------------------------------------------------
+
+test('SIEM sink failure is non-fatal (append still succeeds)', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  const siemSink = {
+    send: async (_entry: AuditEntry) => {
+      throw new Error('SIEM unreachable');
+    },
+  };
+  const logger = new AuditLogger(store, siemSink);
+
+  const ctx: AuditLogContext = {
+    timestamp: '2026-06-01T00:00:00.000Z',
+    actor: 'test-agent',
+    tool: 'read_file',
+    args: {},
+  };
+
+  const entry = await logger.log('allow', ctx);
+
+  expect(entry.seq).toBe(1);
+  expect(entry.decision).toBe('allow');
+  // File should exist with the entry persisted
+  expect(fs.existsSync(tmpFile)).toBe(true);
+});
+
+// ---------------------------------------------------------------------------
+// 11. exportEvidence("PCI-DSS") returns only entries with PCI-DSS in compliance_mapping
+// ---------------------------------------------------------------------------
+
+test('exportEvidence("PCI-DSS") returns only entries with PCI-DSS in compliance_mapping', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  await store.append(makeInput({ compliance_mapping: ['PCI-DSS'] }));
+  await store.append(makeInput({ compliance_mapping: ['SOC 2'] }));
+  await store.append(makeInput({ compliance_mapping: ['PCI-DSS', 'FFIEC'] }));
+  await store.append(makeInput({})); // no mapping
+
+  const bundle = await exportEvidence(store, 'PCI-DSS', '2026-06-01T00:00:00.000Z');
+
+  expect(bundle.control).toBe('PCI-DSS');
+  expect(bundle.entries).toHaveLength(2);
+  expect(bundle.entries.every(e => e.compliance_mapping?.includes('PCI-DSS'))).toBe(true);
+});
+
+// ---------------------------------------------------------------------------
+// 12. exportEvidence("SOC 2") returns only entries with "SOC 2" in compliance_mapping
+// ---------------------------------------------------------------------------
+
+test('exportEvidence("SOC 2") returns only entries with "SOC 2" in compliance_mapping', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  await store.append(makeInput({ compliance_mapping: ['PCI-DSS'] }));
+  await store.append(makeInput({ compliance_mapping: ['SOC 2'] }));
+  await store.append(makeInput({ compliance_mapping: ['SOC 2', 'FFIEC'] }));
+
+  const bundle = await exportEvidence(store, 'SOC 2', '2026-06-01T00:00:00.000Z');
+
+  expect(bundle.control).toBe('SOC 2');
+  expect(bundle.entries).toHaveLength(2);
+  expect(bundle.entries.every(e => e.compliance_mapping?.includes('SOC 2'))).toBe(true);
+});
+
+// ---------------------------------------------------------------------------
+// 13. exportEvidence summary.byDecision counts correctly
+// ---------------------------------------------------------------------------
+
+test('exportEvidence summary.byDecision counts correctly', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  const pci: ComplianceControl[] = ['PCI-DSS'];
+  await store.append(makeInput({ decision: 'allow', compliance_mapping: pci }));
+  await store.append(makeInput({ decision: 'allow', compliance_mapping: pci }));
+  await store.append(makeInput({ decision: 'block', compliance_mapping: pci }));
+  await store.append(makeInput({ decision: 'log', compliance_mapping: pci }));
+
+  const bundle = await exportEvidence(store, 'PCI-DSS', '2026-06-01T00:00:00.000Z');
+
+  expect(bundle.summary.total).toBe(4);
+  expect(bundle.summary.byDecision['allow']).toBe(2);
+  expect(bundle.summary.byDecision['block']).toBe(1);
+  expect(bundle.summary.byDecision['log']).toBe(1);
+});
+
+// ---------------------------------------------------------------------------
+// 14. Concurrent appends produce monotonic seq and unbroken chain
+// ---------------------------------------------------------------------------
+
+test('concurrent appends produce monotonic seq and unbroken chain', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+
+  // Fire 10 concurrent appends
+  await Promise.all(
+    Array.from({ length: 10 }, (_, i) =>
+      store.append(makeInput({ actor: `agent-${i}` }))
+    )
+  );
+
+  const entries: AuditEntry[] = [];
+  for await (const entry of store.read()) {
+    entries.push(entry);
+  }
+
+  expect(entries).toHaveLength(10);
+
+  // Seq values should be 1..10 (order-stable monotonic)
+  const seqs = entries.map(e => e.seq).sort((a, b) => a - b);
+  expect(seqs).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+  // Chain must be valid
+  const result = await store.verifyChain();
+  expect(result.valid).toBe(true);
+}, 15_000);
+
+// ---------------------------------------------------------------------------
+// 15. AuditLogger.log() builds entry from decision+context and persists to store
+// ---------------------------------------------------------------------------
+
+test('AuditLogger.log() builds entry from decision+context and persists to store', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  const logger = new AuditLogger(store);
+
+  const ctx: AuditLogContext = {
+    timestamp: '2026-06-01T09:00:00.000Z',
+    actor: 'gateway',
+    tool: 'evaluate',
+    args: { toolName: 'read_file', tenantId: 't1' },
+    tenantId: 't1',
+    threatId: 'T001',
+    ruleId: 'R042',
+    compliance_mapping: ['PCI-DSS'],
+  };
+
+  const entry = await logger.log('block', ctx);
+
+  expect(entry.decision).toBe('block');
+  expect(entry.actor).toBe('gateway');
+  expect(entry.tool).toBe('evaluate');
+  expect(entry.timestamp).toBe('2026-06-01T09:00:00.000Z');
+  expect(entry.tenantId).toBe('t1');
+  expect(entry.threatId).toBe('T001');
+  expect(entry.ruleId).toBe('R042');
+  expect(entry.compliance_mapping).toContain('PCI-DSS');
+  expect(entry.seq).toBe(1);
+
+  // Verify persisted to disk
+  const content = fs.readFileSync(tmpFile, 'utf8').trim();
+  const persisted: AuditEntry = JSON.parse(content.split('\n')[0]);
+  expect(persisted.hash).toBe(entry.hash);
+});
+
+// ---------------------------------------------------------------------------
+// 16. verifyChain with hmacKey detects attacker who recomputes plain SHA-256 hash
+// ---------------------------------------------------------------------------
+
+test('verifyChain with hmacKey detects attacker who recomputes plain SHA-256 hash', async () => {
+  // Arrange: store with hmacKey
+  const store = new JsonlAuditStore(tmpFile, { hmacKey: 'test-hmac-secret' });
+  const ctx = { timestamp: '2026-06-02T00:00:00Z', actor: 'a', tool: 'bash', args: {} };
+  await store.append({ ...ctx, decision: 'allow' });
+  await store.append({ ...ctx, decision: 'block', compliance_mapping: ['PCI-DSS'] });
+
+  // Act: attacker tampers e1 and recomputes SHA-256 hash (no hmacKey)
+  const lines = fs.readFileSync(tmpFile, 'utf8').split('\n').filter((l: string) => l.trim());
+  const tampered: AuditEntry = { ...JSON.parse(lines[0]), actor: 'evil-actor' };
+  const { hash: _h, ...withoutHash } = tampered;
+  // attacker computes plain SHA-256 (no hmacKey)
+  const forgedHash = crypto.createHash('sha256')
+    .update(canonicalize(withoutHash as Record<string, unknown>), 'utf8').digest('hex');
+  tampered.hash = forgedHash;
+  // update e2's prevHash to the forged hash too
+  const tampered2: AuditEntry = { ...JSON.parse(lines[1]), prevHash: forgedHash };
+  const { hash: _h2, ...withoutHash2 } = tampered2;
+  tampered2.hash = crypto.createHash('sha256')
+    .update(canonicalize(withoutHash2 as Record<string, unknown>), 'utf8').digest('hex');
+  fs.writeFileSync(tmpFile, [JSON.stringify(tampered), JSON.stringify(tampered2)].join('\n') + '\n');
+
+  // Assert: verifyChain with hmacKey detects forgery (plain SHA-256 ≠ HMAC-SHA-256)
+  const result = await store.verifyChain();
+  expect(result.valid).toBe(false);
+  expect(result.brokenAt).toBe(1);
+});
+
+// ---------------------------------------------------------------------------
+// 17. verifyChain returns {valid:true} on empty store (file does not exist)
+// ---------------------------------------------------------------------------
+
+test('verifyChain returns {valid:true} on empty store (file does not exist)', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  const result = await store.verifyChain();
+  expect(result.valid).toBe(true);
+  expect(result.brokenAt).toBeUndefined();
+});
+
+// ---------------------------------------------------------------------------
+// 18. verifyChain detects broken prevHash linkage (valid hash for content, wrong prevHash)
+// ---------------------------------------------------------------------------
+
+test('verifyChain detects broken prevHash linkage (valid hash for content, wrong prevHash)', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  const ctx = { timestamp: '2026-06-02T00:00:00Z', actor: 'a', tool: 'bash', args: {} };
+  await store.append({ ...ctx, decision: 'allow' });
+  await store.append({ ...ctx, decision: 'block' });
+
+  // Read second entry and patch its prevHash to a wrong value while keeping hash of own content
+  const lines = fs.readFileSync(tmpFile, 'utf8').split('\n').filter((l: string) => l.trim());
+  const second = JSON.parse(lines[1]) as AuditEntry;
+  const secondPatched = { ...second, prevHash: 'deadbeef' + '0'.repeat(56) }; // wrong prevHash
+  // Recompute hash to match the patched entry content (so hash check passes, prevHash linkage check fires)
+  const { hash: _h, ...withoutHash } = secondPatched;
+  const recomputedHash = computeEntryHash(withoutHash as Omit<AuditEntry, 'hash'>);
+  const secondFinal = { ...secondPatched, hash: recomputedHash };
+  fs.writeFileSync(tmpFile, lines[0] + '\n' + JSON.stringify(secondFinal) + '\n');
+
+  const result = await store.verifyChain();
+  expect(result.valid).toBe(false);
+  expect(result.brokenAt).toBe(2);
+});
+
+// ---------------------------------------------------------------------------
+// 19. read() skips malformed JSON line and continues yielding valid entries
+// ---------------------------------------------------------------------------
+
+test('read() skips malformed JSON line and continues yielding valid entries', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  const ctx = { timestamp: '2026-06-02T00:00:00Z', actor: 'a', tool: 'bash', args: {} };
+  const e1 = await store.append({ ...ctx, decision: 'allow' });
+  const e3 = await store.append({ ...ctx, decision: 'block' });
+  // Corrupt the file by injecting a bad line between two valid entries
+  const lines = fs.readFileSync(tmpFile, 'utf8').split('\n').filter((l: string) => l.trim());
+  fs.writeFileSync(tmpFile, lines[0] + '\n' + '{"corrupt":true,"incomplete' + '\n' + lines[1] + '\n');
+
+  const entries: AuditEntry[] = [];
+  for await (const e of store.read()) entries.push(e);
+  expect(entries).toHaveLength(2);
+  expect(entries[0].seq).toBe(e1.seq);
+  expect(entries[1].seq).toBe(e3.seq);
+});
+
+// ---------------------------------------------------------------------------
+// 20. _doAppend strips injected seq/prevHash from caller input
+// ---------------------------------------------------------------------------
+
+test('_doAppend strips injected seq/prevHash from caller input', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  // Inject seq:99, prevHash:'aaa...' via runtime cast bypass
+  const injected = {
+    timestamp: '2026-06-02T00:00:00Z',
+    actor: 'a',
+    tool: 'bash',
+    args: {},
+    decision: 'allow',
+    seq: 99,
+    prevHash: 'a'.repeat(64),
+    hash: 'b'.repeat(64),
+  } as unknown as AuditEntryInput;
+
+  const entry = await store.append(injected);
+  expect(entry.seq).toBe(1); // store-computed wins
+  expect(entry.prevHash).toBe(GENESIS_HASH); // store-computed wins
+});
+
+// ---------------------------------------------------------------------------
+// REM-FIX HIGH-1: JsonlAuditStore's mutex only serializes appends WITHIN one
+// instance, not across multiple instances/processes writing the same file
+// (TOCTOU on seq/prevHash via _readTail() then fs.appendFileSync()). A
+// startup/constructor-time advisory lock file at `${filePath}.lock` now
+// detects (and warns about) a second instance targeting the same filePath.
+// ---------------------------------------------------------------------------
+
+test('constructor creates an advisory lock file at `${filePath}.lock`', () => {
+  new JsonlAuditStore(tmpFile);
+  expect(fs.existsSync(`${tmpFile}.lock`)).toBe(true);
+});
+
+test('constructor warns when a second JsonlAuditStore instance targets the same filePath', () => {
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  new JsonlAuditStore(tmpFile); // first instance: acquires the advisory lock
+  new JsonlAuditStore(tmpFile); // second instance: same file -- should warn
+
+  const lockWarns = warnSpy.mock.calls.filter(
+    (args) => typeof args[0] === 'string' && args[0].includes('advisory lock')
+  );
+  expect(lockWarns.length).toBe(1);
+  warnSpy.mockRestore();
+});
+
+test('constructor does not throw when a second instance targets the same filePath (advisory only, non-blocking)', () => {
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  expect(() => {
+    new JsonlAuditStore(tmpFile);
+    new JsonlAuditStore(tmpFile);
+  }).not.toThrow();
+  warnSpy.mockRestore();
+});
+
+test('two instances targeting different files do not warn about each other', () => {
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const otherFile = `${tmpFile}.other.jsonl`;
+  try {
+    new JsonlAuditStore(tmpFile);
+    new JsonlAuditStore(otherFile);
+
+    const lockWarns = warnSpy.mock.calls.filter(
+      (args) => typeof args[0] === 'string' && args[0].includes('advisory lock')
+    );
+    expect(lockWarns.length).toBe(0);
+  } finally {
+    warnSpy.mockRestore();
+    if (fs.existsSync(otherFile)) fs.unlinkSync(otherFile);
+    if (fs.existsSync(`${otherFile}.lock`)) fs.unlinkSync(`${otherFile}.lock`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// REM-FIX HIGH: read() must use async fs.promises.readFile, not
+// fs.readFileSync -- read() runs on every GET /api/v1/mcp-audit-logs poll in
+// apps/gateway; a sync read blocks the Node event loop for the gateway's
+// ENTIRE process on every request.
+// ---------------------------------------------------------------------------
+
+test('read() uses fs.promises.readFile (async) and its own implementation never calls fs.readFileSync', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  await store.append(makeInput());
+
+  const asyncSpy = vi.spyOn(fs.promises, 'readFile');
+
+  const entries: AuditEntry[] = [];
+  for await (const entry of store.read()) {
+    entries.push(entry);
+  }
+
+  expect(asyncSpy).toHaveBeenCalledWith(tmpFile, 'utf8');
+  expect(entries).toHaveLength(1);
+  asyncSpy.mockRestore();
+});
+
+test('read() still returns correct entries in order when read asynchronously', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  await store.append(makeInput({ decision: 'allow' }));
+  await store.append(makeInput({ decision: 'block' }));
+  await store.append(makeInput({ decision: 'log' }));
+
+  const entries: AuditEntry[] = [];
+  for await (const entry of store.read()) {
+    entries.push(entry);
+  }
+
+  expect(entries.map((e) => e.decision)).toEqual(['allow', 'block', 'log']);
+  expect(entries.map((e) => e.seq)).toEqual([1, 2, 3]);
+});
+
+test('read() yields nothing (does not throw) when the file does not exist yet', async () => {
+  const missingPath = `${tmpFile}.missing`;
+  const store = new JsonlAuditStore(missingPath);
+  const entries: AuditEntry[] = [];
+  for await (const entry of store.read()) {
+    entries.push(entry);
+  }
+  expect(entries).toEqual([]);
+
+  if (fs.existsSync(`${missingPath}.lock`)) fs.unlinkSync(`${missingPath}.lock`);
+});
+
+// ---------------------------------------------------------------------------
+// REM-FIX MEDIUM: JsonlAuditStore's advisory lock file is never released --
+// persists forever across restarts. A best-effort process 'exit' handler
+// removes the lock file THIS instance created.
+// ---------------------------------------------------------------------------
+
+test('registered exit handler removes the lock file this instance created (best-effort teardown)', () => {
+  new JsonlAuditStore(tmpFile);
+  expect(fs.existsSync(`${tmpFile}.lock`)).toBe(true);
+
+  // Manually invoke the registered cleanup by emitting 'exit' -- this does
+  // not actually terminate the test process, it only runs listeners.
+  process.emit('exit', 0);
+
+  expect(fs.existsSync(`${tmpFile}.lock`)).toBe(false);
+});

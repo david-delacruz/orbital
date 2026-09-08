@@ -1,0 +1,57 @@
+// Ported from shield@5186f7666df26fb4437b401290150366676e3019:packages/audit-log/src/types.ts
+export type ComplianceControl = 'PCI-DSS' | 'FFIEC' | 'SOC 2';
+
+export interface AuditEntry {
+  seq: number;
+  hash: string;        // hex SHA-256 of canonical(entry_without_hash)
+  prevHash: string;    // hex SHA-256 of prior entry (GENESIS_HASH for seq=1)
+  timestamp: string;   // ISO 8601, caller-supplied
+  actor: string;       // who triggered the decision (agent id / user id)
+  tool: string;        // tool name
+  args: Record<string, unknown>; // redacted copy — callers must pre-redact secrets
+  decision: 'allow' | 'block' | 'require_approval' | 'log';
+  threatId?: string;
+  ruleId?: string;
+  compliance_mapping?: ComplianceControl[];
+  tenantId?: string;
+}
+
+// Input to append — everything except seq/hash/prevHash (store fills those)
+export type AuditEntryInput = Omit<AuditEntry, 'seq' | 'hash' | 'prevHash'>;
+
+export interface AuditRange {
+  fromSeq?: number;
+  toSeq?: number;
+}
+
+export interface AuditStore {
+  append(entry: AuditEntryInput): Promise<AuditEntry>;
+  read(range?: AuditRange): AsyncIterable<AuditEntry>;
+  verifyChain(): Promise<{ valid: boolean; brokenAt?: number }>;
+}
+
+export interface SiemSink {
+  send(entry: AuditEntry): Promise<void>;
+}
+
+export interface AuditLogContext {
+  timestamp: string;   // ISO 8601 — caller supplies; never Date.now() inside
+  actor: string;
+  tool: string;
+  args: Record<string, unknown>;
+  tenantId?: string;
+  threatId?: string;
+  ruleId?: string;
+  compliance_mapping?: ComplianceControl[];
+}
+
+export interface EvidenceBundle {
+  control: ComplianceControl;
+  generatedAt: string; // ISO 8601
+  entries: AuditEntry[];
+  summary: {
+    total: number;
+    byDecision: Record<string, number>;
+    period: { from: string; to: string };
+  };
+}
