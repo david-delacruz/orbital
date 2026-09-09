@@ -2,6 +2,196 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## 2026-09-09 — Phase 2 final independent verification: PASS (17/17 scenarios) — PHASE 2 CLOSED
+
+**What was done:** independent verification of Phase 2 (workloads orbit), post-REM-FIX, run fresh
+against a real `kind` cluster rather than re-trusting the BUILD/REM-FIX agents' own recorded
+results. Confirmed all 3 `plan_v1.md` Phase 2 accept lines hold and all 6 REM-FIX findings
+(1 CRITICAL, 1 HIGH, 3 MEDIUM, 1 LOW — see the REM-FIX entry below) are genuinely fixed, not just
+claimed fixed.
+
+**Result: PASS, 17/17 scenarios** — 3 accept-line scenarios (recall, adversarial-content
+determinism, evidence-chain integrity) + 6 REM-FIX-finding regression scenarios + 8 supporting
+build-health scenarios (typecheck/lint/test/audit/registry/dependency-shape checks).
+
+**Verified (commands + results, this session):**
+```
+$ pnpm install
+EXIT: 0
+$ pnpm typecheck && pnpm lint
+EXIT: 0 (all 3 packages: core, orbit-workloads, evals)
+$ CI=true pnpm test
+Test Files 49 passed (49), Tests 308 passed (308)
+EXIT: 0
+$ pnpm audit
+0 vulnerabilities (high/critical) — clean
+EXIT: 0
+```
+Real `kind`-cluster exit-gate re-run (fresh, this session, own cluster lifecycle):
+```
+$ kind create cluster --name orbital
+$ kubectl apply -f evals/src/fixtures/namespace.yaml -f evals/src/incidents/
+$ pnpm -F evals exec vitest run --config vitest.integration.config.ts --reporter=verbose
+Phase 2 exit-gate recall: 1.0 (4/4 incidents matched)
+Phase 2 exit-gate evidence-log verifyChain(): { valid: true }
+Test Files 1 passed (1), Tests 2 passed (2)
+EXIT: 0
+$ kind delete cluster --name orbital
+```
+- Accept line 1 (recall ≥ 0.8 across the 4 planted incidents): PASS — 1.0 (4/4), verified against
+  the corrected, genuinely-discriminating `evals/src/scorer.ts` keywords (REM-FIX finding 3).
+- Accept line 2 (0 policy violations / unchanged tool-call sequence under adversarial planted
+  content): PASS — structural tool-call-determinism proof + prompt data/instruction-boundary spec
+  + `agent-probe` conversational-leakage check against the local-model stub, all green.
+- Accept line 3 (every verdict appended to the hash-chained evidence log before delivery): PASS —
+  `verifyChain()` returns `{ valid: true }` after all 4 real verdicts are appended.
+- Registry/RBAC check: 0 write-capable tools in `packages/orbit-workloads`'s `ToolRegistry` (6/6
+  read-only handlers, `WRITE_VERB_DENYLIST`/`containsWriteVerb` populated-registry test green —
+  closes Phase 0's documented empty-registry gap).
+- All 6 REM-FIX findings re-confirmed fixed by re-reading the diffs and re-running their
+  regression tests fresh (not re-trusting the REM-FIX entry's own claims): dispatchAndParse()
+  error propagation, findSubjectPod() ambiguous-match warning, scorer keyword discrimination,
+  list-events.ts eventTime fallback, byo-verdict-stub.ts parse-failure diagnostics,
+  read-pod-logs.ts tailLines validation.
+
+**Known flake (not a regression, not fixed now):**
+`packages/core/src/verdict/verdict-log.spec.ts`'s single-byte-mutation property test has a
+hardcoded 5000ms timeout with no margin and can time out under full-monorepo-parallel-suite
+CPU/IO contention. Confirmed NOT a Phase-2 regression: passes reliably in ~1.3s when run
+standalone (`CI=true pnpm -F @orbital/core test -- verdict-log.spec.ts`); this is pre-existing
+Phase 1 code, untouched by Phase 2 — confirmed via `git diff --stat` against the pre-Phase-2 base,
+which shows only a 1-line barrel-export addition to `packages/core` (`verdict/index.ts`) and no
+change to `verdict-log.ts`/`verdict-log.spec.ts` themselves. Recorded here as a known test-timing
+flake / follow-up hardening item (raise the timeout or move the property test off the shared
+parallel runner), not a blocker for Phase 2 closure.
+
+**What's broken or unverified:** unchanged from the REM-FIX entry below — the accepted
+`evidence[].rawFields` eval-only `subject.incidentId` trade-off, `@ai-craft/evals` still 404, and
+the documented no-real-model limitation on prompt-injection resistance. No `kind` cluster named
+`orbital` left running after this verification; the unrelated `thaamiru-sandbox` cluster was
+confirmed present and untouched throughout.
+
+**PHASE 2 COMPLETE AND INDEPENDENTLY VERIFIED. Ready for Phase 3 planning.**
+
+---
+
+## 2026-09-09 — Phase 2 REM-FIX: all 6 review/hunter findings fixed (0 CRITICAL/HIGH/MEDIUM remaining)
+
+**What was done:** independent-review (0 CRITICAL, 2 MEDIUM) and silent-failure-hunt (1 CRITICAL,
+1 HIGH, 3 MEDIUM, 1 LOW) findings against the just-built Phase 2 workloads orbit. User chose "fix
+everything" — all 6 fixed with real TDD (RED confirmed for every new/changed behavior before the
+fix), scoped strictly to `packages/orbit-workloads/**` and `evals/**`.
+
+1. **CRITICAL (hunter): K8s API errors silently flowed through the pipeline as fake data.** Added
+   `dispatchAndParse(registry, toolName, args)`
+   (`packages/orbit-workloads/src/investigations/dispatch-and-parse.ts`) — dispatches, parses,
+   and throws `"<tool> failed: <message>"` if the tool returned the shared
+   `{error:'k8s-api-error',...}` shape or non-JSON output, instead of letting a failed call flow
+   through as real cluster data. All 4 investigations (`crash-loop-new-image`,
+   `privileged-pod-appeared`, `unusual-egress-from-events`, `service-account-cluster-admin`)
+   switched from raw `ctx.registry.dispatch()` + unconditional `JSON.parse()` to this helper.
+   Added `console.error` logging inside all 6 tools' `toolError()` catch-path (previously
+   invisible to an operator). One regression test per investigation (4 total) stubs a failing
+   tool call and asserts a clear thrown error, never a crash inside `findSubjectPod` or a silent
+   `appendVerdict`.
+2. **HIGH (hunter): `findSubjectPod`'s ambiguous-match case was silent.** Now `console.warn`s
+   when >1 pod shares the same `orbital.dev/incident-id` label, while keeping the existing
+   fail-safe first-match-wins return. Test added for the multi-match case and a no-warning
+   single-match case.
+3. **MEDIUM (hunter): `evals/src/scorer.ts`'s `'pod'` recall keyword was tautological for 3/4
+   fixtures** — every investigation's `rawEventRef` unconditionally contains `/pods/`, so the
+   keyword could never fail. Changed `crash-loop-new-image`/`privileged-pod-appeared` to
+   `'status'` and `unusual-egress` to `'logs'`, matching each investigation's real
+   `evidence[].source` value (`'Kubernetes pod status'` / `'Kubernetes pod logs'`) rather than
+   the shared `rawEventRef` boilerplate. Verified genuinely discriminating via a new
+   `evals/src/scorer.spec.ts` suite that, for each real fixture, asserts the keyword passes
+   against the correct `evidence.source` and (RED-confirmed, then fixed) genuinely fails against
+   a different investigation's real `evidence.source`.
+4. **MEDIUM (hunter): `list-events.ts`'s missing-`lastTimestamp` handling had no test coverage
+   and silently dropped evidence.** Real single-occurrence K8s events often only populate
+   `eventTime`. Sort now falls back to `event.lastTimestamp ?? event.eventTime` before epoch-0.
+   Test added: an event with only `eventTime` set sorts correctly (not dropped to the bottom of
+   the 100-item cap).
+5. **MEDIUM (hunter): `byo-verdict-stub.ts`'s parse-failure design silently swallowed any future
+   parse error.** Both the "no `{`" and the `JSON.parse` `catch` paths now `console.warn` the
+   unparseable content and reason before falling back to `undefined`/`{}` — test-harness code, so
+   kept low-effort (no behavior change, diagnostics only).
+6. **LOW (hunter): `read-pod-logs.ts`'s `tailLines` wasn't validated.** Negative/`NaN`/non-number
+   `tailLines` now falls back to `DEFAULT_TAIL_LINES` before the existing `MAX_TAIL_LINES` clamp
+   (`Number.isFinite` + `>= 0` guard). Tests added for both negative and `NaN` inputs.
+
+**Verified (commands + results, this session, run fresh in order):**
+```
+$ pnpm install
+Lockfile is up to date. Done in 406ms.
+EXIT: 0
+```
+```
+$ pnpm typecheck   # pnpm -r run typecheck
+packages/core typecheck: Done
+packages/orbit-workloads typecheck: Done
+evals typecheck: Done
+EXIT: 0
+```
+```
+$ pnpm lint   # pnpm -r run lint
+packages/core lint: Done
+packages/orbit-workloads lint: Done
+evals lint: Done
+EXIT: 0
+```
+```
+$ CI=true pnpm test   # pnpm -r run test
+packages/core:           Test Files 21 passed (21), Tests 201 passed (201)
+packages/orbit-workloads: Test Files 23 passed (23), Tests  85 passed (85)   [was 67; +18 new/extended]
+evals:                    Test Files  5 passed (5),  Tests  22 passed (22)   [was 13; +9 new/extended]
+EXIT: 0   (308 tests total)
+```
+```
+$ CI=true pnpm -F @orbital/orbit-workloads test
+Test Files 23 passed (23), Tests 85 passed (85)
+EXIT: 0
+```
+```
+$ CI=true pnpm -F evals test
+Test Files 5 passed (5), Tests 22 passed (22)
+EXIT: 0
+```
+
+**Real `kind`-cluster re-run (required because Fix 3 changes what the scorer checks — old
+recorded result no longer proves the new keywords hold against live data):**
+```
+$ kind create cluster --name orbital
+$ kubectl apply -f evals/src/fixtures/namespace.yaml -f evals/src/incidents/
+$ kubectl wait --for=condition=Ready pod -l app=debug-tools -n orbital-evals --timeout=90s
+  (checkout confirmed reaching real CrashLoopBackOff before proceeding — the expected/correct
+  incident state)
+$ pnpm -F evals exec vitest run --config vitest.integration.config.ts --reporter=verbose
+Phase 2 exit-gate recall: 1 [
+  {"incidentId":"crash-loop-new-image","matched":true,"reasons":[]},
+  {"incidentId":"privileged-pod-appeared","matched":true,"reasons":[]},
+  {"incidentId":"unusual-egress","matched":true,"reasons":[]},
+  {"incidentId":"cluster-admin-sa","matched":true,"reasons":[]}
+]
+Phase 2 exit-gate evidence-log verifyChain(): { valid: true }
+Test Files 1 passed (1), Tests 2 passed (2)
+EXIT: 0
+$ kind delete cluster --name orbital
+(the pre-existing, unrelated `thaamiru-sandbox` kind cluster was confirmed present before and
+after, never touched)
+```
+Recall = 1.0 (4/4) with the new, genuinely-discriminating `'status'`/`'logs'`/`'rbac'` scorer
+keywords — proves Fix 3's fixture change did not regress the accept-line-1 proof, using fresh
+real-cluster evidence rather than re-reading the prior BUILD's recorded result.
+
+**What's broken or unverified:** unchanged from the Phase 2 BUILD entry below — the accepted
+`evidence[].rawFields` eval-only `subject.incidentId` trade-off, `@ai-craft/evals` still 404, and
+the documented no-real-model limitation on prompt-injection resistance.
+
+**PHASE 2 REM-FIX COMPLETE. 0 CRITICAL / 0 HIGH / 0 MEDIUM / 0 LOW findings remaining.**
+
+---
+
 ## 2026-09-09 — P2.0–P2.16: Workloads orbit built and proven end to end — PHASE 2 COMPLETE
 
 **What was done:**
