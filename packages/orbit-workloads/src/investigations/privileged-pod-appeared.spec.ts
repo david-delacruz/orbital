@@ -1,7 +1,7 @@
 import { describe, test, expect } from 'vitest';
 import { ToolRegistry } from '@orbital/core';
 import { investigatePrivilegedPodAppeared } from './privileged-pod-appeared.js';
-import { fakeAuditStore, jsonTool, scriptedClient } from './test-helpers.js';
+import { fakeAuditStore, jsonTool, errorJsonTool, scriptedClient } from './test-helpers.js';
 
 describe('investigatePrivilegedPodAppeared', () => {
   test('calls exactly list_pods, list_events in that order, regardless of tool-output content', async () => {
@@ -57,5 +57,28 @@ describe('investigatePrivilegedPodAppeared', () => {
     expect(calls).toEqual(['list_pods', 'list_events']);
     expect(verdict.checked).toHaveLength(1);
     expect(verdict.checked[0]).toMatchObject({ reassuring: true });
+  });
+
+  test('throws a clear, attributable error when list_events fails, instead of crashing inside findSubjectPod or silently writing a bad verdict (Fix 1, REM-FIX)', async () => {
+    const calls: string[] = [];
+    const registry = new ToolRegistry([
+      jsonTool('list_pods', { pods: [] }, calls),
+      errorJsonTool('list_events', 'etcdserver: request timed out', calls),
+    ]);
+    const store = fakeAuditStore();
+    const ctx = {
+      registry,
+      namespace: 'orbital-evals',
+      triageClient: scriptedClient({}),
+      verdictClient: scriptedClient({}),
+      store,
+      now: () => '2026-09-09T12:00:00.000Z',
+    };
+
+    await expect(investigatePrivilegedPodAppeared(ctx)).rejects.toThrow(
+      'list_events failed: etcdserver: request timed out',
+    );
+    expect(calls).toEqual(['list_pods', 'list_events']);
+    expect(store.append).not.toHaveBeenCalled();
   });
 });

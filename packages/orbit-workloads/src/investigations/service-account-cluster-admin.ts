@@ -4,6 +4,7 @@ import { buildTriagePrompt } from '../prompt/build-triage-prompt.js';
 import { buildVerdictPrompt } from '../prompt/build-verdict-prompt.js';
 import { TriageFindingSchema } from '../model-tier/triage-finding-schema.js';
 import { findSubjectPod } from './find-subject-pod.js';
+import { dispatchAndParse } from './dispatch-and-parse.js';
 import type { InvestigationContext } from './types.js';
 
 /**
@@ -19,14 +20,17 @@ import type { InvestigationContext } from './types.js';
  * (P2.8's canonical pattern).
  */
 export async function investigateServiceAccountClusterAdmin(ctx: InvestigationContext): Promise<Verdict> {
-  const podsRaw = await ctx.registry.dispatch('list_pods', { namespace: ctx.namespace });
-  const roleBindingsRaw = await ctx.registry.dispatch('list_role_bindings', { namespace: ctx.namespace });
-  const clusterRoleBindingsRaw = await ctx.registry.dispatch('list_cluster_role_bindings', {});
+  // dispatchAndParse() throws a clear, attributable error if any tool call fails, instead of
+  // letting a failed call's {error:'k8s-api-error',...} shape flow through as real data
+  // (Fix 1, REM-FIX).
+  const pods = await dispatchAndParse(ctx.registry, 'list_pods', { namespace: ctx.namespace });
+  const roleBindings = await dispatchAndParse(ctx.registry, 'list_role_bindings', { namespace: ctx.namespace });
+  const clusterRoleBindings = await dispatchAndParse(ctx.registry, 'list_cluster_role_bindings', {});
 
-  const clusterData = {
-    pods: JSON.parse(podsRaw),
-    roleBindings: JSON.parse(roleBindingsRaw),
-    clusterRoleBindings: JSON.parse(clusterRoleBindingsRaw),
+  const clusterData = { pods, roleBindings, clusterRoleBindings } as {
+    pods: { pods: Array<{ name?: string; labels?: Record<string, string>; [key: string]: unknown }> };
+    roleBindings: unknown;
+    clusterRoleBindings: unknown;
   };
 
   const triageResp = await ctx.triageClient.chat({ messages: buildTriagePrompt(clusterData) });

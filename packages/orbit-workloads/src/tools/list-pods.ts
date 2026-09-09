@@ -6,11 +6,12 @@ interface ListPodsInput {
 }
 
 function toolError(tool: string, err: unknown): string {
-  return JSON.stringify({
-    error: 'k8s-api-error',
-    tool,
-    message: err instanceof Error ? err.message : String(err),
-  });
+  const message = err instanceof Error ? err.message : String(err);
+  // Operator-visibility logging (Fix 1, REM-FIX): without this, a K8s API failure is only
+  // ever visible as a same-shaped JSON string handed to the model — invisible to anyone
+  // running the real system.
+  console.error(`[${tool}] K8s API call failed: ${message}`);
+  return JSON.stringify({ error: 'k8s-api-error', tool, message });
 }
 
 export function createListPodsTool(core: CoreV1Api): ToolHandler {

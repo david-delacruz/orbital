@@ -57,6 +57,22 @@ describe('list_deployments tool', () => {
     expect(parsed.message).toContain('forbidden');
   });
 
+  test('logs the failure via console.error so it is visible to an operator running the real system, not only returned as a string', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const apps = {
+        listNamespacedDeployment: vi.fn().mockRejectedValue(new Error('namespaces "x" is forbidden')),
+      } as unknown as AppsV1Api;
+      const tool = createListDeploymentsTool(apps);
+      await tool.execute({ namespace: 'x' });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy.mock.calls[0]?.join(' ')).toContain('list_deployments');
+      expect(errorSpy.mock.calls[0]?.join(' ')).toContain('forbidden');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   test('tool name and inputSchema are correct', () => {
     const tool = createListDeploymentsTool(fakeApps(SAMPLE_DEPLOYMENT_LIST));
     expect(tool.name).toBe('list_deployments');

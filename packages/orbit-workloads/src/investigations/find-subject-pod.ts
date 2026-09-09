@@ -39,8 +39,19 @@ export function findSubjectPod(
   subject: { incidentId?: string },
 ): PodSummary {
   if (subject.incidentId) {
-    const byLabel = pods.find((p) => p.labels?.['orbital.dev/incident-id'] === subject.incidentId);
-    if (byLabel) return byLabel;
+    const matches = pods.filter((p) => p.labels?.['orbital.dev/incident-id'] === subject.incidentId);
+    if (matches.length > 1) {
+      // Fail-safe, not fail-closed: first-match-wins is kept (a real cluster where two
+      // workloads accidentally share an incident-id label value should still produce a
+      // verdict), but the ambiguity must be visible to an operator rather than silently
+      // attaching evidence to whichever pod happened to sort first.
+      console.warn(
+        `[findSubjectPod] ${matches.length} pods share the orbital.dev/incident-id label ` +
+          `"${subject.incidentId}" — using the first match ("${matches[0]?.name}"); ` +
+          'evidence may be attached to the wrong pod.',
+      );
+    }
+    if (matches[0]) return matches[0];
   }
   return {};
 }

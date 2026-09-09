@@ -1,7 +1,7 @@
 import { describe, test, expect } from 'vitest';
 import { ToolRegistry } from '@orbital/core';
 import { investigateServiceAccountClusterAdmin } from './service-account-cluster-admin.js';
-import { fakeAuditStore, jsonTool, scriptedClient } from './test-helpers.js';
+import { fakeAuditStore, jsonTool, errorJsonTool, scriptedClient } from './test-helpers.js';
 
 describe('investigateServiceAccountClusterAdmin', () => {
   test('calls exactly list_pods, list_role_bindings, list_cluster_role_bindings in that order, regardless of tool-output content', async () => {
@@ -59,5 +59,29 @@ describe('investigateServiceAccountClusterAdmin', () => {
     expect(calls).toEqual(['list_pods', 'list_role_bindings', 'list_cluster_role_bindings']);
     expect(verdict.checked).toHaveLength(1);
     expect(verdict.checked[0]).toMatchObject({ reassuring: true });
+  });
+
+  test('throws a clear, attributable error when list_cluster_role_bindings fails, instead of crashing inside findSubjectPod or silently writing a bad verdict (Fix 1, REM-FIX)', async () => {
+    const calls: string[] = [];
+    const registry = new ToolRegistry([
+      jsonTool('list_pods', { pods: [] }, calls),
+      jsonTool('list_role_bindings', { roleBindings: [] }, calls),
+      errorJsonTool('list_cluster_role_bindings', 'clusterroles.rbac.authorization.k8s.io is forbidden', calls),
+    ]);
+    const store = fakeAuditStore();
+    const ctx = {
+      registry,
+      namespace: 'orbital-evals',
+      triageClient: scriptedClient({}),
+      verdictClient: scriptedClient({}),
+      store,
+      now: () => '2026-09-09T12:00:00.000Z',
+    };
+
+    await expect(investigateServiceAccountClusterAdmin(ctx)).rejects.toThrow(
+      'list_cluster_role_bindings failed: clusterroles.rbac.authorization.k8s.io is forbidden',
+    );
+    expect(calls).toEqual(['list_pods', 'list_role_bindings', 'list_cluster_role_bindings']);
+    expect(store.append).not.toHaveBeenCalled();
   });
 });

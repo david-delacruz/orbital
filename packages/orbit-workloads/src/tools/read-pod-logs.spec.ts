@@ -45,6 +45,34 @@ describe('read_pod_logs tool', () => {
     );
   });
 
+  test('clamps a negative tailLines request to the default, rather than passing it through unvalidated', async () => {
+    const core = fakeCore('log line');
+    const tool = createReadPodLogsTool(core);
+    await tool.execute({
+      name: 'checkout-7d9',
+      namespace: 'orbital-evals',
+      container: 'checkout',
+      tailLines: -5,
+    });
+    expect(core.readNamespacedPodLog).toHaveBeenCalledWith(
+      expect.objectContaining({ tailLines: 200 }),
+    );
+  });
+
+  test('clamps a NaN tailLines request to the default, rather than passing it through unvalidated', async () => {
+    const core = fakeCore('log line');
+    const tool = createReadPodLogsTool(core);
+    await tool.execute({
+      name: 'checkout-7d9',
+      namespace: 'orbital-evals',
+      container: 'checkout',
+      tailLines: NaN,
+    });
+    expect(core.readNamespacedPodLog).toHaveBeenCalledWith(
+      expect.objectContaining({ tailLines: 200 }),
+    );
+  });
+
   test('returns a structured tool-error string (does not throw) when the API call rejects', async () => {
     const core = {
       readNamespacedPodLog: vi.fn().mockRejectedValue(new Error('pods "x" not found')),
@@ -54,6 +82,22 @@ describe('read_pod_logs tool', () => {
     const parsed = JSON.parse(result);
     expect(parsed).toMatchObject({ error: 'k8s-api-error', tool: 'read_pod_logs' });
     expect(parsed.message).toContain('not found');
+  });
+
+  test('logs the failure via console.error so it is visible to an operator running the real system, not only returned as a string', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const core = {
+        readNamespacedPodLog: vi.fn().mockRejectedValue(new Error('pods "x" not found')),
+      } as unknown as CoreV1Api;
+      const tool = createReadPodLogsTool(core);
+      await tool.execute({ name: 'x', namespace: 'orbital-evals', container: 'checkout' });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy.mock.calls[0]?.join(' ')).toContain('read_pod_logs');
+      expect(errorSpy.mock.calls[0]?.join(' ')).toContain('not found');
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   test('tool name and inputSchema are correct', () => {

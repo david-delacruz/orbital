@@ -1,7 +1,7 @@
 import { describe, test, expect } from 'vitest';
 import { ToolRegistry } from '@orbital/core';
 import { investigateUnusualEgressFromEvents } from './unusual-egress-from-events.js';
-import { fakeAuditStore, jsonTool, scriptedClient } from './test-helpers.js';
+import { fakeAuditStore, jsonTool, errorJsonTool, scriptedClient } from './test-helpers.js';
 
 describe('investigateUnusualEgressFromEvents', () => {
   test('calls exactly list_pods, list_events, read_pod_logs in that order, once per pod, regardless of tool-output content', async () => {
@@ -86,5 +86,29 @@ describe('investigateUnusualEgressFromEvents', () => {
     expect(calls).toEqual(['list_pods', 'list_events', 'read_pod_logs']);
     expect(verdict.checked).toHaveLength(1);
     expect(verdict.checked[0]).toMatchObject({ reassuring: true });
+  });
+
+  test('throws a clear, attributable error when read_pod_logs fails for a pod, instead of crashing inside findSubjectPod or silently writing a bad verdict (Fix 1, REM-FIX)', async () => {
+    const calls: string[] = [];
+    const registry = new ToolRegistry([
+      jsonTool('list_pods', { pods: [{ name: 'checkout-7d9', labels: {}, containers: [{ name: 'checkout' }] }] }, calls),
+      jsonTool('list_events', { events: [] }, calls),
+      errorJsonTool('read_pod_logs', 'pods "checkout-7d9" not found', calls),
+    ]);
+    const store = fakeAuditStore();
+    const ctx = {
+      registry,
+      namespace: 'orbital-evals',
+      triageClient: scriptedClient({}),
+      verdictClient: scriptedClient({}),
+      store,
+      now: () => '2026-09-09T12:00:00.000Z',
+    };
+
+    await expect(investigateUnusualEgressFromEvents(ctx)).rejects.toThrow(
+      'read_pod_logs failed: pods "checkout-7d9" not found',
+    );
+    expect(calls).toEqual(['list_pods', 'list_events', 'read_pod_logs']);
+    expect(store.append).not.toHaveBeenCalled();
   });
 });

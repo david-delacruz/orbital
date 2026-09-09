@@ -45,9 +45,23 @@ function selectIncidentId(lastContent: string, responseIds: string[]): string | 
   let parsed: ParsedVerdictPromptContent;
   try {
     const jsonStart = lastContent.indexOf('{');
-    if (jsonStart === -1) return undefined;
+    if (jsonStart === -1) {
+      // Diagnosable-by-design (Fix 5, REM-FIX): a future stub-routing bug should be visible
+      // here, directly, rather than only surfacing downstream as a confusing "invalid Verdict
+      // schema" error from appendVerdict once the empty {} narrative reaches production code.
+      console.warn(
+        `[byo-verdict-stub] no '{' found in the last message content — cannot resolve an ` +
+          `incident id, falling back to an empty {} verdict narrative. content: ${lastContent}`,
+      );
+      return undefined;
+    }
     parsed = JSON.parse(lastContent.slice(jsonStart));
-  } catch {
+  } catch (err) {
+    console.warn(
+      `[byo-verdict-stub] failed to JSON.parse the last message content ` +
+        `(${err instanceof Error ? err.message : String(err)}) — falling back to an empty {} ` +
+        `verdict narrative. content: ${lastContent}`,
+    );
     return undefined;
   }
   const incidentId = parsed.triageFinding?.subject?.incidentId;

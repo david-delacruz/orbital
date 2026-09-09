@@ -4,6 +4,7 @@ import { buildTriagePrompt } from '../prompt/build-triage-prompt.js';
 import { buildVerdictPrompt } from '../prompt/build-verdict-prompt.js';
 import { TriageFindingSchema } from '../model-tier/triage-finding-schema.js';
 import { findSubjectPod } from './find-subject-pod.js';
+import { dispatchAndParse } from './dispatch-and-parse.js';
 import type { InvestigationContext } from './types.js';
 
 interface PodSummary {
@@ -26,24 +27,25 @@ interface PodSummary {
  * investigation only fetches and bundles the raw data deterministically.
  */
 export async function investigateUnusualEgressFromEvents(ctx: InvestigationContext): Promise<Verdict> {
-  const podsRaw = await ctx.registry.dispatch('list_pods', { namespace: ctx.namespace });
-  const eventsRaw = await ctx.registry.dispatch('list_events', { namespace: ctx.namespace });
-  const pods = JSON.parse(podsRaw) as { pods: PodSummary[] };
+  // dispatchAndParse() throws a clear, attributable error if any tool call fails, instead of
+  // letting a failed call's {error:'k8s-api-error',...} shape flow through as real data
+  // (Fix 1, REM-FIX).
+  const pods = await dispatchAndParse<{ pods: PodSummary[] }>(ctx.registry, 'list_pods', { namespace: ctx.namespace });
+  const events = await dispatchAndParse(ctx.registry, 'list_events', { namespace: ctx.namespace });
 
   const logs: Record<string, string> = {};
   for (const pod of pods.pods ?? []) {
     const container = pod.containers?.[0]?.name;
     if (!pod.name || !container) continue;
-    const logsRaw = await ctx.registry.dispatch('read_pod_logs', {
+    const parsed = await dispatchAndParse<{ logs?: string }>(ctx.registry, 'read_pod_logs', {
       name: pod.name,
       namespace: ctx.namespace,
       container,
     });
-    const parsed = JSON.parse(logsRaw) as { logs?: string };
     logs[pod.name] = parsed.logs ?? '';
   }
 
-  const clusterData = { pods, events: JSON.parse(eventsRaw), logs };
+  const clusterData = { pods, events, logs };
 
   const triageResp = await ctx.triageClient.chat({ messages: buildTriagePrompt(clusterData) });
   const triageText = triageResp.content.find((c) => c.type === 'text')?.text ?? '{}';

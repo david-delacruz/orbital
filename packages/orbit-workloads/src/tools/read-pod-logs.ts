@@ -12,11 +12,9 @@ interface ReadPodLogsInput {
 }
 
 function toolError(tool: string, err: unknown): string {
-  return JSON.stringify({
-    error: 'k8s-api-error',
-    tool,
-    message: err instanceof Error ? err.message : String(err),
-  });
+  const message = err instanceof Error ? err.message : String(err);
+  console.error(`[${tool}] K8s API call failed: ${message}`);
+  return JSON.stringify({ error: 'k8s-api-error', tool, message });
 }
 
 export function createReadPodLogsTool(core: CoreV1Api): ToolHandler {
@@ -37,7 +35,11 @@ export function createReadPodLogsTool(core: CoreV1Api): ToolHandler {
     },
     async execute(input: unknown): Promise<string> {
       const { name, namespace, container, tailLines } = input as ReadPodLogsInput;
-      const clampedTailLines = Math.min(tailLines ?? DEFAULT_TAIL_LINES, MAX_TAIL_LINES);
+      const requestedTailLines =
+        typeof tailLines === 'number' && Number.isFinite(tailLines) && tailLines >= 0
+          ? tailLines
+          : DEFAULT_TAIL_LINES;
+      const clampedTailLines = Math.max(0, Math.min(requestedTailLines, MAX_TAIL_LINES));
       try {
         const logs = await core.readNamespacedPodLog({
           name,

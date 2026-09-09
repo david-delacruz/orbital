@@ -1,4 +1,4 @@
-import { describe, test, expect, afterEach } from 'vitest';
+import { describe, test, expect, afterEach, vi } from 'vitest';
 import { startByoVerdictStub } from './byo-verdict-stub.js';
 
 const CRASH_LOOP_VERDICT_RESPONSE = {
@@ -120,5 +120,27 @@ describe('byo verdict stub server', () => {
     const body = await res.json();
     const parsedContent = JSON.parse(body.choices[0].message.content);
     expect(parsedContent.title).toContain('Crash loop');
+  });
+
+  test('warns with the unparseable content when the last message cannot be parsed as JSON at all, instead of silently swallowing the parse failure', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const stub = await startByoVerdictStub({ 'crash-loop-new-image': CRASH_LOOP_VERDICT_RESPONSE });
+    close = stub.close;
+
+    const res = await fetch(`${stub.url}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'stub-model',
+        messages: [{ role: 'system', content: 'preamble' }, { role: 'user', content: 'not json and no brace at all' }],
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    // No incident could be resolved, so the canned narrative falls back to {}.
+    expect(JSON.parse(body.choices[0].message.content)).toEqual({});
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0]?.[0]).toContain('not json and no brace at all');
+    warnSpy.mockRestore();
   });
 });

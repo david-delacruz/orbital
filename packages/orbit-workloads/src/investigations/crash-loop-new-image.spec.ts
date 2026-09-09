@@ -1,7 +1,7 @@
 import { describe, test, expect } from 'vitest';
 import { ToolRegistry } from '@orbital/core';
 import { investigateCrashLoopNewImage } from './crash-loop-new-image.js';
-import { fakeAuditStore, jsonTool, scriptedClient } from './test-helpers.js';
+import { fakeAuditStore, jsonTool, errorJsonTool, scriptedClient } from './test-helpers.js';
 
 describe('investigateCrashLoopNewImage', () => {
   test('calls exactly list_pods, list_deployments, list_events in that order, regardless of tool-output content', async () => {
@@ -80,5 +80,30 @@ describe('investigateCrashLoopNewImage', () => {
     expect(calls).toEqual(['list_pods', 'list_deployments', 'list_events']);
     expect(verdict.checked).toHaveLength(1);
     expect(verdict.checked[0]).toMatchObject({ reassuring: true });
+  });
+
+  test('throws a clear, attributable error when list_pods fails, instead of crashing inside findSubjectPod or silently writing a bad verdict (Fix 1, REM-FIX)', async () => {
+    const calls: string[] = [];
+    const registry = new ToolRegistry([
+      errorJsonTool('list_pods', 'namespaces "orbital-evals" is forbidden: User cannot list resource "pods"', calls),
+      jsonTool('list_deployments', { deployments: [] }, calls),
+      jsonTool('list_events', { events: [] }, calls),
+    ]);
+    const store = fakeAuditStore();
+    const ctx = {
+      registry,
+      namespace: 'orbital-evals',
+      triageClient: scriptedClient({}),
+      verdictClient: scriptedClient({}),
+      store,
+      now: () => '2026-09-09T12:00:00.000Z',
+    };
+
+    await expect(investigateCrashLoopNewImage(ctx)).rejects.toThrow(
+      'list_pods failed: namespaces "orbital-evals" is forbidden: User cannot list resource "pods"',
+    );
+    // Fails fast at the first tool call — never reaches the model calls or appendVerdict.
+    expect(calls).toEqual(['list_pods']);
+    expect(store.append).not.toHaveBeenCalled();
   });
 });

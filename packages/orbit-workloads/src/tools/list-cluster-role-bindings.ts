@@ -2,11 +2,9 @@ import type { RbacAuthorizationV1Api } from '@kubernetes/client-node';
 import type { ToolHandler } from '@orbital/core';
 
 function toolError(tool: string, err: unknown): string {
-  return JSON.stringify({
-    error: 'k8s-api-error',
-    tool,
-    message: err instanceof Error ? err.message : String(err),
-  });
+  const message = err instanceof Error ? err.message : String(err);
+  console.error(`[${tool}] K8s API call failed: ${message}`);
+  return JSON.stringify({ error: 'k8s-api-error', tool, message });
 }
 
 export function createListClusterRoleBindingsTool(rbac: RbacAuthorizationV1Api): ToolHandler {

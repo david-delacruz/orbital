@@ -47,6 +47,22 @@ describe('list_cluster_role_bindings tool', () => {
     expect(parsed.message).toContain('forbidden');
   });
 
+  test('logs the failure via console.error so it is visible to an operator running the real system, not only returned as a string', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const rbac = {
+        listClusterRoleBinding: vi.fn().mockRejectedValue(new Error('clusterrolebindings is forbidden')),
+      } as unknown as RbacAuthorizationV1Api;
+      const tool = createListClusterRoleBindingsTool(rbac);
+      await tool.execute({});
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy.mock.calls[0]?.join(' ')).toContain('list_cluster_role_bindings');
+      expect(errorSpy.mock.calls[0]?.join(' ')).toContain('forbidden');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   test('tool name and inputSchema are correct (no required fields, cluster-scoped)', () => {
     const tool = createListClusterRoleBindingsTool(fakeRbac(SAMPLE_LIST));
     expect(tool.name).toBe('list_cluster_role_bindings');

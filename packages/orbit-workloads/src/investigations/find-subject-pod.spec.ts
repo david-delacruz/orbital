@@ -1,4 +1,4 @@
-import { describe, test, expect } from 'vitest';
+import { describe, test, expect, vi } from 'vitest';
 import { findSubjectPod } from './find-subject-pod.js';
 
 describe('findSubjectPod', () => {
@@ -39,5 +39,32 @@ describe('findSubjectPod', () => {
   test('returns {} when subject.incidentId is unset (no correlation signal available — the real, non-eval case)', () => {
     const pods = [{ name: 'checkout-7d9', labels: { 'orbital.dev/incident-id': 'crash-loop-new-image' } }];
     expect(findSubjectPod(pods, {})).toEqual({});
+  });
+
+  test('warns (but still returns the first match, fail-safe) when two pods share the same orbital.dev/incident-id label — a real-cluster mislabeling should be visible, not silent', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const pods = [
+        { name: 'checkout-7d9', labels: { 'orbital.dev/incident-id': 'crash-loop-new-image' } },
+        { name: 'checkout-8f2', labels: { 'orbital.dev/incident-id': 'crash-loop-new-image' } },
+      ];
+      const result = findSubjectPod(pods, { incidentId: 'crash-loop-new-image' });
+      expect(result).toEqual(pods[0]);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0]?.[0]).toContain('crash-loop-new-image');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  test('does not warn when exactly one pod matches the incident-id label', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const pods = [{ name: 'checkout-7d9', labels: { 'orbital.dev/incident-id': 'crash-loop-new-image' } }];
+      findSubjectPod(pods, { incidentId: 'crash-loop-new-image' });
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

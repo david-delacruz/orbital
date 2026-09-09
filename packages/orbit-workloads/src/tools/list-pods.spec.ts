@@ -56,6 +56,22 @@ describe('list_pods tool', () => {
     expect(parsed.message).toContain('forbidden');
   });
 
+  test('logs the failure via console.error so it is visible to an operator running the real system, not only returned as a string', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const core = {
+        listNamespacedPod: vi.fn().mockRejectedValue(new Error('namespaces "x" is forbidden')),
+      } as unknown as CoreV1Api;
+      const tool = createListPodsTool(core);
+      await tool.execute({ namespace: 'x' });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy.mock.calls[0]?.join(' ')).toContain('list_pods');
+      expect(errorSpy.mock.calls[0]?.join(' ')).toContain('forbidden');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   test('tool name and inputSchema are correct', () => {
     const tool = createListPodsTool(fakeCore(SAMPLE_POD_LIST));
     expect(tool.name).toBe('list_pods');

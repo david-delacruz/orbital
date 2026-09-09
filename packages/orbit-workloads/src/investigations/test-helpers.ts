@@ -39,6 +39,24 @@ export function jsonTool(name: string, result: unknown, calls: string[]): ToolHa
 }
 
 /**
+ * A ToolHandler stub that reproduces the real shared toolError() shape every tool in
+ * packages/orbit-workloads/src/tools/*.ts returns on a K8s API failure
+ * (`{error:'k8s-api-error', tool, message}`, JSON-stringified) — for testing that
+ * investigations surface a clear, attributable error via dispatchAndParse() instead of
+ * silently treating a failed tool call as real cluster data (Fix 1, REM-FIX).
+ */
+export function errorJsonTool(name: string, message: string, calls: string[]): ToolHandler {
+  return {
+    name,
+    description: name,
+    async execute() {
+      calls.push(name);
+      return JSON.stringify({ error: 'k8s-api-error', tool: name, message });
+    },
+  };
+}
+
+/**
  * A deterministic, fully-typed fake LLMClient (no `as any`/`as unknown as` cast) that routes
  * on whether the fixed system-preamble content contains 'verdict' — matching this project's
  * two distinct instruction preambles (TRIAGE_INSTRUCTION_PREAMBLE / VERDICT_INSTRUCTION_PREAMBLE,
