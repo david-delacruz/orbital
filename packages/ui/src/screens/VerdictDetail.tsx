@@ -1,15 +1,51 @@
 import { useEffect, useState } from 'react';
-import type { Verdict } from '@orbital/core';
+import { orbitsInvolved, type Verdict } from '@orbital/core';
 import { fetchVerdictById } from '../api-client.js';
+import { formatRelativeTime } from '../format-relative-time.js';
+
+type LoadStatus = 'loading' | 'ready' | 'error';
 
 export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const [verdict, setVerdict] = useState<Verdict | undefined>();
+  const [loadStatus, setLoadStatus] = useState<LoadStatus>('loading');
 
   useEffect(() => {
-    fetchVerdictById(id).then(setVerdict).catch((err) => console.error('failed to load verdict', err));
+    let cancelled = false;
+    setLoadStatus('loading');
+    setVerdict(undefined);
+
+    fetchVerdictById(id)
+      .then((v) => {
+        if (cancelled) return;
+        if (!v) {
+          setLoadStatus('error');
+          return;
+        }
+        setVerdict(v);
+        setLoadStatus('ready');
+      })
+      .catch((err) => {
+        console.error('failed to load verdict', err);
+        if (!cancelled) setLoadStatus('error');
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [id]);
 
-  if (!verdict) return <div className="verdict-detail verdict-detail--loading">Loading {id}…</div>;
+  if (loadStatus === 'error') {
+    return (
+      <div className="verdict-detail verdict-detail--error">
+        <button onClick={onBack}>← Back</button>
+        <p role="alert">Unable to load verdict {id} — please try again.</p>
+      </div>
+    );
+  }
+
+  if (loadStatus === 'loading' || !verdict) {
+    return <div className="verdict-detail verdict-detail--loading">Loading {id}…</div>;
+  }
 
   return (
     <div className="verdict-detail">
@@ -17,17 +53,32 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
       <header>
         <span>{verdict.id}</span> <span>{verdict.severity}</span>
         <span>confidence {verdict.confidence}</span>
+        <p>WHY CONFIDENCE {verdict.confidence}: {verdict.confidenceRationale}</p>
+        <span>{verdict.status}</span>
+        <span>{verdict.issuedAt} ({formatRelativeTime(verdict.issuedAt)})</span>
+        <span>{orbitsInvolved(verdict).length} orbit{orbitsInvolved(verdict).length === 1 ? '' : 's'} involved</span>
         <h1>{verdict.title}</h1>
         <p>{verdict.whatHappened}</p>
       </header>
       <section aria-label="timeline">
         {verdict.timeline.map((t, i) => (
-          <div key={i}>{t.time} · {t.orbit} · {t.summary}{t.detail ? ` — ${t.detail}` : ''}</div>
+          <div key={i}>
+            {t.time} · {t.orbit} · {t.summary}{t.detail ? ` — ${t.detail}` : ''}
+            {t.evidenceRef && <a href={`#evidence-${t.evidenceRef}`}>Evidence {t.evidenceRef}</a>}
+          </div>
         ))}
       </section>
       <section aria-label="evidence">
         {verdict.evidence.map((e) => (
-          <div key={e.id}>{e.source} · {e.timestamp}<pre>{JSON.stringify(e.rawFields, null, 2)}</pre></div>
+          <div key={e.id} id={`evidence-${e.id}`}>
+            {e.source} · {e.timestamp}
+            <pre>
+              {Object.keys(e.rawFields).length === 0
+                ? 'No additional raw fields available.'
+                : JSON.stringify(e.rawFields, null, 2)}
+            </pre>
+            <a href={e.rawEventRef}>Open raw event</a>
+          </div>
         ))}
       </section>
       <section aria-label="checked">
@@ -46,9 +97,24 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
       </section>
       <section aria-label="investigation-trace">
         <p>{verdict.investigationTrace.durationSeconds}s · €{verdict.investigationTrace.costEur}</p>
+        <ol>
+          {verdict.investigationTrace.steps.map((s, i) => (
+            <li key={i}>{s.tier}{s.actor ? ` · ${s.actor}` : ''} — {s.description}</li>
+          ))}
+        </ol>
       </section>
       <section aria-label="related">
-        {verdict.relatedVerdicts.map((r) => (<div key={r.id}>{r.title} — {r.relation}</div>))}
+        {verdict.relatedVerdicts.map((r) => (
+          <div key={r.id}>
+            <span
+              className={`severity-dot severity-dot--${(r.severity ?? 'unknown').toLowerCase()}`}
+              aria-hidden="true"
+            />
+            <span>{r.title}</span> — <span>{r.id}</span> · <span>{r.orbit}</span>
+            {r.severity && <span> · {r.severity}</span>}
+            <span> · {formatRelativeTime(r.issuedAt)}</span> — <span>{r.relation}</span>
+          </div>
+        ))}
       </section>
     </div>
   );
