@@ -414,6 +414,24 @@ structural-JSON-breaking single-byte mutation of a numeric literal (leading-zero
 skipped by `read()`, not flagged as invalid"). No new, previously-uncaught tamper-detection gap
 was found.
 
+## 13. Phase 2 — closing the empty-registry test gap (§10 location correction)
+
+§10 above states "Phase 2 must rewrite that block to construct `new ToolRegistry(
+[...realHandlers])`" inside `packages/core/src/tools/registry-denylist.spec.ts` itself. That
+literal instruction is architecturally impossible: `packages/core` must never depend on
+`packages/orbit-workloads` (fixed upstream/downstream direction — core has no knowledge of,
+and must not import, any package built on top of it).
+
+**Correction:** the real, populated-registry closing test is added instead at
+`packages/orbit-workloads/src/tools/registry-denylist.spec.ts`, which imports
+`ToolRegistry`/`containsWriteVerb` from `@orbital/core` (the intended, correct direction) and
+constructs a `ToolRegistry` from all 6 real Phase 2 read-only tool handlers
+(`list_pods`, `list_deployments`, `list_events`, `read_pod_logs`, `list_role_bindings`,
+`list_cluster_role_bindings`), asserting zero write-verb violations. `packages/core`'s own
+empty-registry test is left exactly as it was — it still correctly proves the denylist
+matcher logic in isolation; it was never wrong, only insufficient on its own, which the new
+orbit-workloads test now completes.
+
 ## Objections raised at Phase 0
 
 None. All fixed decisions were verified consistent with the actual state of `../ai-craft` and
