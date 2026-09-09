@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: worker
+  namespace: orbital-evals
+  labels: { app: worker, orbital.dev/incident-id: unusual-egress }
+spec:
+  restartPolicy: Never
+  containers:
+    - name: worker
+      image: busybox:1.36
+      command:
+        - sh
+        - -c
+        - "echo 'connecting to 203.0.113.66:4444 (unregistered-c2.example)'; sleep 3600"
