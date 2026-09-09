@@ -1,5 +1,6 @@
 import type { Verdict } from '@orbital/core';
 import type { DeliveryResult } from './slack.js';
+import { formatFetchError } from './http-error.js';
 
 export interface WebhookDeliveryOpts {
   url: string;
@@ -28,6 +29,6 @@ export async function deliverToWebhook(verdict: Verdict, opts: WebhookDeliveryOp
     if (!res.ok) return { ok: false, error: `Webhook responded ${res.status}` };
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, error: formatFetchError(err) };
   }
 }

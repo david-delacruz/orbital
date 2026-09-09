@@ -1,4 +1,5 @@
 import type { Verdict } from '@orbital/core';
+import { formatFetchError } from './http-error.js';
 
 export interface SlackDeliveryOpts {
   webhookUrl: string;
@@ -15,11 +16,24 @@ export interface DeliveryResult {
  *  run indefinitely -- plain fetch has no default timeout. */
 const DELIVERY_TIMEOUT_MS = 10_000;
 
+/** Escapes Slack mrkdwn control characters (per Slack's own escaping rule:
+ *  https://api.slack.com/reference/surfaces/formatting#escaping) before cluster-sourced text
+ *  (verdict.title/whatHappened -- pod names, log lines, annotations) is interpolated into a
+ *  Slack `text` field. `&` MUST be escaped first, or the `&amp;`/`&lt;`/`&gt;` produced by the
+ *  later replacements would themselves get their `&` doubly-escaped. Unescaped `<...>` is
+ *  Slack's link/special-mention syntax -- e.g. `<!channel>` triggers a mass notification and
+ *  `<https://evil.example|label>` renders an arbitrary clickable link. */
+function escapeSlackText(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 function renderSlackText(verdict: Verdict, uiBaseUrl?: string): string {
   const link = uiBaseUrl
     ? `${uiBaseUrl}/verdicts/${verdict.id}`
     : `(no UI configured) verdict id: ${verdict.id}`;
-  return `*[${verdict.severity}] ${verdict.title}*\n${verdict.whatHappened}\n${link}`;
+  const title = escapeSlackText(verdict.title);
+  const whatHappened = escapeSlackText(verdict.whatHappened);
+  return `*[${verdict.severity}] ${title}*\n${whatHappened}\n${link}`;
 }
 
 /**
@@ -41,6 +55,6 @@ export async function deliverToSlack(verdict: Verdict, opts: SlackDeliveryOpts):
     if (!res.ok) return { ok: false, error: `Slack webhook responded ${res.status}` };
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, error: formatFetchError(err) };
   }
 }

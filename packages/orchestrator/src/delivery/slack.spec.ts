@@ -48,4 +48,21 @@ describe('deliverToSlack', () => {
     });
     expect(result).toEqual({ ok: false, error: 'Slack webhook responded 500' });
   });
+
+  test('escapes Slack mrkdwn control characters in cluster-sourced title/whatHappened', async () => {
+    handle = await startFakeSlackStub();
+    const verdict: Verdict = {
+      ...VERDICT,
+      title: 'Alert <!channel> & <https://evil.example|click>',
+      whatHappened: 'Pod crashed <here> & burned',
+    };
+    const result = await deliverToSlack(verdict, { webhookUrl: handle.url });
+    expect(result).toEqual({ ok: true });
+    const text = handle.received[0].text;
+    expect(text).toContain('&lt;!channel&gt; &amp; &lt;https://evil.example|click&gt;');
+    expect(text).toContain('Pod crashed &lt;here&gt; &amp; burned');
+    expect(text).not.toContain('<!channel>');
+    expect(text).not.toContain('<https://evil.example|click>');
+    expect(text).not.toContain('<here>');
+  });
 });
