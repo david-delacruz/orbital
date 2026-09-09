@@ -432,6 +432,15 @@ empty-registry test is left exactly as it was — it still correctly proves the 
 matcher logic in isolation; it was never wrong, only insufficient on its own, which the new
 orbit-workloads test now completes.
 
+## 14. Phase 2 — `evals/src/scorer.ts` as a temporary `@ai-craft/evals` stand-in
+
+`@ai-craft/evals` is still 404 on npm (re-verified this session, unchanged since §7). Per the
+approved design doc's Feasibility Decision #1, `evals/src/scorer.ts` is a small, owned
+recall-scoring harness (`scoreVerdict`/`computeRecall`) comparing produced verdicts against
+`evals/src/fixtures/*` — the same temporary-extraction pattern as §4's `prometheus-sink.ts`.
+Swap for the real package once `ai-craft` publishes it; no other Phase 2 code depends on this
+module's internals beyond the `IncidentFixture`/`ScoredIncident` shapes.
+
 ## Objections raised at Phase 0
 
 None. All fixed decisions were verified consistent with the actual state of `../ai-craft` and
