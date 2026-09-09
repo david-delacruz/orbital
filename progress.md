@@ -2,6 +2,161 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## 2026-09-10 — P4.11: Real `kind`-cluster exit gate — PHASE 4 COMPLETE
+
+**What was done:**
+Executed `docs/plans/2026-09-09-produce-plan-phase-4-only-plan-plan.md` P4.11, the final phase of
+Phase 4 ("Server, UI, Helm"). P4.0–P4.10 (server REST/SSE API, UI orbital-view + verdict-detail
+screens, full Helm chart with RBAC/NetworkPolicy/Deployment/Service, Dockerfiles + in-cluster
+model-stub Deployments) were already complete going into this phase (commits `d2c8918`..`49f6504`).
+P4.11 proves all 4 of `plan_v1.md`'s Phase 4 accept lines against a real `kind` cluster — no
+mocking, no shortcuts.
+
+Created `evals/scripts/phase4-exit-gate.sh` (cluster/image/Helm setup, imperative shell per the
+plan's own reasoning) and `evals/src/exit-gate-phase4.integration.spec.ts` (3 tests asserting each
+accept line). Added the new spec to `evals/vitest.integration.config.ts`'s `include` array
+(confirmed by inspection that `evals/vitest.config.ts`'s existing `src/*.integration.spec.ts`
+exclude glob already covers it — no edit needed there, matching Phase 3's own documented
+both-files gotcha).
+
+**2 real bugs found and fixed in the plan's own embedded P4.11 Step 2 spec code** (inline fixes,
+directly caused by running this phase's own new file — not scope creep):
+1. `pnpm --filter evals exec vitest run` (the plan's own Step 3 run command) executes with
+   `process.cwd()` set to `evals/`, not the repo root, so the plan's literal `charts/orbital`
+   relative path resolved to a nonexistent `evals/charts/orbital` — `helm lint`/`helm template`
+   failed with "no such file or directory". Fixed by resolving `REPO_ROOT =
+   path.resolve(process.cwd(), '..')` and passing `{ cwd: REPO_ROOT }` to every `execSync` call
+   that touches the chart.
+2. The plan's P4.11 Step 2 `helm lint`/`helm template` `--set` overrides
+   (`models.local.baseUrl=http://x --set models.byo.baseUrl=http://y`, no `networkPolicy`
+   overrides) predate P4.8's REM-FIX `fail`-guards (commit `c3d8e2d`) and fail template rendering
+   outright. Replaced with P4.9's own corrected overrides (plan lines ~2054-2088,
+   `networkPolicy.podSelector.app=...` + `networkPolicy.namespaceSelector.kubernetes\.io/metadata\.name=default`
+   for both models) — but even those, copy-pasted as an unquoted shell string, lose their `\.`
+   escaping to the shell before Helm ever sees it (Helm's own `--set` parser then treats the bare
+   `.` as a key-nesting separator, producing a malformed nested object that fails kubeconform's
+   schema check: `got object, want null or string`). Fixed by single-quoting the
+   `networkPolicy.namespaceSelector...` `--set` arguments so the backslash-escaped dots survive
+   shell parsing intact.
+
+**Pre-Submit Gate fix:** the accept-line-1+2 polling loop's `fetch()` didn't check `res.ok` before
+`.json()` — fixed to treat a non-2xx response (transient port-forward/pod-startup noise) as
+"not found yet" and keep polling, rather than risking an unhandled parse error on a non-JSON error
+body.
+
+**Verified (commands + results, this session):**
+```
+$ kind get clusters   # BEFORE any cluster operation
+thaamiru-sandbox
+```
+```
+$ bash evals/scripts/phase4-exit-gate.sh
+... kind create cluster --name orbital: EXIT 0, control-plane ready
+... docker build (orbital-orchestrator-server:0.1.0, orbital-evals-stub:0.1.0): EXIT 0 both
+... kind load docker-image (both images) --name orbital: EXIT 0
+... kubectl apply -f evals/src/fixtures/namespace.yaml -f evals/src/incidents/ \
+      -f evals/src/incidents/model-stubs.yaml: all objects created
+... kubectl wait --for=condition=Available deployment/{local-triage-stub,byo-verdict-stub} \
+      -n orbital-evals --timeout=60s: "condition met" both
+... helm upgrade --install orbital charts/orbital -n orbital -f /tmp/orbital-exit-gate-values.yaml
+    NAME: orbital / STATUS: deployed / REVISION: 1
+... kubectl wait --for=condition=Available deployment/orchestrator -n orbital --timeout=120s
+    deployment.apps/orchestrator condition met
+EXIT: 0
+```
+```
+$ kubectl get pods -n orbital -o wide
+orchestrator-794555986-469cz   2/2   Running   0   20s
+$ kubectl get pods -n orbital-evals -o wide
+byo-verdict-stub-...   1/1 Running   checkout-...  0/1 CrashLoopBackOff (planted)
+local-triage-stub-...  1/1 Running   debug-tools 1/1 Running   over-privileged 1/1 Running
+worker 1/1 Running
+```
+```
+$ pnpm --filter evals exec vitest run --config vitest.integration.config.ts \
+    src/exit-gate-phase4.integration.spec.ts
+ ✓ accept line 1+2: helm install brings up the stack and the UI-facing API shows a planted
+   incident's verdict within one scheduling interval (real GET /api/verdicts, port-forwarded)
+ ✓ accept line 3: helm lint and a kubeconform check pass
+ ✓ accept line 4: RBAC shows no write verbs for the orbit-workloads ServiceAccount
+Test Files  1 passed (1) / Tests  3 passed (3)
+EXIT: 0  (reproduced 3 separate times across this session, including after each inline fix)
+```
+```
+$ curl -s http://localhost:18082/api/verdicts | jq -r '.[] | "\(.id) | \(.title) | \(.severity)"'
+VRD-2026-09-09T22:52:37.071Z | Crash loop after new image | HIGH
+VRD-2026-09-09T22:52:37.093Z | Privileged pod appeared | HIGH
+VRD-2026-09-09T22:52:37.144Z | Unusual egress detected | MEDIUM
+VRD-2026-09-09T22:52:37.174Z | ServiceAccount with cluster-admin | CRITICAL
+... (repeating every ~15s scheduling interval for the full ~5 minutes of investigation, confirming
+    a genuinely live, non-mocked, continuously-running pipeline: K8s API -> orbit-workloads
+    investigation -> orchestrator -> evidence log -> server -> /api/verdicts)
+$ curl -s http://localhost:18082/health
+{"status":"ok"}
+```
+```
+$ helm lint charts/orbital --set models.local.baseUrl=http://x \
+    --set models.local.networkPolicy.podSelector.app=local-model \
+    --set 'models.local.networkPolicy.namespaceSelector.kubernetes\.io/metadata\.name=default' \
+    --set models.byo.baseUrl=http://y \
+    --set models.byo.networkPolicy.podSelector.app=byo-model \
+    --set 'models.byo.networkPolicy.namespaceSelector.kubernetes\.io/metadata\.name=default'
+1 chart(s) linted, 0 chart(s) failed
+$ helm template orbital charts/orbital <same --set overrides> | kubeconform -strict -summary
+Summary: 9 resources found parsing stdin - Valid: 9, Invalid: 0, Errors: 0, Skipped: 0
+EXIT: 0 both
+```
+```
+$ kubectl auth can-i --list --as=system:serviceaccount:orbital:orbit-workloads -n orbital-evals
+pods, events, deployments.apps, clusterrolebindings.rbac.authorization.k8s.io,
+rolebindings.rbac.authorization.k8s.io: [get list watch]; pods/log: [get]
+(+ built-in selfsubjectreviews/selfsubjectaccessreviews/selfsubjectrulesreviews: [create] —
+Kubernetes' own default grant to every authenticated principal via
+system:basic-user/system:public-info-viewer, not part of this chart's orbit-workloads
+Role/ClusterRole — no create/update/patch/delete/deletecollection on any resource this chart
+actually grants)
+EXIT: 0, no write verbs on any orbit-workloads-granted resource
+```
+```
+$ pnpm typecheck && pnpm lint && CI=true pnpm test && pnpm audit --audit-level=high
+packages/core:            Test Files 21 passed (21), Tests 201 passed (201)
+packages/orbit-workloads: Test Files 23 passed (23), Tests  87 passed (87)
+packages/server:          Test Files  6 passed (6),  Tests  20 passed (20)
+packages/ui:              Test Files  4 passed (4),  Tests  16 passed (16)
+packages/orchestrator:    Test Files 11 passed (11), Tests  47 passed (47)
+evals:                    Test Files  6 passed (6),  Tests  28 passed (28)
+EXIT: 0   (399 tests total, 0 regressions from Phase 0-3's 343)
+pnpm audit --audit-level=high: 2 vulnerabilities found, Severity: 2 low
+EXIT: 0   (same 2 pre-existing lows, unchanged since Phase 0 — 0 high/critical)
+```
+```
+$ kind delete cluster --name orbital   # only after all evidence above captured
+Deleted nodes: ["orbital-control-plane"]
+$ kind get clusters   # AFTER teardown
+thaamiru-sandbox
+EXIT: 0 — thaamiru-sandbox present and untouched before AND after every cluster operation this
+session; only the `orbital` cluster (created and deleted this session) was ever touched.
+```
+
+**0 REM-FIX cycles this phase** (2 inline fixes to this phase's own new spec file, caught and
+fixed during the same session before any review handoff — not a remediation cycle against
+already-reviewed/committed code).
+
+**All 4 `plan_v1.md` Phase 4 accept lines proven:**
+1. `helm install orbital charts/orbital` on `kind` brings up the stack — PASS.
+2. The UI-facing API (`GET /api/verdicts`) shows a planted incident's verdict within one
+   scheduling interval — PASS (crash-loop verdict present within the first ~15s tick, reproduced
+   continuously for ~5 minutes).
+3. `helm lint` and a `kubeconform` check pass — PASS (`0 chart(s) failed`; `9 resources ... 0
+   invalid, 0 errors`).
+4. RBAC verified with `kubectl auth can-i --list --as=system:serviceaccount:orbital:orbit-workloads`
+   (run with `-n orbital-evals` to check the real namespaced Role, per Risks And Mitigations)
+   showing no write verbs — PASS.
+
+**PHASE 4 COMPLETE.** `packages/server`, `packages/ui`, `charts/orbital` all built and proven
+against a real cluster. Full workspace: 399/399 tests, typecheck/lint/audit all clean (2
+pre-existing lows, unchanged).
+
 ## 2026-09-09 — P3.8: Close-out — full workspace verification, fresh real-cluster re-run — PHASE 3 COMPLETE
 
 **What was done:**
