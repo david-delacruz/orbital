@@ -15,7 +15,8 @@
   "dependencies": {
     "@ai-craft/agent-llm": "0.1.1",
     "@ai-craft/agent-observer": "0.1.0",
-    "json-canonicalize": "^3.0.0"
+    "json-canonicalize": "^3.0.0",
+    "zod": "^4.5.4"
   },
   "devDependencies": {}
 }
