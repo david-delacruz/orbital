@@ -151,4 +151,24 @@ describe('byo verdict stub server', () => {
 
     expect(stub.url).toBe(`http://127.0.0.1:${requestedPort}`);
   });
+
+  test('logs a diagnostic and exits(1) instead of crashing uncaught when the requested port is already bound', async () => {
+    const requestedPort = 41826;
+    const first = await startByoVerdictStub({}, { port: requestedPort });
+    close = first.close;
+
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await new Promise<void>((resolve) => {
+      startByoVerdictStub({}, { port: requestedPort }).catch(() => {});
+      setTimeout(resolve, 100);
+    });
+
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(errorSpy.mock.calls[0]?.[0]).toContain(String(requestedPort));
+
+    exitSpy.mockRestore();
+    errorSpy.mockRestore();
+  });
 });

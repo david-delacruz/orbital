@@ -13,6 +13,18 @@ spec:
       labels: { app: orchestrator }
     spec:
       serviceAccountName: orbit-workloads
+      # Both containers now run as node:22-alpine's built-in non-root `node` user (uid 1000,
+      # gid 1000 — see Dockerfile, P4.10 REM-FIX finding #3). fsGroup chowns the evidence-log
+      # emptyDir
+      # to gid 1000 and sets the setgid bit at pod creation, and Kubernetes adds gid 1000 as
+      # a supplementary group to every container in the pod — the only way a non-root
+      # orchestrator container can write to /data (JsonlAuditStore's append) while the
+      # server container's read-only mount of the same volume is unaffected. Verified via a
+      # local docker-run simulation (create a shared volume owned by root:1000 with the
+      # setgid bit, then write to it as uid 1000/gid 1000) since no kind cluster is
+      # available in this environment — see progress.md verification notes.
+      securityContext:
+        fsGroup: 1000
       volumes:
         - { name: evidence-log, emptyDir: {} }
         - { name: policy-config, configMap: { name: "{{ .Release.Name }}-policy" } }

@@ -1,9 +1,10 @@
 import { startLocalTriageStub } from './local-triage-stub.js';
 import { startByoVerdictStub } from './byo-verdict-stub.js';
 import { LOCAL_TRIAGE_STUB_RESPONSES, BYO_VERDICT_STUB_RESPONSES } from '../fixtures/stub-responses.js';
+import { resolvePort } from './resolve-port.js';
 
 const kind = process.env.STUB_KIND;
-const port = Number(process.env.PORT ?? 80);
+const port = resolvePort(process.env);
 
 async function main(): Promise<void> {
   if (kind === 'local') {

@@ -33,7 +33,7 @@ models:
     networkPolicy:
       podSelector: {}
       namespaceSelector: {}
-      port: 80
+      port: 8080
   byo:
     baseUrl: ""
     model: "byo-verdict"
@@ -47,7 +47,7 @@ models:
     networkPolicy:
       podSelector: {}
       namespaceSelector: {}
-      port: 80
+      port: 8080
 
 policy: {}
 

@@ -81,6 +81,10 @@ export function startLocalTriageStub(
         }));
       });
     });
+    server.on('error', (err) => {
+      console.error(`[local-triage-stub] failed to bind to port ${opts.port ?? 0}:`, err);
+      process.exit(1);
+    });
     server.listen(opts.port ?? 0, () => {
       const address = server.address();
       const port = typeof address === 'object' && address ? address.port : 0;

@@ -1,5 +1,13 @@
-node_modules
-**/dist
 **/node_modules
+**/dist
 .git
 .craftflow
+.env
+.env.*
+coverage
+*.tsbuildinfo
+.DS_Store
+.claude
+docs
+*.md
+plan_v1.md
