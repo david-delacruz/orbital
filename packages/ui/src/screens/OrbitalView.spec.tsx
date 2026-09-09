@@ -1,0 +1,170 @@
+import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, waitFor, act } from '@testing-library/react';
+import type { Verdict, VerdictStatus } from '@orbital/core';
+import { OrbitalView } from './OrbitalView.js';
+import * as apiClient from '../api-client.js';
+
+function makeVerdict(overrides: Partial<Verdict> & { id: string; status: VerdictStatus }): Verdict {
+  return {
+    severity: 'HIGH',
+    confidence: 0.8,
+    confidenceRationale: 'test',
+    issuedAt: '2026-09-09T00:00:00.000Z',
+    title: 'test verdict',
+    whatHappened: 'test',
+    timeline: [{ time: '00:00', orbit: 'Workloads', summary: 'test', detail: 'test' }],
+    evidence: [],
+    checked: [],
+    recommendation: {
+      action: 'none',
+      suggestedManifests: [],
+      blastRadius: 'none',
+      reversibility: 'reversible',
+    },
+    affectedAsset: {},
+    investigationTrace: { durationSeconds: 1, costEur: 0.01, steps: [] },
+    relatedVerdicts: [],
+    ...overrides,
+  };
+}
+
+class MockEventSource {
+  static instances: MockEventSource[] = [];
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
+  readyState = MockEventSource.CONNECTING;
+  listeners = new Map<string, Array<(event: { data: string }) => void>>();
+
+  constructor(public url: string) {
+    MockEventSource.instances.push(this);
+  }
+
+  addEventListener(type: string, cb: (event: { data: string }) => void): void {
+    const existing = this.listeners.get(type) ?? [];
+    existing.push(cb);
+    this.listeners.set(type, existing);
+  }
+
+  close(): void {
+    this.readyState = MockEventSource.CLOSED;
+  }
+
+  emit(type: string, payload?: unknown): void {
+    for (const cb of this.listeners.get(type) ?? []) {
+      cb({ data: JSON.stringify(payload) });
+    }
+  }
+}
+
+describe('OrbitalView', () => {
+  beforeEach(() => {
+    MockEventSource.instances = [];
+    vi.stubGlobal('EventSource', MockEventSource);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  test('renders a live-data-unavailable banner when the initial fetchVerdicts() call rejects, not the default clear state', async () => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockRejectedValue(new Error('network down'));
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/live data unavailable/i)).toBeDefined();
+    });
+    expect(screen.queryByText('no open findings')).toBeNull();
+  });
+
+  test('ignores an SSE orbit-status event for a non-Workloads orbit', async () => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    // First prove the pipeline actually updates on a matching-orbit event, so the
+    // later "still shows this" assertion has a real (non-default) baseline.
+    act(() => {
+      source.emit('orbit-status', {
+        orbitName: 'Workloads',
+        status: 'has-finding',
+        findingSummary: 'real workloads finding',
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByText('real workloads finding')).toBeDefined();
+    });
+
+    // Now an event for a different orbit must be discarded -- the Workloads node must
+    // keep showing the prior real finding, not the Orchestrator-orbit summary.
+    act(() => {
+      source.emit('orbit-status', {
+        orbitName: 'Orchestrator',
+        status: 'has-finding',
+        findingSummary: 'budget halt',
+      });
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText('real workloads finding')).toBeDefined();
+    expect(screen.queryByText('budget halt')).toBeNull();
+  });
+
+  test('filters the verdicts panel to Open/Investigating, excluding Resolved and Dismissed', async () => {
+    const open = makeVerdict({ id: 'VRD-1', status: 'Open', title: 'open finding' });
+    const investigating = makeVerdict({ id: 'VRD-2', status: 'Investigating', title: 'investigating finding' });
+    const resolved = makeVerdict({ id: 'VRD-3', status: 'Resolved', title: 'resolved finding' });
+    const dismissed = makeVerdict({ id: 'VRD-4', status: 'Dismissed', title: 'dismissed finding' });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([open, investigating, resolved, dismissed]);
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(screen.getByText('open finding')).toBeDefined());
+    expect(screen.getByText('investigating finding')).toBeDefined();
+    expect(screen.queryByText('resolved finding')).toBeNull();
+    expect(screen.queryByText('dismissed finding')).toBeNull();
+  });
+
+  test('reconciles verdicts with a fresh fetch when the SSE connection opens, replacing prior state', async () => {
+    const initial = makeVerdict({ id: 'VRD-1', status: 'Open', title: 'first fetch' });
+    const reconciled = makeVerdict({ id: 'VRD-2', status: 'Open', title: 'reconciled fetch' });
+    const fetchSpy = vi
+      .spyOn(apiClient, 'fetchVerdicts')
+      .mockResolvedValueOnce([initial])
+      .mockResolvedValueOnce([reconciled]);
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(screen.getByText('first fetch')).toBeDefined());
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    act(() => {
+      MockEventSource.instances[0].emit('open');
+    });
+
+    await waitFor(() => expect(screen.getByText('reconciled fetch')).toBeDefined());
+    expect(screen.queryByText('first fetch')).toBeNull();
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  test('shows a feed-degraded indicator on a transient SSE error without moving to the full error state', async () => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+    source.readyState = MockEventSource.CONNECTING;
+    act(() => {
+      source.emit('error');
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/feed degraded/i)).toBeDefined();
+    });
+    expect(screen.queryByText(/live data unavailable/i)).toBeNull();
+  });
+});
