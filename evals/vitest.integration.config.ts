@@ -7,7 +7,7 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     globals: true,
-    include: ['src/exit-gate.integration.spec.ts'],
+    include: ['src/exit-gate.integration.spec.ts', 'src/exit-gate-phase3.integration.spec.ts'],
     environment: 'node',
   },
 });

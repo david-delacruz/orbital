@@ -49,12 +49,18 @@ importers:
       '@ai-craft/agent-llm':
         specifier: 0.1.1
         version: 0.1.1(patch_hash=55d6ce1e0ffb97e7a6a74a978488a4382aefecea9438928f3189b79eb1eb1d8f)(react@19.2.8)(ws@8.21.3)(zod@4.5.4)
+      '@ai-craft/agent-observer':
+        specifier: 0.1.0
+        version: 0.1.0(patch_hash=f0ea67b7cc0870d2cee016d38ffcf24fe9d4e13880ab95ddaaef116dfdbe2ec0)
       '@orbital/core':
         specifier: workspace:*
         version: link:../packages/core
       '@orbital/orbit-workloads':
         specifier: workspace:*
         version: link:../packages/orbit-workloads
+      '@orbital/orchestrator':
+        specifier: workspace:*
+        version: link:../packages/orchestrator
       zod:
         specifier: ^4.5.4
         version: 4.5.4
