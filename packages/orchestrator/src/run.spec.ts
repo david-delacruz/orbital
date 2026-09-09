@@ -197,6 +197,36 @@ describe('triggerRun', () => {
     expect(result.prometheusPort).toBeGreaterThan(0); // a real bound ephemeral port, not the 0 we passed in
   });
 
+  test('appendVerdict throws for one kind\'s Inconclusive verdict: loop continues to the next kind, failure is recorded in runFailures, triggerRun does not reject', async () => {
+    const { store, filePath } = fakeStore();
+    filePathsToClean.push(filePath);
+    const originalAppend = store.append.bind(store);
+    vi.spyOn(store, 'append').mockImplementation(async (entry) => {
+      const verdict = (entry.args as { verdict?: Verdict }).verdict;
+      if (entry.tool === 'verdict.append' && verdict?.id?.startsWith('VRD-inconclusive-kind-a')) {
+        throw new Error('disk full');
+      }
+      return originalAppend(entry);
+    });
+    const runInvestigation = vi.fn(async (kind: string) => {
+      if (kind === 'kind-a') throw new Error('k8s api error'); // drives run.ts to build an Inconclusive verdict for kind-a
+      const verdict = fakeVerdict(`VRD-${kind}`, kind);
+      await store.append({ timestamp: verdict.issuedAt, actor: 'x', tool: 'verdict.append', args: { verdict }, decision: 'log' });
+      return verdict;
+    });
+
+    const result = await triggerRun({
+      namespace: 'ns', store, registry: EMPTY_REGISTRY,
+      orbit: { kind: 'fake', investigationKinds: ['kind-a', 'kind-b'], runInvestigation },
+      triageClient: FAKE_CLIENT, verdictClient: FAKE_CLIENT,
+    });
+
+    expect(runInvestigation).toHaveBeenCalledTimes(2); // kind-b still attempted despite kind-a's append failure
+    expect(result.runFailures).toEqual([{ investigationKind: 'kind-a', reason: expect.any(String) }]);
+    expect(result.inconclusive).toHaveLength(0); // kind-a's Inconclusive verdict was never durably appended, so it is not reported as inconclusive
+    expect(result.delivered).toEqual([]); // kind-a produced nothing deliverable; kind-b self-appended but no delivery target was configured
+  });
+
   test('exactly one grep-countable `await appendVerdict(` call site in run.ts source', () => {
     const src = fs.readFileSync(path.join(__dirname, 'run.ts'), 'utf-8');
     const matches = src.match(/await appendVerdict\(/g) ?? [];

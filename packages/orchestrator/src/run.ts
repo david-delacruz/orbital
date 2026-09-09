@@ -44,6 +44,14 @@ export interface RunResult {
   totalCostUsd: number;
   prometheusPort: number;
   deliveryFailures: Array<{ investigationKind: string; target: 'slack' | 'webhook'; error: string }>;
+  /** Kinds whose Inconclusive-verdict `appendVerdict()` call itself threw (e.g. a disk-full or
+   *  permission error in the underlying AuditStore). The loop still moves on to the next kind --
+   *  these entries are the only record that this kind was skipped this tick, since a failed
+   *  append means no verdict was ever durably recorded (so the kind is absent from
+   *  `inconclusive` too). Optional (not required) so existing `RunResult` literals elsewhere in
+   *  the codebase (e.g. scheduler.spec.ts's mocked `triggerRun` resolution) do not need updating
+   *  for this field -- the real `triggerRun()` always populates it. */
+  runFailures?: Array<{ investigationKind: string; reason: string }>;
 }
 
 /** Builds a schema-valid Inconclusive Verdict for a halted/timed-out/thrown investigation.
@@ -99,6 +107,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
   const budgetGate = new BudgetGate({ maxUsd: config.maxUsdPerRun ?? Infinity, model: config.verdictClient.model.id });
   const collected: RunEntry[] = [];
   const inconclusive: RunResult['inconclusive'] = [];
+  const runFailures: RunResult['runFailures'] = [];
 
   // NOTE: exactly one appendVerdict() call site below (awaited once, per iteration) -- each
   // failure branch only *builds* an Inconclusive Verdict and records its reason; the append
@@ -139,9 +148,19 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
     }
 
     if (inconclusiveVerdict && inconclusiveReason) {
-      await appendVerdict(config.store, inconclusiveVerdict);
-      inconclusive.push({ investigationKind: kind, verdictId: inconclusiveVerdict.id, reason: inconclusiveReason });
-      collected.push({ investigationKind: kind, verdict: inconclusiveVerdict });
+      try {
+        await appendVerdict(config.store, inconclusiveVerdict);
+        inconclusive.push({ investigationKind: kind, verdictId: inconclusiveVerdict.id, reason: inconclusiveReason });
+        collected.push({ investigationKind: kind, verdict: inconclusiveVerdict });
+      } catch (err) {
+        // The append itself failed (e.g. disk-full/permission error in the underlying
+        // AuditStore) -- do not let this abort the whole run. Nothing was durably recorded for
+        // this kind, so it must NOT be pushed into `inconclusive`/`collected` (verdicts are only
+        // ever delivered after a successful append). Record it in `runFailures` instead and move
+        // on to the next investigation kind.
+        console.error(`[orchestrator] failed to append Inconclusive verdict for "${kind}" (reason: ${inconclusiveReason}):`, err);
+        runFailures.push({ investigationKind: kind, reason: err instanceof Error ? err.message : String(err) });
+      }
     }
   }
 
@@ -177,5 +196,6 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
     totalCostUsd: budgetGate.estimatedUsd(),
     prometheusPort: runObserver.prometheus.port,
     deliveryFailures,
+    runFailures,
   };
 }
