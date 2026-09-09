@@ -1,1 +1,14 @@
-export {};
+export { triggerRun } from './run.js';
+export type { RunConfig, RunResult } from './run.js';
+export { startScheduler } from './scheduler.js';
+export type { SchedulerHandle } from './scheduler.js';
+export { dedupBySubject } from './correlation.js';
+export type { RunEntry } from './correlation.js';
+export { deliverToSlack } from './delivery/slack.js';
+export type { SlackDeliveryOpts, DeliveryResult } from './delivery/slack.js';
+export { deliverToWebhook } from './delivery/webhook.js';
+export type { WebhookDeliveryOpts } from './delivery/webhook.js';
+export { startFakeSlackStub } from './delivery/fake-slack-stub.js';
+export type { FakeSlackStubHandle } from './delivery/fake-slack-stub.js';
+export { instrumentClient, ContextGateHaltError } from './instrument-client.js';
+export { WORKLOADS_ORBIT } from './orbit-registry.js';
