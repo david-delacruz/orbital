@@ -10,9 +10,15 @@ orchestrator:
   scheduleIntervalMs: 60000
   maxUsdPerRun: 5
   prometheusPort: 9090
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: 500m, memory: 512Mi }
 
 server:
   port: 3000
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: 500m, memory: 512Mi }
 
 models:
   local:

@@ -44,6 +44,18 @@ spec:
           volumeMounts:
             - { name: evidence-log, mountPath: /data }
             - { name: policy-config, mountPath: /etc/orbital }
+          resources: {{- .Values.orchestrator.resources | toYaml | nindent 12 }}
+          # No HTTP surface to probe (P4.9 REM-FIX HIGH) — the scheduler loop (scheduler.ts)
+          # touches this file's mtime once on start and once per tick; a hung-but-not-crashed
+          # process (e.g. blocked forever on a cluster API call) stops refreshing it and the
+          # probe goes stale. -mmin -3 = 3x the default 60s ORBITAL_SCHEDULE_INTERVAL_MS, so a
+          # single missed tick doesn't false-positive.
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "find /tmp/orbital-heartbeat -mmin -3 | grep -q ."]
+            initialDelaySeconds: 90
+            periodSeconds: 30
+            failureThreshold: 3
         - name: server
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
@@ -56,3 +68,14 @@ spec:
             - { containerPort: {{ .Values.server.port }} }
           volumeMounts:
             - { name: evidence-log, mountPath: /data, readOnly: true }
+          resources: {{- .Values.server.resources | toYaml | nindent 12 }}
+          readinessProbe:
+            httpGet: { path: /health, port: {{ .Values.server.port }} }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /health, port: {{ .Values.server.port }} }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            failureThreshold: 3
