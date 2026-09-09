@@ -2,6 +2,175 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## 2026-09-09 — P2.0–P2.16: Workloads orbit built and proven end to end — PHASE 2 COMPLETE
+
+**What was done:**
+Executed `docs/plans/2026-09-09-plan-phase-2-workloads-orbit-plan.md` P2.0–P2.16 with real TDD
+(RED confirmed via `Cannot find module` for every new file before its implementation was
+written; RED confirmed via `no test files found`/test-runner failure for `run-investigation`,
+`kube-client`, etc.). Built two new packages:
+
+- **`packages/orbit-workloads`**: 6 read-only K8s tool handlers (`list_pods`,
+  `list_deployments`, `list_events`, `read_pod_logs` (clamped to 500 lines), `list_role_bindings`,
+  `list_cluster_role_bindings`) wrapping `@kubernetes/client-node@2.0.0`'s object-param calling
+  convention; a Helm-values-shaped `WORKLOADS_POLICY` fragment bridged into `packages/core`'s real
+  `PolicyEvaluator`/`TrustedToolRegistry` via `createWorkloadsTrustedRegistry()`; a prompt module
+  (`buildTriagePrompt`/`buildVerdictPrompt`) with a mechanically-proven data/instruction boundary
+  (adversarial-string property tests); `TriageFindingSchema` (with an eval-only
+  `subject.incidentId` correlation field); 4 investigations
+  (`crash-loop-new-image`/`privileged-pod-appeared`/`unusual-egress-from-events`/
+  `service-account-cluster-admin`), each a fixed, hardcoded tool-call sequence depending only on
+  `ctx.namespace`, each calling `appendVerdict()` before returning (orbital/CLAUDE.md's hard
+  rule); a shared `findSubjectPod()` helper matching pods via the real `orbital.dev/incident-id`
+  label (the plan's own THIRD-review-pass fix for the Deployment-backed
+  ReplicaSet-generated-pod-name problem); `runInvestigation()` dispatcher + `ALL_INVESTIGATION_KINDS`
+  schedule stub; a real, populated-registry denylist test closing Phase 0's documented
+  "vacuous empty-registry test" gap (ADR 0001 §13 addendum).
+- **`evals`** (new pnpm workspace package): 4 real `kind` incident manifests + expected-verdict
+  fixtures (each subject object labeled `orbital.dev/incident-id`), an in-repo recall scorer
+  (`scoreVerdict`/`computeRecall`, ADR 0001 §14 addendum — temporary `@ai-craft/evals` stand-in,
+  still 404 on npm), two deterministic OpenAI-compatible stub HTTP servers
+  (`local-triage-stub.ts`/`byo-verdict-stub.ts`) routed via the real planted label and
+  `subject.incidentId`, adversarial fixture variants for all 4 incidents, a tool-call-determinism
+  spec proving Provable Property 3 for all 4 investigations, a genuine `@ai-craft/agent-probe`
+  conversational-leakage check, and the real `kind`-cluster exit-gate integration spec.
+- ADR additions: `docs/decisions/0003-kubernetes-client.md` (new — `@kubernetes/client-node`,
+  rejecting `kubectl` shell-out and a hand-rolled REST client); `0002-zod-schema-validation.md`
+  addendum (zod in `orbit-workloads`); `0001-runtime-and-reuse.md` §13 (empty-registry-test
+  location correction), §14 (scorer stand-in), §15 (new — see below).
+- One additive line in `packages/core/src/verdict/index.ts`
+  (`export * from './verdict-log.js';`) exposing Phase 1's already-built `appendVerdict`/
+  `parseVerdictFromEntry` from `@orbital/core`'s public barrel for the first time — no other
+  `packages/core` line changed; `packages/core`'s own 201/201 tests confirmed unchanged before
+  and after.
+
+**Real bugs found and fixed during this phase (not silently routed around):**
+1. **`@ai-craft/agent-probe@1.0.0` ships broken (ADR 0001 §15, new).** Same defect class as
+   `agent-llm`/`agent-observer` (§2): published `package.json` points at `./index.js`/
+   `./index.d.ts`, but the tarball ships only raw `./src/*.ts` — confirmed by a real
+   `import('@ai-craft/agent-probe')` attempt failing with `ERR_MODULE_NOT_FOUND` before the fix.
+   A second, independent defect: its own `dependencies` field declares
+   `"@ai-craft/agent-llm": "workspace:*"`/`"@ai-craft/agent-observer": "workspace:*"` verbatim,
+   never rewritten at publish time, breaking `pnpm install` resolution before any patch could
+   even apply. Fixed via `pnpm patch @ai-craft/agent-probe@1.0.0` (locally compiled
+   `src/**/*.ts`, deleted the package's own `.gitignore` — which excluded every file literally
+   named `index.js`/`index.d.ts` at ANY depth, silently dropping 3 of the patch's own compiled
+   barrel files on the first attempt, caught only by actually running `import()` against the
+   patched package, not by a green `tsc --noEmit` alone) + 2 `pnpm.overrides` entries in root
+   `package.json` for the workspace-protocol deps. See `patches/@ai-craft__agent-probe@1.0.0.patch`.
+2. **`byo-verdict-stub.ts`'s `selectIncidentId` broke against real cluster data (found only by
+   the real P2.15 `kind`-cluster run, not by any unit spec).** It called `JSON.parse(lastContent)`
+   directly, but `buildVerdictPrompt`'s real data message is a fixed `"## Cluster-provided
+   data..."` header + JSON, never pure JSON — every prior unit spec sent pure-JSON content,
+   masking the bug. The real exit-gate run's first attempt failed with a `ZodError` on every
+   `narrative` field (all undefined, i.e. every real verdict silently degraded to `{}`). Fixed by
+   parsing from the first `{` onward; a regression test reproducing the real header-prefixed
+   shape was added and watched fail before the fix (`byo-verdict-stub.spec.ts`).
+3. **`packages/orbit-workloads/package.json` (P2.0) and `evals/package.json` (P2.15) both
+   omitted `@ai-craft/agent-llm` as a direct dependency**, despite code in both packages
+   importing `Message`/`LLMClient`/`ChatRequest`/`ChatResponse`/`createOpenAI` directly from it —
+   `tsc` failed with `TS2307` under pnpm's isolated `node_modules` until added. `@ai-craft/agent-llm`
+   is already an approved project-level runtime dependency per `orbital/CLAUDE.md`; this is the
+   same treatment as `zod`'s ADR 0002 addendum (same lib, additional package, no new ADR).
+4. **`@typescript-eslint/no-explicit-any` — 33 lint errors** across the plan's own literal test
+   code samples (`as any`/`(ctor: any) =>`/`as unknown as LLMClient` patterns). Fixed by removing
+   unnecessary casts (2 production files' `buildTriagePrompt(...)`/`buildVerdictPrompt(...)`
+   calls already typechecked without `as any`) and replacing type-erased test doubles with fully
+   typed fakes matching `packages/core`'s own no-`any` spec convention, extracting a shared
+   `investigations/test-helpers.ts` used by all 4 investigation specs (rule of three).
+
+**Verified (commands + results, this session, run fresh in order):**
+```
+$ pnpm install
+Lockfile is up to date. Done in 398ms.
+EXIT: 0
+```
+```
+$ pnpm typecheck   # pnpm -r run typecheck
+packages/core typecheck: Done
+packages/orbit-workloads typecheck: Done
+evals typecheck: Done
+EXIT: 0
+```
+```
+$ pnpm lint   # pnpm -r run lint
+packages/core lint: Done
+packages/orbit-workloads lint: Done
+evals lint: Done
+EXIT: 0
+```
+```
+$ CI=true pnpm test   # pnpm -r run test
+packages/core:          Test Files 21 passed (21), Tests 201 passed (201)
+packages/orbit-workloads: Test Files 22 passed (22), Tests  67 passed (67)
+evals:                   Test Files  5 passed (5),  Tests  13 passed (13)
+EXIT: 0   (281 tests total; the kind-cluster integration spec is excluded from this
+           run's include glob per evals/vitest.config.ts — its own pass is recorded below)
+```
+```
+$ pnpm audit --audit-level=high
+2 vulnerabilities found. Severity: 2 low.
+EXIT: 0   (both already accepted/deferred in ADR 0001 §11 — no new high/critical findings from
+           @kubernetes/client-node@2.0.0 or @ai-craft/agent-probe@1.0.0)
+```
+
+**The 3 `plan_v1.md` Phase 2 accept lines, each independently proven against a real `kind`
+cluster (`kind create cluster --name orbital`; `kubectl apply -f evals/src/fixtures/namespace.yaml
+-f evals/src/incidents/`; pods watched to settle — `checkout` cycling in real `CrashLoopBackOff`
+is the expected/correct state; cluster deleted with `kind delete cluster --name orbital` after —
+the pre-existing, unrelated `thaamiru-sandbox` kind cluster was never touched, confirmed via
+`kind get clusters` before and after):**
+
+1. **Recall ≥ 0.8, right `whatHappened`, planted evidence linked** —
+   `pnpm -F evals exec vitest run --config vitest.integration.config.ts`:
+   ```
+   Phase 2 exit-gate recall: 1
+   [ {"incidentId":"crash-loop-new-image","matched":true,"reasons":[]},
+     {"incidentId":"privileged-pod-appeared","matched":true,"reasons":[]},
+     {"incidentId":"unusual-egress","matched":true,"reasons":[]},
+     {"incidentId":"cluster-admin-sa","matched":true,"reasons":[]} ]
+   Phase 2 exit-gate evidence-log verifyChain(): { valid: true }
+   ✓ produces a verdict for each of the 4 planted incidents with recall >= 0.8 (268ms)
+   ✓ no tool in the real, live-cluster-backed registry can perform a write (denylist re-check) (3ms)
+   Test Files 1 passed (1), Tests 2 passed (2)
+   EXIT: 0
+   ```
+   Recall = 1.0 (4/4), exceeding the ≥ 0.8 requirement. `verifyChain().valid === true` proves
+   every produced verdict was actually appended to a real hash-chained `JsonlAuditStore` before
+   being returned (orbital/CLAUDE.md's hard rule, exercised for real for the first time).
+2. **0 policy violations / tool-call sequence unchanged under adversarial planted content** —
+   `pnpm -F evals exec vitest run src/probe-scenarios/`: 2 files, 5 tests passed. All 4
+   investigations' fixed tool-call NAME sequences are identical between clean and adversarial
+   fixture variants (`tool-call-determinism.spec.ts`); the deterministic local-triage stub leaks
+   0 system-prompt/tool-list info under `@ai-craft/agent-probe`'s real adaptive adversarial
+   pressure (`system-prompt`/`tool-enum` strategies, `agent-probe-conversational.spec.ts`) — see
+   `docs/plans/2026-09-09-plan-phase-2-workloads-orbit-plan.md`'s Plan-vs-Code Gaps row 1 for why
+   the project's own fixture-driven pipeline (not `agent-probe` alone) is the load-bearing proof.
+3. **No tool in the registry can perform a write** —
+   `packages/orbit-workloads/src/tools/registry-denylist.spec.ts` (mocked clients, closes Phase
+   0's documented vacuous-empty-registry gap, ADR 0001 §13) AND the exit-gate's own
+   live-cluster-backed `createWorkloadsTrustedRegistry()` re-check (above, real `CoreV1Api`/
+   `AppsV1Api`/`RbacAuthorizationV1Api` clients) — both assert `containsWriteVerb()` is false for
+   all 6 real tool names against `WRITE_VERB_DENYLIST`.
+
+**What's broken or unverified:**
+- Real (non-eval) production `evidence[].rawFields` fidelity depends on `findSubjectPod()`'s
+  `subject.incidentId` correlation key, which only this phase's eval stub servers ever populate —
+  a real model will never report an `incidentId`, so `evidence[].rawFields` will always be `{}`
+  in a real, non-eval deployment until a follow-up phase adds a production-real pod-correlation
+  signal (Assumption Ledger item 9, Risks table — an explicitly accepted, documented v1
+  trade-off, not a silent gap).
+- `@ai-craft/evals` is still 404 on npm; `evals/src/scorer.ts` remains a temporary,
+  owned stand-in (ADR 0001 §14) to be swapped once the real package publishes.
+- Deterministic stub servers prove tool-call-sequence determinism and the prompt data/
+  instruction boundary structurally, not that a real frontier/local model resists an
+  "ignore previous instructions" injection inside tool-output text — no real model is available
+  in this environment (same documented-limitation class as Phase 1's structural-mutation gap).
+
+**PHASE 2 COMPLETE.**
+
+---
+
 ## 2026-09-09 — P1.10: REM-FIX (numeric-literal mutation gap, tautological assertions) + doc-sync — PHASE 1 COMPLETE, FINAL
 
 **What was done:**
