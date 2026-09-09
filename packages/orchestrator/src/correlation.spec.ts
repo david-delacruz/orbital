@@ -31,4 +31,15 @@ describe('dedupBySubject', () => {
     ];
     expect(dedupBySubject(entries)).toHaveLength(4);
   });
+
+  test('keeps entries with same investigationKind but distinct pod, and distinct image on the same pod', () => {
+    const entries: RunEntry[] = [
+      { investigationKind: 'crash-loop-new-image', verdict: fakeVerdict({ namespace: 'ns', pod: 'p1', image: 'app:v1' }) },
+      { investigationKind: 'crash-loop-new-image', verdict: fakeVerdict({ namespace: 'ns', pod: 'p2', image: 'app:v1' }) },
+      { investigationKind: 'crash-loop-new-image', verdict: fakeVerdict({ namespace: 'ns', pod: 'p1', image: 'app:v2' }) },
+    ];
+    const result = dedupBySubject(entries);
+    expect(result).toHaveLength(3);
+    expect(result).toEqual(entries);
+  });
 });

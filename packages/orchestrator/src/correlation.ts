@@ -7,12 +7,15 @@ export interface RunEntry {
 
 /** Subject key = {investigationKind, affectedAsset} per this plan's design — window is one run
  *  (a full cross-run correlation window is a config knob deferred to a later phase; a single
- *  run's scope is sufficient to prove the "no duplicates" accept line). First-seen wins. */
+ *  run's scope is sufficient to prove the "no duplicates" accept line). First-seen wins.
+ *  Covers all 6 AffectedAssetSchema fields (pod, namespace, node, image, serviceAccount, owner)
+ *  so distinct subjects (e.g. same pod, different image) are never silently collapsed. */
 function subjectKey(entry: RunEntry): string {
   const a = entry.verdict.affectedAsset;
   return JSON.stringify([
     entry.investigationKind,
     a.namespace ?? null, a.pod ?? null, a.serviceAccount ?? null, a.node ?? null, a.owner ?? null,
+    a.image ?? null,
   ]);
 }
 
