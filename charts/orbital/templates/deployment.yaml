@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orchestrator
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "orbital.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: orchestrator }
+  template:
+    metadata:
+      labels: { app: orchestrator }
+    spec:
+      serviceAccountName: orbit-workloads
+      volumes:
+        - { name: evidence-log, emptyDir: {} }
+        - { name: policy-config, configMap: { name: "{{ .Release.Name }}-policy" } }
+      containers:
+        - name: orchestrator
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["node", "packages/orchestrator/dist/main.js"]
+          env:
+            - { name: ORBITAL_WATCH_NAMESPACE, value: "{{ include "orbital.watchNamespace" . }}" }
+            - { name: ORBITAL_MODEL_LOCAL_BASE_URL, value: "{{ required "models.local.baseUrl is required" .Values.models.local.baseUrl }}" }
+            - { name: ORBITAL_MODEL_LOCAL_MODEL, value: "{{ .Values.models.local.model }}" }
+            - { name: ORBITAL_MODEL_LOCAL_API_KEY, value: "{{ .Values.models.local.apiKey }}" }
+            - { name: ORBITAL_MODEL_BYO_BASE_URL, value: "{{ required "models.byo.baseUrl is required" .Values.models.byo.baseUrl }}" }
+            - { name: ORBITAL_MODEL_BYO_MODEL, value: "{{ .Values.models.byo.model }}" }
+            - { name: ORBITAL_MODEL_BYO_API_KEY, value: "{{ .Values.models.byo.apiKey }}" }
+            - { name: ORBITAL_MODEL_FALLBACK, value: "{{ .Values.models.byo.fallback }}" }
+            - { name: ORBITAL_SCHEDULE_INTERVAL_MS, value: "{{ .Values.orchestrator.scheduleIntervalMs }}" }
+            - { name: ORBITAL_MAX_USD_PER_RUN, value: "{{ .Values.orchestrator.maxUsdPerRun }}" }
+            - { name: ORBITAL_PROMETHEUS_PORT, value: "{{ .Values.orchestrator.prometheusPort }}" }
+            - { name: ORBITAL_AUDIT_LOG_PATH, value: "/data/evidence.jsonl" }
+            - { name: ORBITAL_POLICY_PATH, value: "/etc/orbital/policy.json" }
+            {{- if .Values.delivery.slack.webhookUrl }}
+            - { name: ORBITAL_SLACK_WEBHOOK_URL, value: "{{ .Values.delivery.slack.webhookUrl }}" }
+            {{- end }}
+            {{- if .Values.delivery.webhook.url }}
+            - { name: ORBITAL_WEBHOOK_URL, value: "{{ .Values.delivery.webhook.url }}" }
+            {{- end }}
+          volumeMounts:
+            - { name: evidence-log, mountPath: /data }
+            - { name: policy-config, mountPath: /etc/orbital }
+        - name: server
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["node", "packages/server/dist/main.js"]
+          env:
+            - { name: PORT, value: "{{ .Values.server.port }}" }
+            - { name: ORBITAL_AUDIT_LOG_PATH, value: "/data/evidence.jsonl" }
+            - { name: ORBITAL_UI_DIST_PATH, value: "/repo/packages/ui/dist" }
+          ports:
+            - { containerPort: {{ .Values.server.port }} }
+          volumeMounts:
+            - { name: evidence-log, mountPath: /data, readOnly: true }
