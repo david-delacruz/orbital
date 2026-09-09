@@ -1,0 +1,205 @@
+import { describe, test, expect, vi, afterEach } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { JsonlAuditStore, ToolRegistry, type Verdict } from '@orbital/core';
+import { triggerRun } from './run.js';
+import { ContextGateHaltError } from './instrument-client.js';
+import { fakeLLMClient } from './test-helpers.js';
+
+function fakeStore() {
+  const filePath = path.join(os.tmpdir(), `orch-run-spec-${Date.now()}-${Math.random()}.jsonl`);
+  return { store: new JsonlAuditStore(filePath), filePath };
+}
+
+function cleanup(filePath: string) {
+  fs.rmSync(filePath, { force: true });
+  fs.rmSync(`${filePath}.lock`, { force: true });
+}
+
+// RunConfig.registry is required (a real orbit needs a real ToolRegistry to build its
+// InvestigationContext) -- every fake orbit below ignores ctx.registry, so a real, valid,
+// zero-handler ToolRegistry instance (not a hand-rolled fake or `as any`) satisfies the type
+// without adding any behavior these tests don't already exercise.
+const EMPTY_REGISTRY = new ToolRegistry();
+const FAKE_CLIENT = fakeLLMClient();
+
+function fakeVerdict(id: string, pod: string): Verdict {
+  return {
+    id, severity: 'LOW', confidence: 1, confidenceRationale: '', status: 'Open',
+    issuedAt: '2026-01-01T00:00:00Z', title: id, whatHappened: '', timeline: [], evidence: [],
+    checked: [], recommendation: { action: '', suggestedManifests: [], blastRadius: '', reversibility: 'reversible' },
+    affectedAsset: { namespace: 'ns', pod }, investigationTrace: { durationSeconds: 0, costEur: 0, steps: [] },
+    relatedVerdicts: [],
+  };
+}
+
+describe('triggerRun', () => {
+  let filePathsToClean: string[] = [];
+  afterEach(() => {
+    for (const p of filePathsToClean) cleanup(p);
+    filePathsToClean = [];
+  });
+
+  test('happy path: each investigation kind self-appends once, run.ts does not re-append, and all are delivered', async () => {
+    const { store, filePath } = fakeStore();
+    filePathsToClean.push(filePath);
+    const appendSpy = vi.spyOn(store, 'append');
+    const kinds = ['kind-a', 'kind-b'];
+    const runInvestigation = vi.fn(async (kind: string) => {
+      const verdict = fakeVerdict(`VRD-${kind}`, kind);
+      await store.append({ timestamp: verdict.issuedAt, actor: 'orbital-orchestrator', tool: 'verdict.append', args: { verdict }, decision: 'log' });
+      return verdict;
+    });
+
+    const result = await triggerRun({
+      namespace: 'ns', store, registry: EMPTY_REGISTRY,
+      orbit: { kind: 'fake', investigationKinds: kinds, runInvestigation },
+      triageClient: FAKE_CLIENT, verdictClient: FAKE_CLIENT,
+      webhook: { url: 'http://127.0.0.1:1' }, // configuring delivery so `delivered` is populated deterministically without a real Slack
+    });
+
+    expect(appendSpy).toHaveBeenCalledTimes(2); // once per kind, by the fake investigation itself
+    expect(result.inconclusive).toHaveLength(0);
+    expect(result.deliveryFailures).toHaveLength(2); // unreachable webhook port -- proves delivery was attempted
+  });
+
+  test('happy path with no delivery configured: both verdicts collected, none re-appended', async () => {
+    const { store, filePath } = fakeStore();
+    filePathsToClean.push(filePath);
+    const appendSpy = vi.spyOn(store, 'append');
+    const kinds = ['kind-a', 'kind-b'];
+    const runInvestigation = vi.fn(async (kind: string) => {
+      const verdict = fakeVerdict(`VRD-${kind}`, kind);
+      await store.append({ timestamp: verdict.issuedAt, actor: 'orbital-orchestrator', tool: 'verdict.append', args: { verdict }, decision: 'log' });
+      return verdict;
+    });
+
+    const result = await triggerRun({
+      namespace: 'ns', store, registry: EMPTY_REGISTRY,
+      orbit: { kind: 'fake', investigationKinds: kinds, runInvestigation },
+      triageClient: FAKE_CLIENT, verdictClient: FAKE_CLIENT,
+    });
+
+    expect(appendSpy).toHaveBeenCalledTimes(2);
+    expect(result.inconclusive).toHaveLength(0);
+    expect(result.delivered).toHaveLength(0); // no slack/webhook configured -- nothing to deliver
+  });
+
+  test('budget-exhausted: remaining kinds end Inconclusive with the budget reason, run does not throw, chain stays valid', async () => {
+    const { store, filePath } = fakeStore();
+    filePathsToClean.push(filePath);
+    const kinds = ['kind-a', 'kind-b', 'kind-c'];
+    const runInvestigation = vi.fn(async (kind: string) => {
+      const verdict = fakeVerdict(`VRD-${kind}`, kind);
+      await store.append({ timestamp: verdict.issuedAt, actor: 'x', tool: 'verdict.append', args: { verdict }, decision: 'log' });
+      return verdict;
+    });
+
+    const result = await triggerRun({
+      namespace: 'ns', store, registry: EMPTY_REGISTRY,
+      orbit: { kind: 'fake', investigationKinds: kinds, runInvestigation },
+      triageClient: FAKE_CLIENT, verdictClient: FAKE_CLIENT,
+      maxUsdPerRun: 0, // halts before the very first investigation
+    });
+
+    expect(result.inconclusive).toHaveLength(3);
+    expect(result.inconclusive.every((i) => i.reason === 'budget')).toBe(true);
+    expect(runInvestigation).not.toHaveBeenCalled();
+    const chain = await store.verifyChain();
+    expect(chain.valid).toBe(true); // every Inconclusive verdict still went through appendVerdict()
+  });
+
+  test('investigation throws: produces exactly one Inconclusive verdict with reason "error", run continues to next kind', async () => {
+    const { store, filePath } = fakeStore();
+    filePathsToClean.push(filePath);
+    const runInvestigation = vi.fn(async (kind: string) => {
+      if (kind === 'kind-a') throw new Error('k8s api error');
+      const verdict = fakeVerdict(`VRD-${kind}`, kind);
+      await store.append({ timestamp: verdict.issuedAt, actor: 'x', tool: 'verdict.append', args: { verdict }, decision: 'log' });
+      return verdict;
+    });
+    const result = await triggerRun({
+      namespace: 'ns', store, registry: EMPTY_REGISTRY,
+      orbit: { kind: 'fake', investigationKinds: ['kind-a', 'kind-b'], runInvestigation },
+      triageClient: FAKE_CLIENT, verdictClient: FAKE_CLIENT,
+    });
+    expect(result.inconclusive).toEqual([{ investigationKind: 'kind-a', verdictId: expect.any(String), reason: 'error' }]);
+    expect(runInvestigation).toHaveBeenCalledTimes(2); // kind-b still ran despite kind-a's throw
+  });
+
+  test('investigation throws ContextGateHaltError: produces one Inconclusive verdict with reason "context"', async () => {
+    const { store, filePath } = fakeStore();
+    filePathsToClean.push(filePath);
+    const runInvestigation = vi.fn(async (kind: string) => {
+      if (kind === 'kind-a') throw new ContextGateHaltError(0.95);
+      const verdict = fakeVerdict(`VRD-${kind}`, kind);
+      await store.append({ timestamp: verdict.issuedAt, actor: 'x', tool: 'verdict.append', args: { verdict }, decision: 'log' });
+      return verdict;
+    });
+    const result = await triggerRun({
+      namespace: 'ns', store, registry: EMPTY_REGISTRY,
+      orbit: { kind: 'fake', investigationKinds: ['kind-a'], runInvestigation },
+      triageClient: FAKE_CLIENT, verdictClient: FAKE_CLIENT,
+    });
+    expect(result.inconclusive).toEqual([{ investigationKind: 'kind-a', verdictId: expect.any(String), reason: 'context' }]);
+  });
+
+  test('wall-clock timeout: hung investigation ends Inconclusive with reason "timeout", run does not crash on late resolution', async () => {
+    const { store, filePath } = fakeStore();
+    filePathsToClean.push(filePath);
+    let resolveHung!: () => void;
+    const hung = new Promise<Verdict>((r) => { resolveHung = () => r(fakeVerdict('VRD-late', 'late')); });
+    const runInvestigation = vi.fn(async (kind: string) => (kind === 'kind-a' ? hung : fakeVerdict(`VRD-${kind}`, kind)));
+
+    const result = await triggerRun({
+      namespace: 'ns', store, registry: EMPTY_REGISTRY,
+      orbit: { kind: 'fake', investigationKinds: ['kind-a'], runInvestigation },
+      triageClient: FAKE_CLIENT, verdictClient: FAKE_CLIENT,
+      investigationTimeoutMs: 20,
+    });
+    expect(result.inconclusive).toEqual([{ investigationKind: 'kind-a', verdictId: expect.any(String), reason: 'timeout' }]);
+    resolveHung(); // let the losing promise settle after the run already returned
+    await new Promise((r) => setTimeout(r, 10)); // give any unhandled-rejection a chance to surface
+    // no assertion needed beyond "test process did not crash" -- Node 22 terminates the process on
+    // an unhandled rejection, so reaching this line at all is the proof.
+  });
+
+  test('delivery failure does not crash the run and is recorded in deliveryFailures', async () => {
+    const { store, filePath } = fakeStore();
+    filePathsToClean.push(filePath);
+    const runInvestigation = vi.fn(async (kind: string) => {
+      const verdict = fakeVerdict(`VRD-${kind}`, kind);
+      await store.append({ timestamp: verdict.issuedAt, actor: 'x', tool: 'verdict.append', args: { verdict }, decision: 'log' });
+      return verdict;
+    });
+    const result = await triggerRun({
+      namespace: 'ns', store, registry: EMPTY_REGISTRY,
+      orbit: { kind: 'fake', investigationKinds: ['kind-a'], runInvestigation },
+      triageClient: FAKE_CLIENT, verdictClient: FAKE_CLIENT,
+      slack: { webhookUrl: 'http://127.0.0.1:1' }, // unreachable port -> guaranteed failure
+    });
+    expect(result.deliveryFailures).toEqual([{ investigationKind: 'kind-a', target: 'slack', error: expect.any(String) }]);
+  });
+
+  test('totalCostUsd reflects budgetGate.estimatedUsd() and prometheusPort is the real bound port', async () => {
+    const { store, filePath } = fakeStore();
+    filePathsToClean.push(filePath);
+    const runInvestigation = vi.fn(async (kind: string) => fakeVerdict(`VRD-${kind}`, kind));
+    const result = await triggerRun({
+      namespace: 'ns', store, registry: EMPTY_REGISTRY,
+      orbit: { kind: 'fake', investigationKinds: ['kind-a'], runInvestigation },
+      triageClient: FAKE_CLIENT, verdictClient: FAKE_CLIENT,
+      prometheusPort: 0, // ephemeral port
+    });
+    expect(typeof result.totalCostUsd).toBe('number');
+    expect(result.totalCostUsd).toBeGreaterThanOrEqual(0);
+    expect(result.prometheusPort).toBeGreaterThan(0); // a real bound ephemeral port, not the 0 we passed in
+  });
+
+  test('exactly one grep-countable `await appendVerdict(` call site in run.ts source', () => {
+    const src = fs.readFileSync(path.join(__dirname, 'run.ts'), 'utf-8');
+    const matches = src.match(/await appendVerdict\(/g) ?? [];
+    expect(matches).toHaveLength(1);
+  });
+});

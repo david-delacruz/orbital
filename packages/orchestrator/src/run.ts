@@ -1,0 +1,181 @@
+import {
+  appendVerdict, BudgetGate, ContextGate, createRunObserver,
+  type AuditStore, type ToolRegistry, type Verdict,
+} from '@orbital/core';
+import type { LLMClient } from '@ai-craft/agent-llm';
+import type { InvestigationContext } from '@orbital/orbit-workloads';
+import { runInvestigation as runWorkloadsInvestigation } from '@orbital/orbit-workloads';
+import { instrumentClient, ContextGateHaltError } from './instrument-client.js';
+import { dedupBySubject, type RunEntry } from './correlation.js';
+import { deliverToSlack, type SlackDeliveryOpts } from './delivery/slack.js';
+import { deliverToWebhook, type WebhookDeliveryOpts } from './delivery/webhook.js';
+import { WORKLOADS_ORBIT } from './orbit-registry.js';
+
+const DEFAULT_INVESTIGATION_TIMEOUT_MS = 120_000;
+
+export class TimeoutError extends Error {}
+
+interface OrbitLike {
+  kind: string;
+  investigationKinds: readonly string[];
+  runInvestigation(kind: string, ctx: InvestigationContext): Promise<Verdict>;
+}
+
+export interface RunConfig {
+  namespace: string;
+  registry: ToolRegistry;
+  triageClient: LLMClient;
+  verdictClient: LLMClient;
+  store: AuditStore;
+  maxUsdPerRun?: number;
+  investigationTimeoutMs?: number;
+  now?: () => string;
+  slack?: SlackDeliveryOpts;
+  webhook?: WebhookDeliveryOpts;
+  prometheusPort?: number;
+  /** Injectable for tests; defaults to WORKLOADS_ORBIT + the real orbit-workloads dispatcher. */
+  orbit?: OrbitLike;
+}
+
+export interface RunResult {
+  runId: string;
+  delivered: Array<{ investigationKind: string; verdictId: string }>;
+  inconclusive: Array<{ investigationKind: string; verdictId: string; reason: 'budget' | 'timeout' | 'context' | 'error' }>;
+  totalCostUsd: number;
+  prometheusPort: number;
+  deliveryFailures: Array<{ investigationKind: string; target: 'slack' | 'webhook'; error: string }>;
+}
+
+/** Builds a schema-valid Inconclusive Verdict for a halted/timed-out/thrown investigation.
+ *  affectedAsset only carries {namespace} -- the real subject was never resolved on this path. */
+function buildInconclusiveVerdict(kind: string, namespace: string, reason: string, now: string): Verdict {
+  return {
+    id: `VRD-inconclusive-${kind}-${now}`,
+    severity: 'LOW', confidence: 0,
+    confidenceRationale: `Run halted before verdict authoring: ${reason}`,
+    status: 'Inconclusive', issuedAt: now,
+    title: `Inconclusive: ${kind}`,
+    whatHappened: `Investigation "${kind}" did not complete: ${reason}.`,
+    timeline: [{ time: now, orbit: 'Orchestrator', summary: reason, detail: `Investigation halted: ${reason}` }],
+    evidence: [], checked: [],
+    recommendation: { action: 'none', suggestedManifests: [], blastRadius: 'none', reversibility: 'reversible', reversibilityNote: 'No action was taken; investigation did not complete.' },
+    affectedAsset: { namespace },
+    investigationTrace: { durationSeconds: 0, costEur: 0, steps: [] },
+    relatedVerdicts: [],
+  };
+}
+
+/** Races `promise` against a `ms` timeout. Attaches a no-op `.catch()` to `promise` itself so a
+ *  late rejection after the timeout has already won does not crash the process with an unhandled
+ *  rejection (Node 22 terminates on those) -- same defensive pattern as
+ *  packages/core/src/prometheus-sink.ts's own `this.ready.catch(...)`. The losing promise is NOT
+ *  cancelled (LLMClient.chat() has no abort signal). */
+function raceWithTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  promise.catch(() => undefined);
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new TimeoutError(`investigation exceeded ${ms}ms wall-clock timeout`)), ms);
+  });
+  return Promise.race([promise.finally(() => clearTimeout(timer)), timeout]);
+}
+
+/**
+ * Fans out over the configured orbit's investigation kinds, wrapping each with a per-run
+ * BudgetGate check + per-investigation ContextGate (via instrumentClient()) + wall-clock timeout.
+ * Each investigation self-appends its own successfully-returned Verdict (see
+ * packages/orbit-workloads/src/investigations/*.ts) -- this function NEVER re-appends a
+ * successfully-returned verdict. It only constructs and appends a NEW Inconclusive verdict on the
+ * budget-halt / context-halt / timeout / throw paths, via the single appendVerdict() call site
+ * below.
+ */
+export async function triggerRun(config: RunConfig): Promise<RunResult> {
+  const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const nowFn = config.now ?? (() => new Date().toISOString());
+  const orbit: OrbitLike = config.orbit ?? { ...WORKLOADS_ORBIT, runInvestigation: runWorkloadsInvestigation };
+
+  const runObserver = createRunObserver({ port: config.prometheusPort ?? 0 });
+  await runObserver.prometheus.ready.catch(() => undefined); // degraded flag already handles bind failure; never throw here
+
+  const budgetGate = new BudgetGate({ maxUsd: config.maxUsdPerRun ?? Infinity, model: config.verdictClient.model.id });
+  const collected: RunEntry[] = [];
+  const inconclusive: RunResult['inconclusive'] = [];
+
+  // NOTE: exactly one appendVerdict() call site below (awaited once, per iteration) -- each
+  // failure branch only *builds* an Inconclusive Verdict and records its reason; the append
+  // itself happens once, after
+  // the branching, per iteration. Investigations still self-append their own successfully-returned
+  // verdicts (never re-appended here); this file only ever appends Inconclusive verdicts.
+  for (const kind of orbit.investigationKinds) {
+    let inconclusiveVerdict: Verdict | undefined;
+    let inconclusiveReason: RunResult['inconclusive'][number]['reason'] | undefined;
+
+    const budgetCheck = await budgetGate.check();
+    if (budgetCheck.halt) {
+      inconclusiveVerdict = buildInconclusiveVerdict(kind, config.namespace, 'budget', nowFn());
+      inconclusiveReason = 'budget';
+    } else {
+      const contextGate = new ContextGate();
+      const investigationCtx: InvestigationContext = {
+        registry: config.registry,
+        namespace: config.namespace,
+        triageClient: instrumentClient(config.triageClient, { budgetGate, contextGate, bus: runObserver.bus, runId }),
+        verdictClient: instrumentClient(config.verdictClient, { budgetGate, contextGate, bus: runObserver.bus, runId }),
+        store: config.store,
+        now: config.now,
+      };
+
+      try {
+        const verdict = await raceWithTimeout(
+          orbit.runInvestigation(kind, investigationCtx),
+          config.investigationTimeoutMs ?? DEFAULT_INVESTIGATION_TIMEOUT_MS,
+        );
+        collected.push({ investigationKind: kind, verdict });
+      } catch (err) {
+        console.error(`[orchestrator] investigation "${kind}" did not complete:`, err);
+        const reason = err instanceof TimeoutError ? 'timeout' : err instanceof ContextGateHaltError ? 'context' : 'error';
+        inconclusiveVerdict = buildInconclusiveVerdict(kind, config.namespace, reason, nowFn());
+        inconclusiveReason = reason;
+      }
+    }
+
+    if (inconclusiveVerdict && inconclusiveReason) {
+      await appendVerdict(config.store, inconclusiveVerdict);
+      inconclusive.push({ investigationKind: kind, verdictId: inconclusiveVerdict.id, reason: inconclusiveReason });
+      collected.push({ investigationKind: kind, verdict: inconclusiveVerdict });
+    }
+  }
+
+  const deduped = dedupBySubject(collected);
+  const delivered: RunResult['delivered'] = [];
+  const deliveryFailures: RunResult['deliveryFailures'] = [];
+
+  for (const entry of deduped) {
+    let anyDelivery = false;
+    if (config.slack) {
+      anyDelivery = true;
+      const res = await deliverToSlack(entry.verdict, config.slack);
+      if (!res.ok) {
+        console.error(`[orchestrator] Slack delivery failed for ${entry.verdict.id}:`, res.error);
+        deliveryFailures.push({ investigationKind: entry.investigationKind, target: 'slack', error: res.error! });
+      }
+    }
+    if (config.webhook) {
+      anyDelivery = true;
+      const res = await deliverToWebhook(entry.verdict, config.webhook);
+      if (!res.ok) {
+        console.error(`[orchestrator] Webhook delivery failed for ${entry.verdict.id}:`, res.error);
+        deliveryFailures.push({ investigationKind: entry.investigationKind, target: 'webhook', error: res.error! });
+      }
+    }
+    if (anyDelivery) delivered.push({ investigationKind: entry.investigationKind, verdictId: entry.verdict.id });
+  }
+
+  return {
+    runId,
+    delivered,
+    inconclusive,
+    totalCostUsd: budgetGate.estimatedUsd(),
+    prometheusPort: runObserver.prometheus.port,
+    deliveryFailures,
+  };
+}
