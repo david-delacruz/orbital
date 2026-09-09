@@ -78,7 +78,10 @@ function selectIncidentId(lastContent: string, responseIds: string[]): string | 
  * step 4) — so its matching logic is structurally different from local-triage-stub.ts's
  * label-based disambiguation.
  */
-export function startByoVerdictStub(responses: Record<string, VerdictNarrative>): Promise<StubServerHandle> {
+export function startByoVerdictStub(
+  responses: Record<string, VerdictNarrative>,
+  opts: { port?: number } = {},
+): Promise<StubServerHandle> {
   return new Promise((resolve) => {
     const server = createServer((req, res) => {
       let body = '';
@@ -96,7 +99,7 @@ export function startByoVerdictStub(responses: Record<string, VerdictNarrative>)
         }));
       });
     });
-    server.listen(0, () => {
+    server.listen(opts.port ?? 0, () => {
       const address = server.address();
       const port = typeof address === 'object' && address ? address.port : 0;
       resolve({

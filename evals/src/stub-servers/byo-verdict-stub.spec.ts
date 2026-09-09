@@ -143,4 +143,12 @@ describe('byo verdict stub server', () => {
     expect(warnSpy.mock.calls[0]?.[0]).toContain('not json and no brace at all');
     warnSpy.mockRestore();
   });
+
+  test('binds to an explicit port when opts.port is provided (needed for the in-cluster stub Deployment, which must listen on a fixed, known port)', async () => {
+    const requestedPort = 41824;
+    const stub = await startByoVerdictStub({ 'crash-loop-new-image': CRASH_LOOP_VERDICT_RESPONSE }, { port: requestedPort });
+    close = stub.close;
+
+    expect(stub.url).toBe(`http://127.0.0.1:${requestedPort}`);
+  });
 });

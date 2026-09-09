@@ -69,4 +69,12 @@ describe('local triage stub server', () => {
     const parsedContent = JSON.parse(body.choices[0].message.content);
     expect(parsedContent.summary).toContain('privileged');
   });
+
+  test('binds to an explicit port when opts.port is provided (needed for the in-cluster stub Deployment, which must listen on a fixed, known port)', async () => {
+    const requestedPort = 41823;
+    const stub = await startLocalTriageStub({ 'crash-loop-new-image': CRASH_LOOP_RESPONSE }, { port: requestedPort });
+    close = stub.close;
+
+    expect(stub.url).toBe(`http://127.0.0.1:${requestedPort}`);
+  });
 });

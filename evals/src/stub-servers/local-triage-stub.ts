@@ -60,7 +60,10 @@ function selectIncidentId(lastContent: string, responseIds: string[]): string | 
  * item 9, and Fresh Review Resolution, THIRD BLOCKING finding, for the accepted,
  * eval-scope-only trade-off this carries).
  */
-export function startLocalTriageStub(responses: Record<string, TriageFinding>): Promise<StubServerHandle> {
+export function startLocalTriageStub(
+  responses: Record<string, TriageFinding>,
+  opts: { port?: number } = {},
+): Promise<StubServerHandle> {
   return new Promise((resolve) => {
     const server = createServer((req, res) => {
       let body = '';
@@ -78,7 +81,7 @@ export function startLocalTriageStub(responses: Record<string, TriageFinding>): 
         }));
       });
     });
-    server.listen(0, () => {
+    server.listen(opts.port ?? 0, () => {
       const address = server.address();
       const port = typeof address === 'object' && address ? address.port : 0;
       resolve({
