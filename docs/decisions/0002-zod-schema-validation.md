@@ -70,3 +70,15 @@ per the project's "any new dependency needs a `docs/decisions/` entry" hard rule
   `plan_v1.md` itself, not scope creep. It also introduces a benign zod v3-vs-v4 peer-dependency
   warning (see Decision note above) that Phase 0's dependency set did not have.
 - **Alternatives considered:** hand-rolled type guards, `io-ts` (both rejected above).
+
+## Addendum (Phase 2): zod in `packages/orbit-workloads`
+
+Phase 2 (`plan_v1.md`) adds `zod@^4.5.4` directly to `packages/orbit-workloads/package.json`
+(see `docs/plans/2026-09-09-plan-phase-2-workloads-orbit-plan.md`, Task P2.0) for
+`TriageFindingSchema` (`packages/orbit-workloads/src/model-tier/triage-finding-schema.ts`,
+Task P2.7) — the same library, same version range, and same rationale recorded above for
+`packages/core`'s `VerdictSchema`/`EvidenceSchema`/etc., just consumed directly by a second,
+sibling package rather than transitively through `@orbital/core`. This is recorded as an
+addendum rather than a new ADR because the decision itself (why zod, why not hand-rolled
+guards or `io-ts`) does not change — only the set of packages depending on it grows. No new
+rejected alternative is introduced by this addendum.

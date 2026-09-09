@@ -1,5 +1,6 @@
 packages:
   - packages/*
+  - evals
 
 patchedDependencies:
   '@ai-craft/agent-llm@0.1.1': patches/@ai-craft__agent-llm@0.1.1.patch
