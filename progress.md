@@ -2,6 +2,60 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## 2026-09-09 — P1.10: REM-FIX (numeric-literal mutation gap, tautological assertions) + doc-sync — PHASE 1 COMPLETE, FINAL
+
+**What was done:**
+Independent verification of P1.9 (11/11 scenarios: all 3 `plan_v1.md` Phase 1 accept lines hold,
+standard exit gate green, ADR 0001 §12 confirmed additive and accurate) surfaced two REM-FIX
+findings, both fixed with fresh TDD evidence, then committed:
+- **Hunter finding:** the single-byte tamper-detection property test in `verdict-log.spec.ts`
+  only mutated bytes inside JSON string values, leaving digit characters of unquoted numeric
+  literals (`confidence`, `investigationTrace.durationSeconds`, `investigationTrace.costEur`,
+  `evidence[].rawFields.dstPort`) untested. Fixed by adding
+  `numericLiteralDigitIndices()`/`partitionNumericLiteralIndices()`, which empirically (not by
+  hand-reasoned grammar) split candidate digit mutations into syntax-preserving (now folded into
+  the existing must-fail exhaustive set) and structural/leading-zero-breaking (routed to the
+  existing "KNOWN GAP" bucket — same documented gap as brace corruption, triggered a different
+  way, not a new category). Documented as an additive addendum to
+  `docs/decisions/0001-runtime-and-reuse.md` §12 (no existing text touched/renumbered).
+- **Reviewer + hunter finding:** two tautological assertions in `field-coverage.spec.ts`
+  (`timeline[].evidenceRef source label`, `related[].timeAgo`) asserted only that a hardcoded
+  description string was non-empty, not that the underlying data actually supports the claimed
+  UI derivation. Replaced with real checks: the `evidenceRef` join is verified against
+  `evidence[].id` in the VRD-0142 fixture (asserting a match exists and has a string `source`),
+  and `timeAgo` derivability is verified against a non-empty, `Date.parse`-able `issuedAt`
+  timestamp.
+- Doc-sync: committed `docs/foundation-v0.1.md`, `docs/screens/verdict-detail-fields.md`, and the
+  Phase 1 design/plan docs (`docs/plans/2026-09-09-phase-1-verdict-model-evidence-chain-design.md`,
+  `docs/plans/2026-09-09-plan-phase-1-verdict-model-evidence-chain-plan.md`) — these had existed
+  only as working files, not version-controlled, despite being the actual approved artifacts this
+  phase executed against.
+
+**Verified (commands + results, this session):**
+```
+$ CI=true pnpm test
+Test Files 21 passed (21), Tests 201 passed (201)   [was 200/200 before this REM-FIX round]
+EXIT: 0
+```
+```
+$ git log --oneline -3
+cd0f525 docs: add product foundation, verdict-detail screen field inventory, and Phase 1 design/plan artifacts
+0304c65 test(core): REM-FIX - cover numeric-literal digit mutations and fix tautological derived-field assertions
+dd553e5 docs: Phase 1 exit-gate verification, ADR 0001 addendum (jsonl-store tamper-detection gap)
+EXIT: 0
+```
+
+**What's broken or unverified:**
+- `packages/core/scratch_hunt_tmp/numeric-mutation-check.spec.ts` — an untracked, self-caused
+  scratch probe left by a hunter agent earlier this workflow (outside `vitest.config.ts`'s test
+  include glob, confirmed harmless — not part of the 201/201 count). A CRAFTFLOW sandbox hook
+  blocked automated `rm -rf` of this path (same landmine class as prior sessions' scratch-file
+  blocks). Needs manual `rm -rf packages/core/scratch_hunt_tmp/` outside the agent sandbox.
+
+**PHASE 1 COMPLETE (final).**
+
+---
+
 ## 2026-09-09 — P1.9: Exit gate verification — PHASE 1 COMPLETE
 
 **What was done:**
