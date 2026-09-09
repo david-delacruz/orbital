@@ -19,6 +19,11 @@ models:
     baseUrl: ""
     model: "local-triage"
     apiKey: "stub"
+    # Required coupling, enforced at template-render time (charts/orbital/templates/networkpolicy.yaml):
+    # if baseUrl is set, podSelector must also be set, or egress to this model is silently
+    # blocked by the NetworkPolicy. And if podSelector is set, namespaceSelector must also be
+    # set explicitly — an empty namespaceSelector ({}) matches ALL namespaces cluster-wide in
+    # Kubernetes, not "none"/"this namespace only". Both must target the model's real Service.
     networkPolicy:
       podSelector: {}
       namespaceSelector: {}
@@ -28,6 +33,11 @@ models:
     model: "byo-verdict"
     apiKey: "stub"
     fallback: "fail"
+    # Required coupling, enforced at template-render time (charts/orbital/templates/networkpolicy.yaml):
+    # if baseUrl is set, podSelector must also be set, or egress to this model is silently
+    # blocked by the NetworkPolicy. And if podSelector is set, namespaceSelector must also be
+    # set explicitly — an empty namespaceSelector ({}) matches ALL namespaces cluster-wide in
+    # Kubernetes, not "none"/"this namespace only". Both must target the model's real Service.
     networkPolicy:
       podSelector: {}
       namespaceSelector: {}

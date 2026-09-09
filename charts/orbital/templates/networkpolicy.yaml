@@ -1,3 +1,15 @@
+{{- if and .Values.models.local.baseUrl (not .Values.models.local.networkPolicy.podSelector) }}
+{{- fail "models.local.baseUrl is set but models.local.networkPolicy.podSelector is not — egress to this model would be silently blocked. Set models.local.networkPolicy.podSelector (and namespaceSelector) to match." }}
+{{- end }}
+{{- if and .Values.models.byo.baseUrl (not .Values.models.byo.networkPolicy.podSelector) }}
+{{- fail "models.byo.baseUrl is set but models.byo.networkPolicy.podSelector is not — egress to this model would be silently blocked. Set models.byo.networkPolicy.podSelector (and namespaceSelector) to match." }}
+{{- end }}
+{{- if and .Values.models.local.networkPolicy.podSelector (not .Values.models.local.networkPolicy.namespaceSelector) }}
+{{- fail "models.local.networkPolicy.podSelector is set but namespaceSelector is not — an empty namespaceSelector matches ALL namespaces, not just this one. Set namespaceSelector explicitly." }}
+{{- end }}
+{{- if and .Values.models.byo.networkPolicy.podSelector (not .Values.models.byo.networkPolicy.namespaceSelector) }}
+{{- fail "models.byo.networkPolicy.podSelector is set but namespaceSelector is not — an empty namespaceSelector matches ALL namespaces, not just this one. Set namespaceSelector explicitly." }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
