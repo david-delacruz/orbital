@@ -6,7 +6,7 @@ export default tseslint.config(
   },
   ...tseslint.configs.recommended,
   {
-    files: ['packages/*/src/**/*.ts'],
+    files: ['packages/*/src/**/*.{ts,tsx}'],
     rules: {
       '@typescript-eslint/no-unused-vars': [
         'error',
@@ -15,7 +15,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['packages/*/src/**/*.spec.ts'],
+    files: ['packages/*/src/**/*.spec.{ts,tsx}'],
     rules: {
       '@typescript-eslint/no-unused-vars': 'off',
     },

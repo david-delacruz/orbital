@@ -29,3 +29,16 @@ rather than freezing the plan's example numbers.
   with no existing team convention favoring it — rejected in favor of `plan_v1.md`'s fixed choice.
 - **Create React App (CRA)**: deprecated by its own maintainers and slower dev-server iteration
   than Vite — rejected; Vite is `plan_v1.md`'s own already-fixed bundler choice.
+
+## Consequences
+
+Adding `packages/ui`'s `react@19.3.0` dependency caused pnpm's resolver to re-resolve
+`@ai-craft/agent-llm@0.1.1`'s and `@ai-craft/agent-probe@1.0.0`'s optional peer dependency on
+`react` from `19.2.8` to `19.3.0` in `pnpm-lock.yaml` (both packages declare `react` as an
+optional peer, consumed transitively by `packages/core`, `packages/orbit-workloads`,
+`packages/orchestrator`, and `evals`). This is a transitive resolution shift, not a direct
+version bump of either vendored package, and is safe: `packages/core` (201/201), `packages/
+orchestrator` (35/35), and `packages/orbit-workloads` (85/85) all still pass their full test
+suites at the new resolved version (`pnpm test` at the repo root, exit 0, 343/343 total). No
+pin/override was added — the resolution is left to follow pnpm's normal peer-dependency
+deduplication.

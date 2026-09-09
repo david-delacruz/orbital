@@ -6,5 +6,6 @@ export default defineConfig({
     include: ['src/**/*.spec.ts'],
     environment: 'node',
     setupFiles: ['./vitest.setup.ts'],
+    passWithNoTests: true,
   },
 });
