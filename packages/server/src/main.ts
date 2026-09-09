@@ -9,5 +9,8 @@ async function bootstrap(): Promise<void> {
   console.log(`[server] listening on :${port}`);
 }
 
-bootstrap();
+bootstrap().catch((err) => {
+  console.error('[server] fatal startup error:', err);
+  process.exit(1);
+});
 

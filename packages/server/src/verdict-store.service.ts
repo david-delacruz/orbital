@@ -9,7 +9,8 @@ export interface OrbitStatus {
 
 export type VerdictStoreEvent =
   | { type: 'verdict'; verdict: Verdict }
-  | { type: 'orbit-status'; status: OrbitStatus };
+  | { type: 'orbit-status'; status: OrbitStatus }
+  | { type: 'error'; message: string };
 
 const UNRESOLVED_STATUSES = new Set(['Open', 'Investigating']);
 
@@ -109,6 +110,16 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
         const status = deriveOrbitStatus(this.list(), orbitName);
         for (const listener of this.listeners) listener({ type: 'orbit-status', status });
       }
+    } catch (err) {
+      // REM-FIX HIGH: a non-ENOENT read error (EACCES, I/O error, etc. —
+      // JsonlAuditStore.read() already swallows ENOENT internally and never
+      // throws it) must reach subscribers, not just this console log,
+      // otherwise an already-open SSE connection stalls forever with no
+      // client-visible signal (browsers' EventSource cannot detect or
+      // reconnect from a frozen-but-open connection).
+      console.error('[server] VerdictStore poll failed:', err);
+      const message = err instanceof Error ? err.message : String(err);
+      for (const listener of this.listeners) listener({ type: 'error', message });
     } finally {
       this.isPolling = false;
     }

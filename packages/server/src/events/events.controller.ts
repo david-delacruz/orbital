@@ -10,10 +10,29 @@ export class EventsController {
   @Sse()
   stream(): Observable<MessageEvent> {
     return new Observable<MessageEvent>((subscriber) => {
-      subscriber.next({ type: 'orbit-status', data: this.store.currentOrbitStatus('Workloads') });
+      // REM-FIX MEDIUM: derive the on-connect snapshot from every distinct orbit
+      // touched by the store's current verdicts (mirroring poll()'s own
+      // touchedOrbits derivation in VerdictStoreService), instead of hardcoding
+      // 'Workloads' — a client connecting while only an Orchestrator-orbit
+      // verdict exists previously received no status for it at all.
+      const touchedOrbits = new Set<string>();
+      for (const verdict of this.store.list()) {
+        for (const timelineEntry of verdict.timeline) touchedOrbits.add(timelineEntry.orbit);
+      }
+      for (const orbitName of touchedOrbits) {
+        subscriber.next({ type: 'orbit-status', data: this.store.currentOrbitStatus(orbitName) });
+      }
       const unsubscribe = this.store.subscribe((event) => {
         if (event.type === 'verdict') subscriber.next({ type: 'verdict', data: event.verdict });
-        else subscriber.next({ type: 'orbit-status', data: event.status });
+        else if (event.type === 'orbit-status') subscriber.next({ type: 'orbit-status', data: event.status });
+        else {
+          // REM-FIX HIGH: a non-ENOENT VerdictStore read error must close the
+          // SSE connection via the Observable's error() path (Nest's SSE
+          // handling writes an SSE error then closes the HTTP response on
+          // error()), not next() — only a closed connection makes the
+          // browser's EventSource auto-reconnect.
+          subscriber.error(new Error(event.message));
+        }
       });
       return unsubscribe;
     });

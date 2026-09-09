@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { JsonlAuditStore, appendVerdict, type Verdict } from '@orbital/core';
-import { VerdictStoreService, deriveOrbitStatus } from './verdict-store.service.js';
+import { VerdictStoreService, deriveOrbitStatus, type VerdictStoreEvent } from './verdict-store.service.js';
 
 function makeVerdict(overrides: Partial<Verdict> & { id: string }): Verdict {
   return {
@@ -149,6 +149,28 @@ describe('VerdictStoreService', () => {
 
       const raceVerdictEvents = events.filter((e) => e.type === 'verdict' && e.verdict?.id === 'VRD-RACE-1');
       expect(raceVerdictEvents).toHaveLength(1);
+    } finally {
+      readFileSpy.mockRestore();
+    }
+  });
+
+  test('poll() surfaces a non-ENOENT read error as an error event instead of only logging it', async () => {
+    await store.onModuleInit(); // file does not exist yet -> ENOENT is swallowed internally, no error
+
+    const eaccesError = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    const readFileSpy = vi.spyOn(fs.promises, 'readFile').mockRejectedValue(eaccesError);
+
+    try {
+      const events: VerdictStoreEvent[] = [];
+      const unsubscribe = store.subscribe((e) => events.push(e));
+
+      // Wait for at least one 50ms poll tick to run against the mocked, rejecting readFile.
+      await new Promise((r) => setTimeout(r, 150));
+      unsubscribe();
+
+      const errorEvents = events.filter((e) => e.type === 'error');
+      expect(errorEvents.length).toBeGreaterThanOrEqual(1);
+      expect(errorEvents[0]).toEqual({ type: 'error', message: expect.stringContaining('EACCES') });
     } finally {
       readFileSpy.mockRestore();
     }
