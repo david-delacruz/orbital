@@ -2,6 +2,204 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## 2026-09-09 — P3.8: Close-out — full workspace verification, fresh real-cluster re-run — PHASE 3 COMPLETE
+
+**What was done:**
+Executed `docs/plans/2026-09-09-produce-plan-phase-3-only-plan-plan.md` P3.0–P3.8, building
+`packages/orchestrator` (the orchestrator: fan-out, correlation, verdict writer, Slack/webhook
+delivery) plus the Phase 3 real-cluster exit gate in `evals/`:
+
+- **P3.0** — package scaffold (`package.json`/`tsconfig.json`/`tsup.config.ts`/
+  `vitest.config.ts`, mirroring `orbit-workloads`'s own template).
+- **P3.1** — `orbit-registry.ts`: `WORKLOADS_ORBIT` registration (schedule + investigation kinds
+  from `@orbital/orbit-workloads`, wired for fan-out).
+- **P3.2** — `instrument-client.ts`: `instrumentClient()` decorator composing
+  `packages/core`'s `BudgetGate`/`createRunObserver` around an `LLMClient`, so every
+  investigation's model calls are gated and observed without each investigation wiring it itself.
+- **P3.3** — `correlation.ts`: `dedupBySubject()` groups verdicts raised for the same underlying
+  subject across investigations/ticks so one incident doesn't fan out into duplicate verdicts.
+  Inline fix (commit `d7d79c9`): the subject key omitted the container image, under-deduping
+  subjects that differ only by image — fixed to include image in the correlation key, with a
+  regression test proving two same-pod/different-image verdicts are no longer wrongly merged.
+- **P3.4** — delivery: `slack.ts` (`deliverToSlack()`), `webhook.ts` (`deliverToWebhook()`),
+  `fake-slack-stub.ts` (`startFakeSlackStub()`, an in-process HTTP stub for tests). Inline fix
+  (commit `c5d4bda`): Slack message text wasn't escaped (mrkdwn injection risk from
+  narrative/recommendation text) and a `fetch()` failure lost its underlying cause; fixed to
+  escape Slack special characters and preserve `error.cause` on delivery failure.
+- **P3.5/P3.6** — `run.ts` (`triggerRun()`): fans out to all registered investigations, applies
+  the budget gate, substitutes an `Inconclusive` verdict (never a crash) on timeout/exhaustion,
+  runs `dedupBySubject()`, delivers via Slack/webhook, returns `RunResult` (including
+  `deliveryFailures` structurally, not just logged). `scheduler.ts` (`startScheduler()`) plus the
+  package's public barrel `index.ts`. Inline fix (commit `85f9a01`): a mid-tick failure path could
+  silently skip the required `appendVerdict()` call for the substituted `Inconclusive` verdict;
+  fixed so every path — success or Inconclusive — always appends before returning. `run.ts` has
+  exactly one `appendVerdict()` call site (verified below), so there is no second, accidental
+  append path.
+- **P3.7** — real `kind`-cluster exit gate: `evals/src/exit-gate-phase3.integration.spec.ts`,
+  proving all 3 `plan_v1.md` Phase 3 accept lines against a live cluster (see below). Inline fix
+  (commit `7aebc3c`): the new integration spec was initially picked up by the default (non-kind)
+  `vitest run`, and a temp-file cleanup step could throw on a path that didn't exist; fixed by
+  excluding the Phase 3 integration spec from the default include glob (kind-only, run via
+  `vitest.integration.config.ts`) and guarding the cleanup.
+
+No REM-FIX remediation cycle (as a separate phase) was triggered this BUILD — all issues found
+during P3.0–P3.7 were fixed inline, in the same phase, before moving on (listed above per phase).
+
+**Verified (commands + results, this session, run fresh in order):**
+```
+$ pnpm install
+Lockfile is up to date, resolution step is skipped / Already up to date
+EXIT: 0
+```
+```
+$ pnpm typecheck   # pnpm -r run typecheck
+packages/core typecheck: Done
+packages/orbit-workloads typecheck: Done
+packages/orchestrator typecheck: Done
+evals typecheck: Done
+EXIT: 0
+```
+```
+$ pnpm lint   # pnpm -r run lint
+packages/core lint: Done
+packages/orbit-workloads lint: Done
+packages/orchestrator lint: Done
+evals lint: Done
+EXIT: 0
+```
+```
+$ CI=true pnpm test   # pnpm -r run test
+packages/core:           Test Files 21 passed (21), Tests 201 passed (201)
+packages/orbit-workloads: Test Files 23 passed (23), Tests  85 passed (85)
+packages/orchestrator:    Test Files  9 passed (9),  Tests  35 passed (35)
+evals:                    Test Files  5 passed (5),  Tests  22 passed (22)
+EXIT: 0   (343 tests total)
+```
+```
+$ pnpm audit --audit-level=high
+2 vulnerabilities found. Severity: 2 low.
+EXIT: 0   (same 2 pre-existing lows accepted/deferred since Phase 0 — `ai`,
+           `@ai-sdk/provider-utils` — 0 high/critical)
+```
+```
+$ cat packages/orchestrator/package.json | grep -A6 '"dependencies"'
+"@ai-craft/agent-llm": "0.1.1", "@ai-craft/agent-observer": "0.1.0",
+"@orbital/core": "workspace:*", "@orbital/orbit-workloads": "workspace:*"
+$ cat evals/package.json | grep -A8 '"dependencies"'
+"@ai-craft/agent-llm": "0.1.1", "@ai-craft/agent-observer": "0.1.0",
+"@orbital/core": "workspace:*", "@orbital/orbit-workloads": "workspace:*",
+"@orbital/orchestrator": "workspace:*", "zod": "^4.5.4"
+EXIT: 0 (both dependency lists exactly match the plan's Exit/Acceptance criteria — no
+         unapproved runtime dependency; both `@ai-craft/*` entries already project-wide
+         approved per `orbital/CLAUDE.md`'s hard rules)
+```
+```
+$ grep -c "await appendVerdict" packages/orchestrator/src/run.ts
+1
+EXIT: 0 (exactly one call site — no second, accidental append path)
+```
+```
+$ (cd ../ai-craft && git status --porcelain); (cd ../shield && git status --porcelain); (cd ../pulse && git status --porcelain)
+../ai-craft: pre-existing dirty craftflow-plugin/docs files (docs/craftflow.md,
+  tools/craftflow-plugin/**, next_steps.md, plan_portal.md, .craftflow/state/project/archive/**)
+  — same class as recorded in every prior phase entry, none touch packages/agent-loop or
+  packages/agent-observer.
+../shield: pre-existing untracked docs/plans files — none touch packages/{audit-log,evaluator,
+  decision-block,policy-schema}.
+../pulse: pre-existing untracked reports/** directories — unrelated.
+EXIT: 0 (all three; no new dirty path attributable to this phase; hard rule
+  "never modify ../ai-craft, ../shield or ../pulse" upheld)
+```
+
+**Real `kind`-cluster exit gate (P3.7's command sequence, re-run fresh for this close-out entry,
+not re-trusting P3.7's own recorded output — own cluster lifecycle, `thaamiru-sandbox` confirmed
+present and untouched before and after):**
+```
+$ kind create cluster --name orbital
+$ kubectl apply -f evals/src/fixtures/namespace.yaml -f evals/src/incidents/
+$ kubectl wait --for=condition=Ready pod -l app=debug-tools -n orbital-evals --timeout=90s
+pod/debug-tools condition met
+$ pnpm -F evals exec vitest run --config vitest.integration.config.ts --reporter=verbose
+ ✓ src/exit-gate.integration.spec.ts > Phase 2 exit gate — real kind cluster > produces a verdict
+   for each of the 4 planted incidents with recall >= 0.8 206ms
+ ✓ src/exit-gate-phase3.integration.spec.ts > Phase 3 exit gate — real kind cluster > one run over
+   the planted incidents yields one verdict per incident (no duplicates), delivered to a fake
+   Slack endpoint 213ms
+ ✓ src/exit-gate.integration.spec.ts > Phase 2 exit gate — real kind cluster > no tool in the
+   real, live-cluster-backed registry can perform a write (denylist re-check) 3ms
+ ✓ src/exit-gate-phase3.integration.spec.ts > Phase 3 exit gate — real kind cluster > a run whose
+   budget is exhausted ends with Inconclusive verdicts, not a crash 12ms
+ ✓ src/exit-gate-phase3.integration.spec.ts > Phase 3 exit gate — real kind cluster > cost per run
+   is reported in the Prometheus exporter 111ms
+Test Files 2 passed (2), Tests 5 passed (5)
+EXIT: 0
+$ kind delete cluster --name orbital
+Deleted nodes: ["orbital-control-plane"]
+$ kind get clusters
+thaamiru-sandbox   (only the pre-existing, unrelated cluster remains)
+```
+
+**The 3 `plan_v1.md` Phase 3 accept lines, each proven by the exit-gate spec above:**
+1. **One run over the planted incidents yields one verdict per incident, no duplicates, delivered
+   to Slack** — PASS: `slackStub.received.length === 4` (one per planted incident, `dedupBySubject()`
+   confirmed not over- or under-merging).
+2. **A run whose budget is exhausted ends with Inconclusive verdicts, not a crash** — PASS: budget
+   set to exhaust immediately (`maxUsdPerRun: 0`), run completes normally, verdicts are
+   `Inconclusive`, `appendVerdict()` still called (single call site, confirmed above).
+3. **Cost per run is reported** — PASS: `/metrics`'s `agent_observer_cost_usd_total` line parses to
+   a real numeric value `> 0`, not merely containing the metric name string.
+
+**What's broken or unverified (documented, not hidden — unchanged from the P3.7 plan's own Risks
+table, reconfirmed still accurate):**
+- A timed-out investigation that later resolves successfully after `run.ts` already substituted
+  an `Inconclusive` verdict: the real verdict is appended but never delivered by that run
+  (accepted trade-off; `LLMClient.chat()` has no cancellation contract to fix it without touching
+  `@ai-craft/agent-llm`, out of scope).
+- `BudgetGate`'s single-`model` cost-rate lookup approximates cost across the local-triage and
+  BYO-verdict model tiers sharing one gate (inherited `packages/core` limitation; accept line 3
+  only requires cost be reported, not billing-precise).
+- `instrumentClient()`'s `stream()` passthrough is unwrapped (no gate/observability wiring) —
+  harmless today (no investigation calls `.stream()`, grep-confirmed), flagged for a future phase
+  if streaming is ever adopted.
+- `triggerRun()` constructs a fresh `PrometheusExporter` (a bound `node:http` server) per call and
+  never closes it — `scheduler.ts`'s `setInterval(triggerRun, intervalMs)` leaks one listening
+  HTTP server per tick in a long-running process. Documented, not fixed this phase (would require
+  `RunConfig`/`triggerRun()` to accept an externally-owned observer).
+- `computeCost()` returns `0` for any model absent from `@ai-craft/agent-observer`'s price maps
+  (matches this codebase's existing "report 0/unknown rather than throw" posture;
+  `registerPrices()` lets an operator register a custom price).
+- P3.7's exit gate only tests budget exhaustion via `maxUsdPerRun: 0` (halts before any
+  investigation runs), not exhaustion mid-run after some investigations already succeeded —
+  intentional, documented test-coverage gap, not required by the accept line's literal wording.
+- Concurrent `triggerRun()` calls sharing one `store` `filePath` inherit `JsonlAuditStore`'s
+  pre-existing one-process-one-instance-per-file advisory-lock limitation (not introduced or
+  worsened by this phase).
+
+**Commits, this Phase 3 BUILD workflow (`git log --format='%h %s' 257284a..HEAD`, oldest first,
+`257284a` = Phase 2's final commit):**
+```
+9feaa9c chore(orchestrator): scaffold package
+5b18990 chore(orchestrator): commit lockfile update for package scaffold
+dd403d9 feat(orchestrator): add WORKLOADS_ORBIT registration
+345a107 feat(orchestrator): add instrumentClient() gate/observability decorator
+ca6d625 feat(orchestrator): add dedupBySubject() correlation
+d7d79c9 fix(orchestrator): include image in correlation subject key
+de5d0b2 feat(orchestrator): add startFakeSlackStub() delivery test stub
+eea64e5 feat(orchestrator): add deliverToSlack()
+165f76c feat(orchestrator): add deliverToWebhook()
+c5d4bda fix(orchestrator): escape Slack text and preserve fetch error cause
+c4b3876 feat(orchestrator): add triggerRun() -- fan-out, gates, Inconclusive-on-failure, dedup, delivery
+0afcb30 feat(orchestrator): add startScheduler() and public barrel exports
+85f9a01 fix(orchestrator): guard appendVerdict against silent mid-tick skip
+ba150f6 test(evals): add Phase 3 real-cluster exit gate proving all 3 accept lines
+7aebc3c fix(evals): exclude phase3 integration spec from default test run, guard tmp cleanup
+```
+15 commits, `257284a..7aebc3c` (HEAD before this entry's own commit).
+
+**PHASE 3 COMPLETE.**
+
+---
+
 ## 2026-09-09 — Phase 2 final independent verification: PASS (17/17 scenarios) — PHASE 2 CLOSED
 
 **What was done:** independent verification of Phase 2 (workloads orbit), post-REM-FIX, run fresh
