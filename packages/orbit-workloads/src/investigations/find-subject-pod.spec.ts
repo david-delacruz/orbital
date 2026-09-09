@@ -1,0 +1,43 @@
+import { describe, test, expect } from 'vitest';
+import { findSubjectPod } from './find-subject-pod.js';
+
+describe('findSubjectPod', () => {
+  test('matches by the orbital.dev/incident-id pod label, ignoring every other pod in the same namespace-wide list', () => {
+    const pods = [
+      { name: 'checkout-7d9', labels: { 'orbital.dev/incident-id': 'crash-loop-new-image' } },
+      { name: 'debug-tools', labels: { 'orbital.dev/incident-id': 'privileged-pod-appeared' } },
+    ];
+    expect(findSubjectPod(pods, { incidentId: 'privileged-pod-appeared' })).toEqual(pods[1]);
+  });
+
+  test('resolves a Deployment-backed subject via its real, ReplicaSet-generated pod name — the exact case a pod-NAME match cannot handle, since Kubernetes assigns a generated name (e.g. checkout-7d9f4c9b8-x2k1p) a static/canned triage response can never predict in advance (see Fresh Review Resolution, THIRD BLOCKING finding)', () => {
+    const pods = [
+      {
+        name: 'checkout-7d9f4c9b8-x2k1p',
+        labels: { app: 'checkout', 'orbital.dev/incident-id': 'crash-loop-new-image', 'pod-template-hash': '7d9f4c9b8' },
+      },
+    ];
+    // Before this fix, findSubjectPod matched on subject.pod === p.name; a canned response's
+    // static subject.pod value ('checkout') could never equal this real, generated name, so
+    // findSubjectPod silently returned {} for this incident. Label matching resolves it
+    // correctly regardless of the pod's actual generated name.
+    expect(findSubjectPod(pods, { incidentId: 'crash-loop-new-image' })).toEqual(pods[0]);
+  });
+
+  test('resolves a serviceAccount-only subject (service-account-cluster-admin) the same way — the label lives on the pod object itself, independent of whether the model resolved a pod name or a service-account name', () => {
+    const pods = [
+      { name: 'over-privileged', serviceAccountName: 'suspicious-sa', labels: { 'orbital.dev/incident-id': 'cluster-admin-sa' } },
+    ];
+    expect(findSubjectPod(pods, { incidentId: 'cluster-admin-sa' })).toEqual(pods[0]);
+  });
+
+  test('returns {} — never the full pods array — when no pod carries a matching orbital.dev/incident-id label', () => {
+    const pods = [{ name: 'checkout-7d9', labels: { 'orbital.dev/incident-id': 'crash-loop-new-image' } }];
+    expect(findSubjectPod(pods, { incidentId: 'does-not-exist' })).toEqual({});
+  });
+
+  test('returns {} when subject.incidentId is unset (no correlation signal available — the real, non-eval case)', () => {
+    const pods = [{ name: 'checkout-7d9', labels: { 'orbital.dev/incident-id': 'crash-loop-new-image' } }];
+    expect(findSubjectPod(pods, {})).toEqual({});
+  });
+});
