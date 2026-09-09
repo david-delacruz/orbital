@@ -6,7 +6,7 @@ import {
   createReadPodLogsTool, createListRoleBindingsTool, createListClusterRoleBindingsTool,
 } from '@orbital/orbit-workloads';
 import { triggerRun, startScheduler } from './index.js';
-import { loadPolicyArtifact } from './load-config.js';
+import { loadPolicyArtifact, optionalNumericEnv } from './load-config.js';
 
 function requiredEnv(name: string): string {
   const value = process.env[name];
@@ -53,18 +53,29 @@ async function main(): Promise<void> {
 
   const runConfig = {
     namespace, registry: buildRegistry(), triageClient, verdictClient, store,
-    maxUsdPerRun: process.env.ORBITAL_MAX_USD_PER_RUN ? Number(process.env.ORBITAL_MAX_USD_PER_RUN) : undefined,
-    prometheusPort: Number(process.env.ORBITAL_PROMETHEUS_PORT ?? 9090),
+    maxUsdPerRun: optionalNumericEnv('ORBITAL_MAX_USD_PER_RUN'),
+    prometheusPort: optionalNumericEnv('ORBITAL_PROMETHEUS_PORT', 9090),
     slack: slackWebhookUrl ? { webhookUrl: slackWebhookUrl, uiBaseUrl: process.env.ORBITAL_UI_BASE_URL } : undefined,
     webhook: webhookUrl ? { url: webhookUrl } : undefined,
   };
 
-  const intervalMs = Number(process.env.ORBITAL_SCHEDULE_INTERVAL_MS ?? 60_000);
+  const intervalMs = optionalNumericEnv('ORBITAL_SCHEDULE_INTERVAL_MS', 60_000);
   console.log(`[orchestrator] starting scheduler: namespace=${namespace} intervalMs=${intervalMs}`);
-  startScheduler(intervalMs, runConfig);
-  // Fire once immediately so the very first scheduling interval doesn't have to be waited out
-  // twice (matches the exit gate's "within one scheduling interval" accept line).
+  // Fire the initial run first and let it fully settle before starting the interval timer
+  // (rather than starting both independently) — otherwise a misconfigured tiny
+  // ORBITAL_SCHEDULE_INTERVAL_MS could let the first scheduled tick race the initial manual
+  // run. Sequencing them removes the race for any interval value, including a misconfigured
+  // one, without needing a separate minimum-value guard.
   await triggerRun(runConfig).catch((err) => console.error('[orchestrator] initial run failed:', err));
+  const handle = startScheduler(intervalMs, runConfig);
+
+  const shutdown = (signal: string): void => {
+    console.log(`[orchestrator] received ${signal}, stopping scheduler`);
+    handle.stop();
+    process.exit(0);
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 main().catch((err) => {

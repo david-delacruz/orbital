@@ -6,6 +6,7 @@
  * Implements deterministic "most restrictive wins" logic
  */
 
+import { z } from 'zod';
 import type { DecisionBlock } from './decision-block.js';
 
 export type EnforcementAction = 'block' | 'require_approval' | 'log' | 'allow';
@@ -45,6 +46,52 @@ export interface PolicyArtifact {
   };
   allowlists?: Record<string, unknown>;
 }
+
+/**
+ * Validates the shape of a `PolicyArtifact` loaded from an external source (a Helm-mounted
+ * ConfigMap file, at process startup — see `packages/orchestrator/src/load-config.ts`). Exists
+ * because a wrong-shape-but-valid-JSON policy file has no other guard: `PolicyEvaluator`'s
+ * `findMatchingThreats()`/`findThreatById()` assume `threats` is an array and throw a bare
+ * `TypeError` otherwise, which `TrustedToolRegistry.dispatch()`'s fail-closed empty `catch {}`
+ * (intentional Phase 0/1 security design, not touched here) turns into every tool call being
+ * silently denied forever with zero log signal. Call `.parse()` at the load boundary so a bad
+ * file fails loudly at startup instead. Mirrors this package's other externally-loaded shapes
+ * (see `verdict/verdict.ts`'s `VerdictSchema`).
+ */
+export const ThreatDefinitionSchema = z.object({
+  id: z.string(),
+  category: z.string(),
+  severity: z.string(),
+  action: z.enum(['block', 'require_approval', 'log', 'allow']),
+  description: z.string(),
+  match: z.record(z.string(), z.unknown()),
+}) satisfies z.ZodType<ThreatDefinition>;
+
+export const PolicyArtifactSchema = z.object({
+  metadata: z
+    .object({
+      name: z.string().optional(),
+      version: z.string().optional(),
+      description: z.string().optional(),
+    })
+    .optional(),
+  policy: z
+    .object({
+      purpose: z.string().optional(),
+      scope: z.array(z.string()).optional(),
+      enforcement_priority: z.array(z.string()).optional(),
+    })
+    .optional(),
+  threats: z.array(ThreatDefinitionSchema).min(1, 'threats must be a non-empty array'),
+  decision_tree: z
+    .object({
+      by_scope: z.record(z.string(), z.array(ThreatDefinitionSchema)).optional(),
+      by_match_rule: z.record(z.string(), z.array(ThreatDefinitionSchema)).optional(),
+      by_severity: z.record(z.string(), z.array(ThreatDefinitionSchema)).optional(),
+    })
+    .optional(),
+  allowlists: z.record(z.string(), z.unknown()).optional(),
+}) satisfies z.ZodType<PolicyArtifact>;
 
 /**
  * Policy evaluator class

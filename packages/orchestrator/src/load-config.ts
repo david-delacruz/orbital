@@ -1,5 +1,5 @@
 import * as fs from 'node:fs';
-import type { PolicyArtifact } from '@orbital/core';
+import { PolicyArtifactSchema, type PolicyArtifact } from '@orbital/core';
 import { WORKLOADS_POLICY } from '@orbital/orbit-workloads';
 
 /** Reads the ConfigMap-mounted, values.yaml-derived policy.json (Durable Decision 5). An
@@ -16,5 +16,25 @@ export function loadPolicyArtifact(policyPath: string | undefined): PolicyArtifa
   }
   const parsed = JSON.parse(raw) as Record<string, unknown>;
   if (Object.keys(parsed).length === 0) return WORKLOADS_POLICY;
-  return parsed as unknown as PolicyArtifact;
+  // Validate at the load boundary — see PolicyArtifactSchema's doc comment for why an
+  // unchecked cast here is a silent, fail-closed-forever security bug, not just a type gap.
+  return PolicyArtifactSchema.parse(parsed) as PolicyArtifact;
+}
+
+/**
+ * Reads a numeric env var, mirroring `requiredEnv()`'s "throw a clear message" pattern for
+ * string vars. Returns `defaultValue` (possibly `undefined`) when the var is unset or empty;
+ * throws when it's set but not a valid number, instead of silently producing `NaN` that would
+ * propagate into `RunConfig`/`startScheduler` and only surface as confusing downstream behavior.
+ */
+export function optionalNumericEnv(name: string, defaultValue: number): number;
+export function optionalNumericEnv(name: string): number | undefined;
+export function optionalNumericEnv(name: string, defaultValue?: number): number | undefined {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return defaultValue;
+  const parsed = Number(raw);
+  if (Number.isNaN(parsed)) {
+    throw new Error(`invalid numeric env var: ${name}="${raw}"`);
+  }
+  return parsed;
 }
