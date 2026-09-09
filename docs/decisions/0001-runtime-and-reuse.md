@@ -441,6 +441,55 @@ recall-scoring harness (`scoreVerdict`/`computeRecall`) comparing produced verdi
 Swap for the real package once `ai-craft` publishes it; no other Phase 2 code depends on this
 module's internals beyond the `IncidentFixture`/`ScoredIncident` shapes.
 
+## 15. Phase 2 — `@ai-craft/agent-probe@1.0.0` ships broken (same defect class as §2), plus a
+    second, independent broken-workspace-dependency defect
+
+Found while building P2.14's `agent-probe-conversational.spec.ts` (dev-only dependency,
+pre-approved, no ADR needed for the dependency itself — this section documents the packaging
+fix, not a new dependency decision).
+
+**Defect 1 (same class as §2):** `@ai-craft/agent-probe@1.0.0`'s published `package.json`
+declares `main`/`types`/`exports` pointing at `./index.js`/`./index.d.ts`, but the published
+tarball ships no compiled output and no root-level shim at all — only raw `./src/*.ts` source.
+Confirmed via a real `import('@ai-craft/agent-probe')` attempt from `evals/`, which failed with
+`ERR_MODULE_NOT_FOUND` before this fix. Unlike §2's packages, this package also ships a
+`.gitignore` (`index.js` / `index.d.ts` / `index.d.ts.map`, unscoped — matching at any depth)
+that silently excludes not just a root shim but every nested compiled barrel file
+(`dist/adapters/index.js`, `dist/runner/index.js`, `dist/strategies/index.js`) from pnpm's
+patch-diff computation, which is a `.gitignore`-respecting diff; a first patch attempt that
+added only a root `index.js`/`index.d.ts` shim silently produced a patch missing those three
+nested barrels too, breaking `dist/index.js`'s own re-exports at runtime — caught before commit
+by running a real `import()` against the patched package rather than trusting a green `tsc
+--noEmit` alone (typecheck also does not catch a missing runtime file if `moduleResolution`
+does not fail on it, so this was a "verify by actually importing it, not just by typechecking
+it" case).
+
+**Decision:** `pnpm patch @ai-craft/agent-probe@1.0.0` — the same remediation as §2: compile
+`src/**/*.ts` locally with a standalone tsconfig equivalent to the package's own
+`tsconfig.lib.json` (`module: NodeNext`, `moduleResolution: nodenext`, `declaration: true`),
+delete the package's own `.gitignore` (so pnpm's patch-diff actually captures every compiled
+`index.js`/`index.d.ts`, nested or not), and add root-level `index.js`/`index.d.ts` shims
+re-exporting `./dist/index.js`. See `patches/@ai-craft__agent-probe@1.0.0.patch`.
+
+**Defect 2 (independent — not present in §2's two packages):**
+`@ai-craft/agent-probe@1.0.0`'s published `dependencies` field declares
+`"@ai-craft/agent-llm": "workspace:*"` and `"@ai-craft/agent-observer": "workspace:*"` verbatim
+— the `workspace:*` protocol was never rewritten to a real semver range at publish time (a
+separate, independent packaging bug from Defect 1, since it breaks pnpm's *resolution* step,
+before any patch can even apply). `pnpm install` fails immediately with
+`ERR_PNPM_WORKSPACE_PKG_NOT_FOUND` otherwise, since this workspace has no local packages named
+`@ai-craft/agent-llm`/`@ai-craft/agent-observer` (they are ordinary registry dependencies of
+`packages/core`, not workspace siblings). **Decision:** two `pnpm.overrides` entries in root
+`package.json` (`"@ai-craft/agent-probe>@ai-craft/agent-llm": "0.1.1"`,
+`"@ai-craft/agent-probe>@ai-craft/agent-observer": "0.1.0"`), pinning the dependency-scoped
+version to the same real, already-patched versions `packages/core` already depends on directly.
+An in-patch `package.json` edit alone cannot fix this, since pnpm's dependency *resolution* reads
+the registry's published metadata before any patch is applied — only the override mechanism
+(which participates in resolution itself) can.
+
+Temporary workaround for both defects — remove once `ai-craft` publishes a real build with a
+correctly-rewritten `dependencies` field.
+
 ## Objections raised at Phase 0
 
 None. All fixed decisions were verified consistent with the actual state of `../ai-craft` and

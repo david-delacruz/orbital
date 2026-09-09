@@ -17,6 +17,9 @@ patchedDependencies:
   '@ai-craft/agent-observer@0.1.0':
     hash: f0ea67b7cc0870d2cee016d38ffcf24fe9d4e13880ab95ddaaef116dfdbe2ec0
     path: patches/@ai-craft__agent-observer@0.1.0.patch
+  '@ai-craft/agent-probe@1.0.0':
+    hash: b1b8356297063a849fb1d8307ed9008e032c597986f35edb4bed31677e4b1484
+    path: patches/@ai-craft__agent-probe@1.0.0.patch
 
 importers:
 
@@ -55,7 +58,7 @@ importers:
     devDependencies:
       '@ai-craft/agent-probe':
         specifier: 1.0.0
-        version: 1.0.0(zod@4.5.4)
+        version: 1.0.0(patch_hash=b1b8356297063a849fb1d8307ed9008e032c597986f35edb4bed31677e4b1484)(zod@4.5.4)
 
   packages/core:
     dependencies:
@@ -1726,7 +1729,7 @@ snapshots:
 
   '@ai-craft/agent-observer@0.1.0(patch_hash=f0ea67b7cc0870d2cee016d38ffcf24fe9d4e13880ab95ddaaef116dfdbe2ec0)': {}
 
-  '@ai-craft/agent-probe@1.0.0(zod@4.5.4)':
+  '@ai-craft/agent-probe@1.0.0(patch_hash=b1b8356297063a849fb1d8307ed9008e032c597986f35edb4bed31677e4b1484)(zod@4.5.4)':
     dependencies:
       '@ai-craft/agent-llm': 0.1.1(patch_hash=55d6ce1e0ffb97e7a6a74a978488a4382aefecea9438928f3189b79eb1eb1d8f)(react@19.2.8)(ws@8.21.3)(zod@4.5.4)
       '@ai-craft/agent-observer': 0.1.0(patch_hash=f0ea67b7cc0870d2cee016d38ffcf24fe9d4e13880ab95ddaaef116dfdbe2ec0)

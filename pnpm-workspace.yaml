@@ -5,3 +5,4 @@ packages:
 patchedDependencies:
   '@ai-craft/agent-llm@0.1.1': patches/@ai-craft__agent-llm@0.1.1.patch
   '@ai-craft/agent-observer@0.1.0': patches/@ai-craft__agent-observer@0.1.0.patch
+  '@ai-craft/agent-probe@1.0.0': patches/@ai-craft__agent-probe@1.0.0.patch
