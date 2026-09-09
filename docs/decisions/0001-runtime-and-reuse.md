@@ -396,6 +396,24 @@ than treating a corrupt line as if it never existed. This would preserve `read()
 live-tailing tolerance (a torn write during a poll should not crash a dashboard) while closing
 the tamper-detection gap specifically inside `verifyChain()`'s stricter security contract.
 
+**Addendum (remediation pass, same phase):** the property test's mutation-position generator
+originally only enumerated bytes inside JSON string values, leaving digit characters of
+unquoted numeric literals (`confidence`, `investigationTrace.durationSeconds`,
+`investigationTrace.costEur`, `evidence[].rawFields.dstPort`) untested — a real gap between the
+test's claimed "every syntax-preserving single-byte mutation" scope and its actual coverage.
+Extended and verified empirically (`verdict-log.spec.ts`'s
+`numericLiteralDigitIndices()`/`partitionNumericLiteralIndices()`): mutating a digit in a
+numeric literal's fractional part, or the sole digit of a single-digit integer part, IS
+syntax-preserving and IS correctly caught by `verifyChain()` (`{valid: false}`) — confirmed by
+a passing test, not just inferred from `hash.ts` hashing the parsed object. Mutating the
+*leading* digit of a *multi-digit* integer part (e.g. the `4` in `durationSeconds: 41` or
+`rawFields.dstPort: 443`) turns it into an invalid leading-zero JSON token (`"01"`, `"043"`) —
+this is the SAME already-documented JSON-syntax-breaking-mutation gap above, triggered a
+different way, not a new category of gap. Pinned by a second dedicated test ("KNOWN GAP: a
+structural-JSON-breaking single-byte mutation of a numeric literal (leading-zero) is also
+skipped by `read()`, not flagged as invalid"). No new, previously-uncaught tamper-detection gap
+was found.
+
 ## Objections raised at Phase 0
 
 None. All fixed decisions were verified consistent with the actual state of `../ai-craft` and

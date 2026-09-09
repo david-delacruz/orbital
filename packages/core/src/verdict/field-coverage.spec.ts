@@ -73,6 +73,29 @@ describe('verdict-detail screen field coverage (docs/screens/verdict-detail-fiel
   for (const entry of SCREEN_FIELDS) {
     const sourceLabel = entry.source === 'plan_v1.md' ? ' [plan_v1.md-sourced, not on screen]' : '';
     test(`covers: ${entry.field}${sourceLabel}`, () => {
+      if (entry.field === 'timeline[].evidenceRef source label (joined via evidence[].id)') {
+        // Real join assertion (not tautological): every timeline entry with a
+        // non-empty evidenceRef must resolve against evidence[].id in the
+        // fixture, proving the join actually works against real data rather
+        // than just asserting a hardcoded description string is non-empty.
+        const entriesWithRef = vrd0142Fixture.timeline.filter((t) => t.evidenceRef);
+        expect(entriesWithRef.length).toBeGreaterThan(0); // sanity: fixture exercises the join
+        for (const timelineEntry of entriesWithRef) {
+          const matched = vrd0142Fixture.evidence.find((e) => e.id === timelineEntry.evidenceRef);
+          expect(matched).toBeDefined();
+          expect(matched?.source).toEqual(expect.any(String));
+        }
+        return;
+      }
+      if (entry.field === 'related[].timeAgo') {
+        // Real assertion (not tautological): issuedAt must be a non-empty,
+        // parseable timestamp a UI could actually derive a relative time from.
+        const issuedAt = vrd0142Fixture.relatedVerdicts[0]?.issuedAt;
+        expect(typeof issuedAt).toBe('string');
+        expect(issuedAt).not.toHaveLength(0);
+        expect(Number.isNaN(Date.parse(issuedAt!))).toBe(false);
+        return;
+      }
       if (entry.derived) {
         expect(entry.derived.length).toBeGreaterThan(0);
         return;

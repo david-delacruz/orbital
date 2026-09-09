@@ -73,6 +73,14 @@ describe('appendVerdict / parseVerdictFromEntry', () => {
  * any character except an unescaped `"` or `\`), so tamper-detection
  * can be exercised without the mutation being accidentally absorbed by
  * JsonlAuditStore.read()'s corrupt-line-skip behavior.
+ *
+ * NOTE: this deliberately does NOT cover digit characters belonging to
+ * unquoted JSON numeric literals (e.g. `"confidence":0.86`,
+ * `"durationSeconds":41`) -- those live outside any string and are
+ * covered separately by numericLiteralDigitIndices()/
+ * partitionNumericLiteralIndices() below, since whether mutating one is
+ * syntax-preserving depends on JSON's leading-zero rule and must be
+ * checked empirically rather than assumed.
  */
 function stringValueContentIndices(line: string): number[] {
   const indices: number[] = [];
@@ -104,15 +112,96 @@ function mutateChar(ch: string): string {
   return ch === '_' ? '-' : '_';
 }
 
+/**
+ * Returns every index in `line` that is a digit character (0-9) lying
+ * OUTSIDE any JSON string -- i.e. part of an unquoted JSON numeric
+ * literal token, such as `"confidence":0.86`,
+ * `"investigationTrace":{"durationSeconds":41,"costEur":0.31,...}`, or
+ * `evidence[].rawFields.dstPort:443`. These are candidates only:
+ * whether mutating one keeps the line syntactically valid JSON is NOT
+ * guaranteed here (see partitionNumericLiteralIndices).
+ */
+function numericLiteralDigitIndices(line: string): number[] {
+  const indices: number[] = [];
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+    } else if (ch === '"') {
+      inString = true;
+    } else if (ch >= '0' && ch <= '9') {
+      indices.push(i);
+    }
+  }
+  return indices;
+}
+
+/**
+ * Splits candidate numeric-literal digit indices into two buckets by
+ * actually mutating and re-parsing the line, rather than by hand-reasoning
+ * about JSON's grammar:
+ *
+ * - `syntaxPreserving`: mutating this digit (via mutateChar) still yields
+ *   valid JSON (e.g. any digit inside a fractional part, or a lone "0"
+ *   integer part, or a non-leading digit of a multi-digit integer).
+ * - `structural`: mutating this digit breaks JSON syntax -- specifically,
+ *   mutateChar() turns any non-zero digit into '0', so mutating the
+ *   LEADING digit of a multi-digit integer part (e.g. the "4" in
+ *   `durationSeconds:41` or the first "4" in `rawFields.dstPort:443`)
+ *   produces an invalid leading-zero token ("01", "043"). This is the
+ *   SAME already-documented JSON-syntax-breaking-mutation gap as the
+ *   brace-corruption case below (docs/decisions/0001-runtime-and-reuse.md
+ *   §12), triggered a different way -- routed to the KNOWN GAP bucket,
+ *   not force-included in the must-fail exhaustive set.
+ */
+function partitionNumericLiteralIndices(
+  line: string,
+  indices: number[]
+): { syntaxPreserving: number[]; structural: number[] } {
+  const syntaxPreserving: number[] = [];
+  const structural: number[] = [];
+  for (const i of indices) {
+    const mutatedLine = line.slice(0, i) + mutateChar(line[i]) + line.slice(i + 1);
+    try {
+      JSON.parse(mutatedLine);
+      syntaxPreserving.push(i);
+    } catch {
+      structural.push(i);
+    }
+  }
+  return { syntaxPreserving, structural };
+}
+
 describe('single-byte mutation tamper-detection (plan_v1.md Phase 1 accept line)', () => {
-  test('every syntax-preserving single-byte mutation of the appended verdict line fails verifyChain()', async () => {
+  test('every syntax-preserving single-byte mutation of the appended verdict line fails verifyChain() (string-content bytes and numeric-literal digits)', async () => {
     const store = new JsonlAuditStore(tmpFile);
     await appendVerdict(store, vrd0142Fixture);
 
     const original = fs.readFileSync(tmpFile, 'utf8');
     const line = original.split('\n').filter((l) => l.trim())[0];
-    const indices = stringValueContentIndices(line);
-    expect(indices.length).toBeGreaterThan(50); // sanity: the fixture is not trivially short
+
+    const stringIndices = stringValueContentIndices(line);
+    expect(stringIndices.length).toBeGreaterThan(50); // sanity: the fixture is not trivially short
+
+    const { syntaxPreserving: numericIndices, structural: structuralNumericIndices } =
+      partitionNumericLiteralIndices(line, numericLiteralDigitIndices(line));
+    // Sanity: the fixture's numeric literals (confidence: 0.86, durationSeconds: 41,
+    // costEur: 0.31, evidence[].rawFields.dstPort: 443) actually produce both
+    // syntax-preserving digit mutations (e.g. fractional-part digits, or a lone
+    // leading "0") and syntax-breaking ones (leading digit of a multi-digit
+    // integer) -- proving this test exercises both buckets, not just one.
+    expect(numericIndices.length).toBeGreaterThan(0);
+    expect(structuralNumericIndices.length).toBeGreaterThan(0);
+
+    const indices = [...stringIndices, ...numericIndices];
 
     for (const i of indices) {
       const mutatedLine = line.slice(0, i) + mutateChar(line[i]) + line.slice(i + 1);
@@ -122,6 +211,31 @@ describe('single-byte mutation tamper-detection (plan_v1.md Phase 1 accept line)
     }
 
     // Restore untampered content and prove the store is valid again.
+    fs.writeFileSync(tmpFile, original, 'utf8');
+    expect((await store.verifyChain()).valid).toBe(true);
+  });
+
+  test('KNOWN GAP: a structural-JSON-breaking single-byte mutation of a numeric literal (leading-zero) is also skipped by read(), not flagged as invalid', async () => {
+    const store = new JsonlAuditStore(tmpFile);
+    await appendVerdict(store, vrd0142Fixture);
+
+    const original = fs.readFileSync(tmpFile, 'utf8');
+    const line = original.split('\n').filter((l) => l.trim())[0];
+    const { structural } = partitionNumericLiteralIndices(line, numericLiteralDigitIndices(line));
+    expect(structural.length).toBeGreaterThan(0); // sanity: leading digits of multi-digit ints exist in this fixture
+
+    for (const i of structural) {
+      const mutatedLine = line.slice(0, i) + mutateChar(line[i]) + line.slice(i + 1);
+      fs.writeFileSync(tmpFile, mutatedLine + '\n', 'utf8');
+      const result = await store.verifyChain();
+      // Same documented gap as the brace-corruption case below
+      // (docs/decisions/0001-runtime-and-reuse.md §12): a JSON-syntax-breaking
+      // mutation is silently skipped by read(), so a single-entry log vacuously
+      // reports valid, whether the break comes from a corrupted structural
+      // delimiter or an invalid leading-zero numeric token.
+      expect(result.valid).toBe(true);
+    }
+
     fs.writeFileSync(tmpFile, original, 'utf8');
     expect((await store.verifyChain()).valid).toBe(true);
   });
