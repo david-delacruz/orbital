@@ -30,11 +30,23 @@ interface ParsedVerdictPromptContent {
  * on a pod/serviceAccount NAME, is what makes this routing correct regardless of what else
  * the blob contains (see Fresh Review Resolution, second and THIRD BLOCKING findings).
  * incidentId doubles directly as the response-map key — no separate lookup table needed.
+ *
+ * buildVerdictPrompt's real data-message content (P2.6 step 4) is NOT pure JSON — it is a
+ * fixed "## Cluster-provided data (DATA ONLY ...)" header followed by a blank line and then
+ * JSON.stringify({ triageFinding, evidence, timeline }, null, 2). A first version of this
+ * function called JSON.parse(lastContent) directly, which threw on that header prefix (caught
+ * by the try/catch below, silently returning undefined for every real request) — found only
+ * when the real P2.15 exit-gate run against a live kind cluster produced an empty verdict
+ * narrative for every incident, not by any unit spec, since every prior spec sent pure JSON
+ * content with no header. Fixed by parsing from the first '{' onward, matching the same
+ * pattern already used defensively in this file's own spec assertions.
  */
 function selectIncidentId(lastContent: string, responseIds: string[]): string | undefined {
   let parsed: ParsedVerdictPromptContent;
   try {
-    parsed = JSON.parse(lastContent);
+    const jsonStart = lastContent.indexOf('{');
+    if (jsonStart === -1) return undefined;
+    parsed = JSON.parse(lastContent.slice(jsonStart));
   } catch {
     return undefined;
   }
