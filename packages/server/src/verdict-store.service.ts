@@ -39,6 +39,17 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
   private lastSeq = 0;
   private pollTimer?: ReturnType<typeof setInterval>;
   private readonly listeners = new Set<(event: VerdictStoreEvent) => void>();
+  // REM-FIX HIGH: re-entrancy guard — a slow tick's async work can outlive
+  // this.pollIntervalMs, otherwise letting two poll() calls race on
+  // lastSeq/cache/order and double-emit the same verdict to subscribers.
+  private isPolling = false;
+  // REM-FIX HIGH: local, packages/server-only observability for corrupt/
+  // truncated trailing JSONL lines that JsonlAuditStore.read() (packages/core,
+  // ADR-accepted behavior, not modified here) already silently skips. This
+  // does not fix the underlying skip — it makes it visible for a future
+  // health endpoint / UI to surface.
+  private skippedEntryCount = 0;
+  private lastSkipAt: string | null = null;
 
   constructor(
     auditLogPath: string = process.env.ORBITAL_AUDIT_LOG_PATH ?? '/data/evidence.jsonl',
@@ -59,25 +70,47 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async poll(): Promise<void> {
-    let sawNew = false;
-    for await (const entry of this.store.read({ fromSeq: this.lastSeq + 1 })) {
-      this.lastSeq = entry.seq;
-      if (entry.tool !== 'verdict.append') continue;
-      let verdict: Verdict;
-      try {
-        verdict = parseVerdictFromEntry(entry);
-      } catch (err) {
-        console.error(`[server] skipping unparseable verdict entry seq=${entry.seq}:`, err);
-        continue;
+    // REM-FIX HIGH: bail out if a previous tick is still in flight instead
+    // of racing it on lastSeq/cache/order (see isPolling doc comment above).
+    if (this.isPolling) return;
+    this.isPolling = true;
+    try {
+      // REM-FIX HIGH: collect the distinct orbits touched by THIS tick's new
+      // entries and emit 'orbit-status' for each one, instead of hardcoding
+      // 'Workloads' — orchestrator-authored verdicts (e.g.
+      // buildInconclusiveVerdict() in packages/orchestrator/src/run.ts) tag
+      // their timeline entries orbit: 'Orchestrator', which was previously
+      // silently missed.
+      const touchedOrbits = new Set<string>();
+      for await (const entry of this.store.read({ fromSeq: this.lastSeq + 1 })) {
+        // REM-FIX HIGH: detect a gap in consecutive seq values — evidence
+        // that JsonlAuditStore.read() (packages/core) silently skipped a
+        // corrupt/truncated line between the previous entry we saw and this
+        // one.
+        if (entry.seq > this.lastSeq + 1) {
+          this.skippedEntryCount += entry.seq - this.lastSeq - 1;
+          this.lastSkipAt = new Date().toISOString();
+        }
+        this.lastSeq = entry.seq;
+        if (entry.tool !== 'verdict.append') continue;
+        let verdict: Verdict;
+        try {
+          verdict = parseVerdictFromEntry(entry);
+        } catch (err) {
+          console.error(`[server] skipping unparseable verdict entry seq=${entry.seq}:`, err);
+          continue;
+        }
+        if (!this.cache.has(verdict.id)) this.order.unshift(verdict.id);
+        this.cache.set(verdict.id, verdict);
+        for (const timelineEntry of verdict.timeline) touchedOrbits.add(timelineEntry.orbit);
+        for (const listener of this.listeners) listener({ type: 'verdict', verdict });
       }
-      if (!this.cache.has(verdict.id)) this.order.unshift(verdict.id);
-      this.cache.set(verdict.id, verdict);
-      sawNew = true;
-      for (const listener of this.listeners) listener({ type: 'verdict', verdict });
-    }
-    if (sawNew) {
-      const status = deriveOrbitStatus(this.list(), 'Workloads');
-      for (const listener of this.listeners) listener({ type: 'orbit-status', status });
+      for (const orbitName of touchedOrbits) {
+        const status = deriveOrbitStatus(this.list(), orbitName);
+        for (const listener of this.listeners) listener({ type: 'orbit-status', status });
+      }
+    } finally {
+      this.isPolling = false;
     }
   }
 
@@ -96,5 +129,18 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
   subscribe(fn: (event: VerdictStoreEvent) => void): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
+  }
+
+  /** Count of AuditEntry seq values silently skipped by JsonlAuditStore.read()
+   *  (corrupt/truncated lines) since this service started. Observability
+   *  only — does not fix the underlying skip. */
+  getSkippedEntryCount(): number {
+    return this.skippedEntryCount;
+  }
+
+  /** ISO 8601 timestamp of the most recent detected seq gap, or null if none
+   *  has been observed yet. */
+  getLastSkipAt(): string | null {
+    return this.lastSkipAt;
   }
 }

@@ -90,4 +90,92 @@ describe('VerdictStoreService', () => {
     expect(events).toContain('orbit-status');
     unsubscribe();
   });
+
+  test('poll() emits an orbit-status event for every distinct orbit touched this tick, not just Workloads', async () => {
+    await store.onModuleInit();
+    const writer = new JsonlAuditStore(auditLogPath);
+    const events: Array<{ type: string; status?: { orbitName: string; status: string; findingSummary: string } }> = [];
+    const unsubscribe = store.subscribe((e) => events.push(e as typeof events[number]));
+
+    // Mirrors packages/orchestrator/src/run.ts buildInconclusiveVerdict(), which tags its
+    // own timeline entry orbit: 'Orchestrator'.
+    await appendVerdict(
+      writer,
+      makeVerdict({
+        id: 'VRD-ORCH-1',
+        title: 'budget halt',
+        timeline: [{ time: '00:00', orbit: 'Orchestrator', summary: 'budget', detail: 'Investigation halted: budget' }],
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 150)); // > 1 poll interval (50ms)
+
+    const orbitStatusEvents = events.filter((e) => e.type === 'orbit-status');
+    expect(orbitStatusEvents).toHaveLength(1);
+    expect(orbitStatusEvents[0].status).toEqual({
+      orbitName: 'Orchestrator',
+      status: 'has-finding',
+      findingSummary: 'budget halt',
+    });
+    unsubscribe();
+  });
+
+  test('overlapping poll ticks do not double-emit the same verdict', async () => {
+    const writer = new JsonlAuditStore(auditLogPath);
+    store = new VerdictStoreService(auditLogPath, 20); // interval shorter than the read delay below
+    await store.onModuleInit(); // completes fast — file is empty, no entries yet
+
+    // Now make the underlying file read artificially slow (100ms) — longer
+    // than the 20ms poll interval — so several interval ticks fire and
+    // (pre-fix) run poll() concurrently before the first tick's read()
+    // finishes.
+    const originalReadFile = fs.promises.readFile;
+    const readFileSpy = vi
+      .spyOn(fs.promises, 'readFile')
+      .mockImplementation(async (...args: Parameters<typeof fs.promises.readFile>) => {
+        await new Promise((r) => setTimeout(r, 100));
+        return (originalReadFile as (...a: unknown[]) => unknown)(...args) as ReturnType<typeof fs.promises.readFile>;
+      });
+
+    try {
+      const events: Array<{ type: string; verdict?: { id: string } }> = [];
+      const unsubscribe = store.subscribe((e) => events.push(e as typeof events[number]));
+
+      await appendVerdict(writer, makeVerdict({ id: 'VRD-RACE-1' }));
+      // Several 20ms ticks fire while each read() is still 100ms out, giving
+      // multiple concurrent, unguarded poll() calls a chance to all observe
+      // the same not-yet-advanced lastSeq and all process VRD-RACE-1.
+      await new Promise((r) => setTimeout(r, 400));
+      unsubscribe();
+
+      const raceVerdictEvents = events.filter((e) => e.type === 'verdict' && e.verdict?.id === 'VRD-RACE-1');
+      expect(raceVerdictEvents).toHaveLength(1);
+    } finally {
+      readFileSpy.mockRestore();
+    }
+  });
+
+  test('poll() detects a seq gap in read() entries and increments skippedEntryCount', async () => {
+    // Manually construct raw AuditEntry lines with seq 1, 2, then 5 —
+    // simulating that entries 3-4 were silently skipped by JsonlAuditStore's
+    // own pre-existing corrupt-line handling.
+    const rawEntries = [1, 2, 5].map((seq) => ({
+      seq,
+      hash: `hash-${seq}`,
+      prevHash: seq === 1 ? 'GENESIS' : `hash-${seq - 1}`,
+      timestamp: '2026-09-09T00:00:00.000Z',
+      actor: 'orbital-orchestrator',
+      tool: 'verdict.append',
+      args: { verdict: makeVerdict({ id: `VRD-SEQ-${seq}` }) },
+      decision: 'log',
+    }));
+    fs.writeFileSync(auditLogPath, rawEntries.map((e) => JSON.stringify(e)).join('\n') + '\n', 'utf8');
+
+    expect(store.getSkippedEntryCount()).toBe(0);
+    expect(store.getLastSkipAt()).toBeNull();
+
+    await store.onModuleInit();
+
+    expect(store.getSkippedEntryCount()).toBe(2); // entries seq=3 and seq=4 were missing
+    expect(store.getLastSkipAt()).not.toBeNull();
+  });
 });
