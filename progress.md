@@ -42,8 +42,17 @@ delivery) plus the Phase 3 real-cluster exit gate in `evals/`:
   excluding the Phase 3 integration spec from the default include glob (kind-only, run via
   `vitest.integration.config.ts`) and guarding the cleanup.
 
-No REM-FIX remediation cycle (as a separate phase) was triggered this BUILD — all issues found
-during P3.0–P3.7 were fixed inline, in the same phase, before moving on (listed above per phase).
+This BUILD had 7 REM-FIX cycles across 6 phases, each followed by a re-review + re-hunt cycle
+confirming the fix before that phase's own exit-gate verification ran:
+1. P3.0 — missing `pnpm-lock.yaml` commit (CRITICAL, hunter-found).
+2. P3.2 — missing commit + 2 documentation comments (CRITICAL + 2 MEDIUM).
+3. P3.3 — `correlation.ts` dedup key missing the `image` field (HIGH, silent data-loss risk).
+4. P3.4 — Slack text-injection risk (unescaped mrkdwn) + dropped `fetch` error cause (2 HIGH).
+5. P3.6 — unguarded `appendVerdict()` causing silent mid-tick skip (HIGH, root-caused in `run.ts`).
+6. P3.7 — missing `vitest.config.ts` exclude entry breaking default `pnpm test` (CRITICAL).
+
+The circuit breaker tripped at the 5th cycle (P3.3's); the router asked the user for an explicit
+checkpoint before continuing, and the user reviewed the history and approved continuing.
 
 **Verified (commands + results, this session, run fresh in order):**
 ```
