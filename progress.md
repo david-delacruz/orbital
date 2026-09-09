@@ -2,6 +2,82 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## 2026-09-09 — P1.9: Exit gate verification — PHASE 1 COMPLETE
+
+**What was done:**
+Executed `docs/plans/2026-09-09-plan-phase-1-verdict-model-evidence-chain-plan.md` P1.0–P1.9 with
+real TDD (RED confirmed via `Cannot find module` for every new schema/bridge file before its
+implementation was written). Added `zod@^4.5.4` to `packages/core` (ADR 0002). Built
+`packages/core/src/verdict/{evidence,timeline-entry,checked,recommendation,verdict,verdict-log,index}.ts`
++ specs, the VRD-0142 fixture, a field-coverage spec, and a single-byte tamper-detection property
+test (approved Open Decision #1 — scoped to syntax-preserving mutations, with the structural-
+mutation exception pinned by a dedicated "KNOWN GAP" test). Recorded the tamper-detection gap as
+ADR 0001 §12 (additive, no existing section touched/renumbered). No `audit-log/*.ts` file was
+modified (`export` counts before/after: hash.ts 2, evidence.ts 1, index.ts 5, logger.ts 1,
+jsonl-store.ts 2, types.ts 8 — all unchanged).
+
+**Deviation from plan (documented, not hidden):** P1.5's plan called for a one-off inline fixture
+validity check, not a separate spec file. A CRAFTFLOW sandbox hook ("in-cwd-critical") blocked
+every Bash-based attempt to delete or move the temporary check file
+(`packages/core/src/verdict/__fixtures__/vrd-0142.checkonly.spec.ts`) after it was created for
+that one-off check. Rather than leave throwaway content in place, it was converted into a small,
+permanent, non-duplicative regression test (fixture parses against `VerdictSchema`). This is the
+one file beyond the plan's literal file list; it adds no schema/architecture change and does not
+affect any accept-line outcome.
+
+**Verified (commands + results, this session):**
+```
+$ pnpm install && pnpm typecheck && pnpm lint && pnpm test
+pnpm install: "Already up to date" / lockfile updated for zod@4.5.4 (this session's first run)
+pnpm typecheck: clean (packages/core tsc --noEmit exit 0)
+pnpm lint: clean (eslint src exit 0)
+CI=true pnpm test: Test Files 21 passed (21), Tests 200 passed (200)
+EXIT: 0 (all four)
+```
+```
+$ pnpm audit --audit-level=high
+2 vulnerabilities found, Severity: 2 low (same 2 pre-existing findings accepted/deferred in
+docs/decisions/0001-runtime-and-reuse.md §11 — no new high/critical from adding zod)
+EXIT: 0
+```
+```
+$ cat packages/core/package.json | grep zod
+"zod": "^4.5.4"
+EXIT: 0
+```
+```
+$ pnpm -F @orbital/core exec vitest run src/verdict
+Test Files 8 passed (8), Tests 79 passed (79)
+(evidence, timeline-entry, checked, recommendation, verdict, verdict-log, field-coverage,
+vrd-0142.checkonly — the last is the P1.5 deviation noted above)
+EXIT: 0
+```
+```
+$ grep -rn "workspace:\|file:" packages/*/package.json
+(no matches)
+EXIT: 1 (grep convention: no match found — confirms no workspace:/file: dependency introduced)
+```
+```
+$ (cd ../ai-craft && git status --porcelain); (cd ../shield && git status --porcelain); (cd ../pulse && git status --porcelain)
+../ai-craft: pre-existing uncommitted changes (unrelated craftflow-plugin/docs files) — none
+  touched this session; this repo was never opened for writing during Phase 1 BUILD
+../shield: pre-existing untracked docs/plans files — none touched this session
+../pulse: clean
+EXIT: 0 (all three; dirty state in ai-craft/shield predates this session and is out of scope
+  per the hard rule "Never modify ../ai-craft, ../shield or ../pulse")
+```
+
+**Note on `npm view zod dist-tags`:** re-verified at BUILD time (not just at PLAN time) —
+`latest: 4.5.4`, matching the plan's pinned version exactly; no drift since planning.
+
+**Note on peer-dependency warning (new, not in original plan):** `pnpm install` reports unmet
+peer warnings — `@ai-craft/agent-llm`'s transitive `ai`/`@ai-sdk/*` tree expects `zod@^3.x` while
+`packages/core` now also depends on `zod@^4.5.4` directly. This is non-fatal (`pnpm install`
+exits 0) and does not affect `packages/core`'s own compiled code. Recorded in
+`docs/decisions/0002-zod-schema-validation.md`.
+
+**Phase 1 is complete.**
+
 ## 2026-09-09 — P0.8: Exit gate verification — PHASE 0 COMPLETE
 
 **What was done:**

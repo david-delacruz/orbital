@@ -367,6 +367,35 @@ alongside the other `@ai-craft/agent-llm` version-currency items in this ADR, no
 **Result:** `pnpm audit --audit-level=high` exit 0 — Phase 0's exit gate is satisfied. Plain
 `pnpm audit` (no threshold) still reports 2 low findings, documented above as accepted/deferred.
 
+## 12. Phase 1 finding — `JsonlAuditStore.read()`'s corrupt-line-skip weakens tamper detection
+for JSON-syntax-breaking mutations
+
+`plan_v1.md`'s Phase 1 accept line ("any single-byte mutation of the evidence log fails
+`verify()`") does not hold universally against the already-built `JsonlAuditStore`: a
+single-byte mutation that breaks JSON syntax (e.g. corrupting the entry's opening `{`) causes
+`read()`'s `try { JSON.parse(line) } catch { ...; continue; }` block (added in Phase 0 for
+live-log-tailing resilience against a torn write) to silently skip that line. For a
+single-entry log, this makes `verifyChain()` return `{valid: true}` vacuously rather than
+`{valid: false}`. Confirmed and pinned with a dedicated test
+(`packages/core/src/verdict/verdict-log.spec.ts`, "KNOWN GAP: a structural-JSON-breaking
+single-byte mutation is skipped by read(), not flagged as invalid").
+
+**Decision (approved as this plan's Open Decision #1, prior to BUILD reaching this step):**
+not fixed in Phase 1 — `audit-log/jsonl-store.ts` is explicitly out of scope to modify this
+phase (Phase 1's task constraints: "Phase 1 does not touch audit-log/*.ts except to consume
+them"). Phase 1's property test is scoped to syntax-preserving single-byte mutations
+(exhaustive over that space) instead, which covers realistic tampering (changing a value's
+content) even though it does not cover syntax-destroying tampering. This narrowing was
+presented to and approved by the user/router before BUILD executed P1.6 — it was not decided
+unilaterally by this plan (see the Phase 1 plan's "Open Decisions" section).
+
+**Recommended follow-up (not decided here):** a future phase could change `verifyChain()` to
+track "lines read" vs. "entries successfully parsed and chain-verified" and report
+`{valid: false, brokenAt: <first unparseable line's position>}` on any discrepancy, rather
+than treating a corrupt line as if it never existed. This would preserve `read()`'s
+live-tailing tolerance (a torn write during a poll should not crash a dashboard) while closing
+the tamper-detection gap specifically inside `verifyChain()`'s stricter security contract.
+
 ## Objections raised at Phase 0
 
 None. All fixed decisions were verified consistent with the actual state of `../ai-craft` and
