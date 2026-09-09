@@ -4,7 +4,7 @@ export default defineConfig({
   test: {
     globals: true,
     include: ['src/**/*.spec.ts'],
-    exclude: ['**/node_modules/**', 'src/exit-gate.integration.spec.ts'],
+    exclude: ['**/node_modules/**', 'src/*.integration.spec.ts'],
     environment: 'node',
   },
 });

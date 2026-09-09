@@ -52,8 +52,16 @@ describe('Phase 3 exit gate — real kind cluster', () => {
 
   afterAll(async () => { for (const fn of cleanupFns) await fn(); });
 
+  function cleanupAuditLog(auditLogPath: string) {
+    cleanupFns.push(async () => {
+      fs.rmSync(auditLogPath, { force: true });
+      fs.rmSync(`${auditLogPath}.lock`, { force: true });
+    });
+  }
+
   test('one run over the planted incidents yields one verdict per incident (no duplicates), delivered to a fake Slack endpoint', async () => {
     const auditLogPath = path.join(os.tmpdir(), `orbital-phase3-exit-gate-${Date.now()}.jsonl`);
+    cleanupAuditLog(auditLogPath);
     const store = new JsonlAuditStore(auditLogPath);
     const localStub = await startLocalTriageStub(LOCAL_TRIAGE_STUB_RESPONSES);
     const byoStub = await startByoVerdictStub(BYO_VERDICT_STUB_RESPONSES);
@@ -95,13 +103,11 @@ describe('Phase 3 exit gate — real kind cluster', () => {
       return verdict ? scoreVerdict(verdict, fixture) : { incidentId: fixture.incidentId, matched: false, reasons: ['no delivered verdict found'] };
     });
     console.log('Phase 3 exit-gate recall (smoke check):', computeRecall(scored), JSON.stringify(scored, null, 2));
-
-    fs.rmSync(auditLogPath, { force: true });
-    fs.rmSync(`${auditLogPath}.lock`, { force: true });
   }, 60_000);
 
   test('a run whose budget is exhausted ends with Inconclusive verdicts, not a crash', async () => {
     const auditLogPath = path.join(os.tmpdir(), `orbital-phase3-exit-gate-budget-${Date.now()}.jsonl`);
+    cleanupAuditLog(auditLogPath);
     const store = new JsonlAuditStore(auditLogPath);
     const localStub = await startLocalTriageStub(LOCAL_TRIAGE_STUB_RESPONSES);
     const byoStub = await startByoVerdictStub(BYO_VERDICT_STUB_RESPONSES);
@@ -122,13 +128,11 @@ describe('Phase 3 exit gate — real kind cluster', () => {
     expect(result.inconclusive.every((i) => i.reason === 'budget')).toBe(true);
     const chainResult = await store.verifyChain();
     expect(chainResult.valid).toBe(true); // every Inconclusive verdict still went through appendVerdict()
-
-    fs.rmSync(auditLogPath, { force: true });
-    fs.rmSync(`${auditLogPath}.lock`, { force: true });
   }, 60_000);
 
   test('cost per run is reported in the Prometheus exporter', async () => {
     const auditLogPath = path.join(os.tmpdir(), `orbital-phase3-exit-gate-cost-${Date.now()}.jsonl`);
+    cleanupAuditLog(auditLogPath);
     const store = new JsonlAuditStore(auditLogPath);
     const localStub = await startLocalTriageStub(LOCAL_TRIAGE_STUB_RESPONSES);
     const byoStub = await startByoVerdictStub(BYO_VERDICT_STUB_RESPONSES);
@@ -157,8 +161,5 @@ describe('Phase 3 exit gate — real kind cluster', () => {
     const costValues = costLines.map((line) => Number(line.split(' ').pop()));
     expect(costValues.some((v) => Number.isFinite(v) && v > 0)).toBe(true);
     expect(result.totalCostUsd).toBeGreaterThanOrEqual(0);
-
-    fs.rmSync(auditLogPath, { force: true });
-    fs.rmSync(`${auditLogPath}.lock`, { force: true });
   }, 60_000);
 });
