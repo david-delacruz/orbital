@@ -1,0 +1,5 @@
+apiVersion: v2
+name: orbital
+description: Read-only AI agents in orbit around one Kubernetes cluster, correlated into verdicts.
+version: 0.1.0
+appVersion: "0.1.0"

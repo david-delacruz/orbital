@@ -1,0 +1,43 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-orchestrator-egress
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "orbital.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: orchestrator
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {{ .Values.network.dns.namespaceSelector | toYaml | nindent 14 }}
+          podSelector:
+            matchLabels: {{ .Values.network.dns.podSelector | toYaml | nindent 14 }}
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - ipBlock: { cidr: {{ .Values.network.kubernetesServiceCIDR | quote }} }
+      ports:
+        - { protocol: TCP, port: 443 }
+        - { protocol: TCP, port: 6443 }
+    {{- if .Values.models.local.networkPolicy.podSelector }}
+    - to:
+        - namespaceSelector:
+            matchLabels: {{ .Values.models.local.networkPolicy.namespaceSelector | toYaml | nindent 14 }}
+          podSelector:
+            matchLabels: {{ .Values.models.local.networkPolicy.podSelector | toYaml | nindent 14 }}
+      ports:
+        - { protocol: TCP, port: {{ .Values.models.local.networkPolicy.port }} }
+    {{- end }}
+    {{- if .Values.models.byo.networkPolicy.podSelector }}
+    - to:
+        - namespaceSelector:
+            matchLabels: {{ .Values.models.byo.networkPolicy.namespaceSelector | toYaml | nindent 14 }}
+          podSelector:
+            matchLabels: {{ .Values.models.byo.networkPolicy.podSelector | toYaml | nindent 14 }}
+      ports:
+        - { protocol: TCP, port: {{ .Values.models.byo.networkPolicy.port }} }
+    {{- end }}

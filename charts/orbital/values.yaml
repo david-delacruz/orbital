@@ -1,0 +1,50 @@
+namespace:
+  watch: ""  # namespace the workloads orbit reads from; "" = .Release.Namespace
+
+image:
+  repository: orbital-orchestrator-server
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+orchestrator:
+  scheduleIntervalMs: 60000
+  maxUsdPerRun: 5
+  prometheusPort: 9090
+
+server:
+  port: 3000
+
+models:
+  local:
+    baseUrl: ""
+    model: "local-triage"
+    apiKey: "stub"
+    networkPolicy:
+      podSelector: {}
+      namespaceSelector: {}
+      port: 80
+  byo:
+    baseUrl: ""
+    model: "byo-verdict"
+    apiKey: "stub"
+    fallback: "fail"
+    networkPolicy:
+      podSelector: {}
+      namespaceSelector: {}
+      port: 80
+
+policy: {}
+
+delivery:
+  slack:
+    webhookUrl: ""
+  webhook:
+    url: ""
+
+network:
+  kubernetesServiceCIDR: "10.96.0.1/32"
+  dns:
+    namespaceSelector:
+      kubernetes.io/metadata.name: kube-system
+    podSelector:
+      k8s-app: kube-dns
