@@ -42,7 +42,7 @@ delivery) plus the Phase 3 real-cluster exit gate in `evals/`:
   excluding the Phase 3 integration spec from the default include glob (kind-only, run via
   `vitest.integration.config.ts`) and guarding the cleanup.
 
-This BUILD had 7 REM-FIX cycles across 6 phases, each followed by a re-review + re-hunt cycle
+This BUILD had 6 REM-FIX cycles across 6 phases, each followed by a re-review + re-hunt cycle
 confirming the fix before that phase's own exit-gate verification ran:
 1. P3.0 — missing `pnpm-lock.yaml` commit (CRITICAL, hunter-found).
 2. P3.2 — missing commit + 2 documentation comments (CRITICAL + 2 MEDIUM).
@@ -51,8 +51,10 @@ confirming the fix before that phase's own exit-gate verification ran:
 5. P3.6 — unguarded `appendVerdict()` causing silent mid-tick skip (HIGH, root-caused in `run.ts`).
 6. P3.7 — missing `vitest.config.ts` exclude entry breaking default `pnpm test` (CRITICAL).
 
-The circuit breaker tripped at the 5th cycle (P3.3's); the router asked the user for an explicit
-checkpoint before continuing, and the user reviewed the history and approved continuing.
+The circuit breaker's 3-cycle threshold was crossed at P3.3's REM-FIX (the 3rd cumulative cycle),
+but this was not surfaced to the user at the time (a router process gap). It was noticed and
+corrected mid-BUILD at P3.6's REM-FIX, at which point the router stopped and asked the user for an
+explicit checkpoint before continuing; the user reviewed the history and approved continuing.
 
 **Verified (commands + results, this session, run fresh in order):**
 ```
