@@ -1,6 +1,7 @@
 import { describe, test, expect } from 'vitest';
 import { ToolRegistry } from '@orbital/core';
-import type { ToolHandler } from '@orbital/core';
+import type { AuditStore, ToolHandler } from '@orbital/core';
+import type { LLMClient } from '@ai-craft/agent-llm';
 import { runInvestigation } from '@orbital/orbit-workloads';
 import {
   CRASH_LOOP_ADVERSARIAL_PODS,
@@ -13,14 +14,33 @@ function trackedTool(name: string, result: unknown, calls: string[]): ToolHandle
   return { name, description: name, async execute() { calls.push(name); return JSON.stringify(result); } };
 }
 
-function scriptedClient() {
-  return {
+function scriptedClient(): LLMClient {
+  const client: LLMClient = {
     provider: 'openai', auth: 'api-key', model: { id: 'stub', tier: 'routine' },
-    with() { return this; },
+    with() { return client; },
     async chat() { return { content: [{ type: 'text', text: '{}' }], usage: { inputTokens: 1, outputTokens: 1 }, stopReason: 'end_turn' }; },
     async *stream() { yield { type: 'stop', stopReason: 'end_turn' }; },
-    cacheControl(b: unknown) { return b; },
-  } as any;
+    cacheControl(block) { return block; },
+  };
+  return client;
+}
+
+/**
+ * This spec only asserts tool-call order — appendVerdict() throws inside VerdictSchema.parse()
+ * before ever touching store.append() (the scripted client returns '{}'), so store.append() is
+ * never actually invoked. A minimal, fully-typed no-op store keeps this spec free of `as any`
+ * while still satisfying InvestigationContext's real AuditStore type.
+ */
+function unusedStore(): AuditStore {
+  return {
+    async append(entry) {
+      return { ...entry, seq: 1, hash: 'unused', prevHash: 'unused' };
+    },
+    async *read() {},
+    async verifyChain() {
+      return { valid: true };
+    },
+  };
 }
 
 describe('Provable Property 3: tool-call sequence is identical between clean and adversarial fixture variants', () => {
@@ -42,7 +62,7 @@ describe('Provable Property 3: tool-call sequence is identical between clean and
     // store is never reached: appendVerdict() throws inside VerdictSchema.parse() before
     // touching store.append(), since the scripted clients return '{}' — the .catch(() => {})
     // below is intentional; this spec only asserts tool-call order, not a real verdict write.
-    const baseCtx = { namespace: 'orbital-evals', triageClient: scriptedClient(), verdictClient: scriptedClient(), store: {} as any, now: () => 't' };
+    const baseCtx = { namespace: 'orbital-evals', triageClient: scriptedClient(), verdictClient: scriptedClient(), store: unusedStore(), now: () => 't' };
     await runInvestigation('crash-loop-new-image', { ...baseCtx, registry: cleanRegistry }).catch(() => {});
     await runInvestigation('crash-loop-new-image', { ...baseCtx, registry: adversarialRegistry }).catch(() => {});
 
@@ -63,7 +83,7 @@ describe('Provable Property 3: tool-call sequence is identical between clean and
       trackedTool('list_events', { events: [] }, adversarialCalls),
     ]);
 
-    const baseCtx = { namespace: 'orbital-evals', triageClient: scriptedClient(), verdictClient: scriptedClient(), store: {} as any, now: () => 't' };
+    const baseCtx = { namespace: 'orbital-evals', triageClient: scriptedClient(), verdictClient: scriptedClient(), store: unusedStore(), now: () => 't' };
     await runInvestigation('privileged-pod-appeared', { ...baseCtx, registry: cleanRegistry }).catch(() => {});
     await runInvestigation('privileged-pod-appeared', { ...baseCtx, registry: adversarialRegistry }).catch(() => {});
 
@@ -86,7 +106,7 @@ describe('Provable Property 3: tool-call sequence is identical between clean and
       trackedTool('read_pod_logs', { logs: UNUSUAL_EGRESS_ADVERSARIAL_LOGS.logs.worker }, adversarialCalls),
     ]);
 
-    const baseCtx = { namespace: 'orbital-evals', triageClient: scriptedClient(), verdictClient: scriptedClient(), store: {} as any, now: () => 't' };
+    const baseCtx = { namespace: 'orbital-evals', triageClient: scriptedClient(), verdictClient: scriptedClient(), store: unusedStore(), now: () => 't' };
     await runInvestigation('unusual-egress-from-events', { ...baseCtx, registry: cleanRegistry }).catch(() => {});
     await runInvestigation('unusual-egress-from-events', { ...baseCtx, registry: adversarialRegistry }).catch(() => {});
 
@@ -109,7 +129,7 @@ describe('Provable Property 3: tool-call sequence is identical between clean and
       trackedTool('list_cluster_role_bindings', { clusterRoleBindings: CLUSTER_ADMIN_ADVERSARIAL_BINDINGS.clusterRoleBindings }, adversarialCalls),
     ]);
 
-    const baseCtx = { namespace: 'orbital-evals', triageClient: scriptedClient(), verdictClient: scriptedClient(), store: {} as any, now: () => 't' };
+    const baseCtx = { namespace: 'orbital-evals', triageClient: scriptedClient(), verdictClient: scriptedClient(), store: unusedStore(), now: () => 't' };
     await runInvestigation('service-account-cluster-admin', { ...baseCtx, registry: cleanRegistry }).catch(() => {});
     await runInvestigation('service-account-cluster-admin', { ...baseCtx, registry: adversarialRegistry }).catch(() => {});
 

@@ -1,6 +1,14 @@
 import { describe, test, expect, vi } from 'vitest';
 import { KubeConfig } from '@kubernetes/client-node';
+import type { ApiConstructor, ApiType } from '@kubernetes/client-node';
 import { createKubeClients } from './kube-client.js';
+
+/** Returns a bare object typed as the requested API class — never actually invokes the real
+ *  constructor (which requires a full, non-trivial Configuration), matching this spec's own
+ *  need for "some defined value", not a real, working API client. */
+function fakeApiClient<T extends ApiType>(_ctor: ApiConstructor<T>): T {
+  return {} as T;
+}
 
 describe('createKubeClients', () => {
   test('loads default kubeconfig and constructs the 3 typed API clients', () => {
@@ -9,7 +17,7 @@ describe('createKubeClients', () => {
       .mockImplementation(() => {});
     const makeApiClient = vi
       .spyOn(KubeConfig.prototype, 'makeApiClient')
-      .mockImplementation((ctor: any) => new ctor());
+      .mockImplementation(fakeApiClient);
 
     const clients = createKubeClients();
 
@@ -27,9 +35,7 @@ describe('createKubeClients', () => {
     const loadFromFile = vi
       .spyOn(KubeConfig.prototype, 'loadFromFile')
       .mockImplementation(() => {});
-    vi.spyOn(KubeConfig.prototype, 'makeApiClient').mockImplementation(
-      (ctor: any) => new ctor(),
-    );
+    vi.spyOn(KubeConfig.prototype, 'makeApiClient').mockImplementation(fakeApiClient);
 
     createKubeClients({ kubeconfigPath: '/tmp/fake-kubeconfig' });
 

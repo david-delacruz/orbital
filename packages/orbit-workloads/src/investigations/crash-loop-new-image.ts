@@ -15,7 +15,7 @@ export async function investigateCrashLoopNewImage(ctx: InvestigationContext): P
 
   const clusterData = { pods: JSON.parse(podsRaw), deployments: JSON.parse(deploymentsRaw), events: JSON.parse(eventsRaw) };
 
-  const triageResp = await ctx.triageClient.chat({ messages: buildTriagePrompt(clusterData) as any });
+  const triageResp = await ctx.triageClient.chat({ messages: buildTriagePrompt(clusterData) });
   const triageText = triageResp.content.find((c) => c.type === 'text')?.text ?? '{}';
   const triage = TriageFindingSchema.parse(JSON.parse(triageText));
 
@@ -37,7 +37,7 @@ export async function investigateCrashLoopNewImage(ctx: InvestigationContext): P
   }];
   const timeline = [{ time: now, orbit: 'Workloads' as const, summary: triage.summary, detail: triage.summary, evidenceRef: 'E1' }];
 
-  const verdictResp = await ctx.verdictClient.chat({ messages: buildVerdictPrompt(triage, evidence, timeline) as any });
+  const verdictResp = await ctx.verdictClient.chat({ messages: buildVerdictPrompt(triage, evidence, timeline) });
   const verdictText = verdictResp.content.find((c) => c.type === 'text')?.text ?? '{}';
   const narrative = JSON.parse(verdictText);
 

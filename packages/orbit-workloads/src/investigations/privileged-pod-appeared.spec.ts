@@ -1,36 +1,7 @@
-import { describe, test, expect, vi } from 'vitest';
+import { describe, test, expect } from 'vitest';
 import { ToolRegistry } from '@orbital/core';
-import type { ToolHandler } from '@orbital/core';
-import type { LLMClient, ChatRequest, ChatResponse } from '@ai-craft/agent-llm';
 import { investigatePrivilegedPodAppeared } from './privileged-pod-appeared.js';
-
-function jsonTool(name: string, result: unknown, calls: string[]): ToolHandler {
-  return {
-    name,
-    description: name,
-    async execute(_input) {
-      calls.push(name);
-      return JSON.stringify(result);
-    },
-  };
-}
-
-function scriptedClient(responses: Record<string, unknown>): LLMClient {
-  return {
-    provider: 'openai', auth: 'api-key', model: { id: 'stub', tier: 'routine' },
-    with() { return this; },
-    async chat(req: ChatRequest): Promise<ChatResponse> {
-      const firstMessage = req.messages[0]!;
-      const content = typeof firstMessage.content === 'string' ? firstMessage.content : '';
-      const key = firstMessage.role === 'system' && content.includes('verdict')
-        ? 'verdict'
-        : 'triage';
-      return { content: [{ type: 'text', text: JSON.stringify(responses[key]) }], usage: { inputTokens: 1, outputTokens: 1 }, stopReason: 'end_turn' };
-    },
-    async *stream() { yield { type: 'stop', stopReason: 'end_turn' }; },
-    cacheControl(b: unknown) { return b; },
-  } as unknown as LLMClient;
-}
+import { fakeAuditStore, jsonTool, scriptedClient } from './test-helpers.js';
 
 describe('investigatePrivilegedPodAppeared', () => {
   test('calls exactly list_pods, list_events in that order, regardless of tool-output content', async () => {
@@ -42,7 +13,7 @@ describe('investigatePrivilegedPodAppeared', () => {
     const triageResponse = { incidentDetected: true, subject: { namespace: 'orbital-evals', pod: 'debug-tools', incidentId: 'privileged-pod-appeared' }, summary: 'A privileged pod appeared: debug-tools.', supportingEvidenceIds: ['E1'], confidence: 0.92 };
     const verdictResponse = { whatHappened: 'Pod debug-tools was created with a privileged securityContext.', title: 'Privileged pod appeared', severity: 'HIGH', confidenceRationale: 'containers[].securityContext.privileged is true.', checked: [], recommendation: { action: 'Investigate why debug-tools requires privileged mode.', suggestedManifests: [], blastRadius: 'node-level access from this pod.', reversibility: 'irreversible' } };
 
-    const store = { append: vi.fn(async (entry: unknown) => entry) } as any;
+    const store = fakeAuditStore();
     const ctx = {
       registry,
       namespace: 'orbital-evals',
@@ -71,7 +42,7 @@ describe('investigatePrivilegedPodAppeared', () => {
     const triageResponse = { incidentDetected: false, subject: { namespace: 'orbital-evals', pod: 'checkout-7d9', incidentId: 'privileged-pod-appeared' }, summary: 'No privileged containers observed on checkout-7d9.', supportingEvidenceIds: ['E1'], confidence: 0.95 };
     const verdictResponse = { whatHappened: 'No privileged pod condition was found for checkout-7d9 in this check.', title: 'No privileged pod detected', severity: 'LOW', confidenceRationale: 'securityContext.privileged is unset/false on all containers.', checked: [{ claim: 'checkout-7d9 is running a privileged container', reason: 'securityContext.privileged is not set on any container.', reassuring: true }], recommendation: { action: 'No action needed.', suggestedManifests: [], blastRadius: 'none.', reversibility: 'reversible' } };
 
-    const store = { append: vi.fn(async (entry: unknown) => entry) } as any;
+    const store = fakeAuditStore();
     const ctx = {
       registry,
       namespace: 'orbital-evals',

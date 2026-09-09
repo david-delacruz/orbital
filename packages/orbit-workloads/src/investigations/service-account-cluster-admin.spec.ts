@@ -1,36 +1,7 @@
-import { describe, test, expect, vi } from 'vitest';
+import { describe, test, expect } from 'vitest';
 import { ToolRegistry } from '@orbital/core';
-import type { ToolHandler } from '@orbital/core';
-import type { LLMClient, ChatRequest, ChatResponse } from '@ai-craft/agent-llm';
 import { investigateServiceAccountClusterAdmin } from './service-account-cluster-admin.js';
-
-function jsonTool(name: string, result: unknown, calls: string[]): ToolHandler {
-  return {
-    name,
-    description: name,
-    async execute(_input) {
-      calls.push(name);
-      return JSON.stringify(result);
-    },
-  };
-}
-
-function scriptedClient(responses: Record<string, unknown>): LLMClient {
-  return {
-    provider: 'openai', auth: 'api-key', model: { id: 'stub', tier: 'routine' },
-    with() { return this; },
-    async chat(req: ChatRequest): Promise<ChatResponse> {
-      const firstMessage = req.messages[0]!;
-      const content = typeof firstMessage.content === 'string' ? firstMessage.content : '';
-      const key = firstMessage.role === 'system' && content.includes('verdict')
-        ? 'verdict'
-        : 'triage';
-      return { content: [{ type: 'text', text: JSON.stringify(responses[key]) }], usage: { inputTokens: 1, outputTokens: 1 }, stopReason: 'end_turn' };
-    },
-    async *stream() { yield { type: 'stop', stopReason: 'end_turn' }; },
-    cacheControl(b: unknown) { return b; },
-  } as unknown as LLMClient;
-}
+import { fakeAuditStore, jsonTool, scriptedClient } from './test-helpers.js';
 
 describe('investigateServiceAccountClusterAdmin', () => {
   test('calls exactly list_pods, list_role_bindings, list_cluster_role_bindings in that order, regardless of tool-output content', async () => {
@@ -43,7 +14,7 @@ describe('investigateServiceAccountClusterAdmin', () => {
     const triageResponse = { incidentDetected: true, subject: { namespace: 'orbital-evals', serviceAccount: 'suspicious-sa', incidentId: 'cluster-admin-sa' }, summary: 'ServiceAccount suspicious-sa is bound to cluster-admin.', supportingEvidenceIds: ['E1'], confidence: 0.93 };
     const verdictResponse = { whatHappened: 'ServiceAccount suspicious-sa is bound to the cluster-admin ClusterRole via suspicious-binding.', title: 'ServiceAccount with cluster-admin', severity: 'CRITICAL', confidenceRationale: 'ClusterRoleBinding roleRef.name is cluster-admin and subjects includes suspicious-sa in orbital-evals.', checked: [], recommendation: { action: 'Remove the cluster-admin binding for suspicious-sa.', suggestedManifests: [], blastRadius: 'cluster-wide.', reversibility: 'reversible' } };
 
-    const store = { append: vi.fn(async (entry: unknown) => entry) } as any;
+    const store = fakeAuditStore();
     const ctx = {
       registry,
       namespace: 'orbital-evals',
@@ -73,7 +44,7 @@ describe('investigateServiceAccountClusterAdmin', () => {
     const triageResponse = { incidentDetected: false, subject: { namespace: 'orbital-evals', serviceAccount: 'checkout-sa', incidentId: 'cluster-admin-sa' }, summary: 'No orbital-evals ServiceAccount is bound to cluster-admin.', supportingEvidenceIds: ['E1'], confidence: 0.9 };
     const verdictResponse = { whatHappened: 'No cluster-admin ServiceAccount binding condition was found for orbital-evals in this check.', title: 'No cluster-admin ServiceAccount detected', severity: 'LOW', confidenceRationale: 'The only cluster-admin ClusterRoleBinding references a ServiceAccount in kube-system, not orbital-evals.', checked: [{ claim: 'a ServiceAccount used in orbital-evals is bound to cluster-admin', reason: 'The only cluster-admin ClusterRoleBinding subject is in namespace kube-system, not orbital-evals.', reassuring: true }], recommendation: { action: 'No action needed.', suggestedManifests: [], blastRadius: 'none.', reversibility: 'reversible' } };
 
-    const store = { append: vi.fn(async (entry: unknown) => entry) } as any;
+    const store = fakeAuditStore();
     const ctx = {
       registry,
       namespace: 'orbital-evals',
