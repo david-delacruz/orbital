@@ -1,0 +1,13 @@
+import { defineConfig } from 'vitest/config';
+
+// Explicit second config for the real kind-cluster exit-gate spec (P2.15) — excluded from
+// evals/vitest.config.ts's default `pnpm test` include (CI never has a kind cluster; see that
+// file's own `exclude` entry). This config runs ONLY the integration spec, on demand, via
+// `pnpm -F evals exec vitest run --config vitest.integration.config.ts`.
+export default defineConfig({
+  test: {
+    globals: true,
+    include: ['src/exit-gate.integration.spec.ts'],
+    environment: 'node',
+  },
+});

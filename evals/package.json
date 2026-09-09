@@ -13,6 +13,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@ai-craft/agent-llm": "0.1.1",
     "@orbital/core": "workspace:*",
     "@orbital/orbit-workloads": "workspace:*",
     "zod": "^4.5.4"
