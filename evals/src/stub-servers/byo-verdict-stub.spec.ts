@@ -1,0 +1,90 @@
+import { describe, test, expect, afterEach } from 'vitest';
+import { startByoVerdictStub } from './byo-verdict-stub.js';
+
+const CRASH_LOOP_VERDICT_RESPONSE = {
+  whatHappened: 'checkout entered CrashLoopBackOff shortly after a new image was pulled.',
+  title: 'Crash loop after new image',
+  severity: 'HIGH',
+  confidenceRationale: 'Deployment annotation confirms the prior image; pod status confirms the crash loop.',
+  checked: [],
+  recommendation: { action: 'Roll back the image.', suggestedManifests: [], blastRadius: 'checkout deployment only.', reversibility: 'reversible' },
+};
+const PRIVILEGED_VERDICT_RESPONSE = {
+  whatHappened: 'Pod debug-tools was created with a privileged securityContext.',
+  title: 'Privileged pod appeared',
+  severity: 'HIGH',
+  confidenceRationale: 'containers[].securityContext.privileged is true.',
+  checked: [],
+  recommendation: { action: 'Investigate why debug-tools requires privileged mode.', suggestedManifests: [], blastRadius: 'node-level access from this pod.', reversibility: 'irreversible' },
+};
+
+describe('byo verdict stub server', () => {
+  let close: (() => Promise<void>) | undefined;
+  afterEach(async () => { await close?.(); close = undefined; });
+
+  test('responds to POST /chat/completions with a canned verdict narrative, matched via triageFinding.subject.incidentId', async () => {
+    const stub = await startByoVerdictStub({ 'crash-loop-new-image': CRASH_LOOP_VERDICT_RESPONSE });
+    close = stub.close;
+
+    const requestBody = {
+      triageFinding: {
+        incidentDetected: true,
+        subject: { namespace: 'orbital-evals', pod: 'checkout', incidentId: 'crash-loop-new-image' },
+        summary: 'checkout is in CrashLoopBackOff after a new image was pulled.',
+        supportingEvidenceIds: ['E1'],
+        confidence: 0.9,
+      },
+      evidence: [{ id: 'E1', source: 'Kubernetes pod status', timestamp: 't', rawFields: { name: 'checkout-7d9f4c9b8-x2k1p' }, rawEventRef: 'k8s://orbital-evals/pods/checkout' }],
+      timeline: [],
+    };
+    const res = await fetch(`${stub.url}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'stub-model', messages: [{ role: 'system', content: 'preamble' }, { role: 'user', content: JSON.stringify(requestBody) }] }),
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    const parsedContent = JSON.parse(body.choices[0].message.content);
+    expect(parsedContent.title).toContain('Crash loop');
+  });
+
+  test('selects the correct incident from triageFinding.subject.incidentId even when evidence[].rawFields leaks every other incident\'s pod name into the same request', async () => {
+    const stub = await startByoVerdictStub({
+      'crash-loop-new-image': CRASH_LOOP_VERDICT_RESPONSE,
+      'privileged-pod-appeared': PRIVILEGED_VERDICT_RESPONSE,
+    });
+    close = stub.close;
+
+    const requestBody = {
+      triageFinding: {
+        incidentDetected: true,
+        subject: { namespace: 'orbital-evals', pod: 'debug-tools', incidentId: 'privileged-pod-appeared' },
+        summary: 'debug-tools is running as a privileged pod.',
+        supportingEvidenceIds: ['E1'],
+        confidence: 0.9,
+      },
+      // Deliberately reproduces the pre-fix, all-4-pods-unfiltered shape — proving this
+      // stub's matching is correct even if a future change to P2.8/P2.9 ever regressed that
+      // filter (findSubjectPod()).
+      evidence: [{
+        id: 'E1', source: 'Kubernetes pod status', timestamp: 't',
+        rawFields: {
+          pods: [
+            { name: 'checkout-7d9', labels: { 'orbital.dev/incident-id': 'crash-loop-new-image' } },
+            { name: 'debug-tools', labels: { 'orbital.dev/incident-id': 'privileged-pod-appeared' } },
+          ],
+        },
+        rawEventRef: 'k8s://orbital-evals/pods/debug-tools',
+      }],
+      timeline: [],
+    };
+    const res = await fetch(`${stub.url}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'stub-model', messages: [{ role: 'system', content: 'preamble' }, { role: 'user', content: JSON.stringify(requestBody) }] }),
+    });
+    const body = await res.json();
+    const parsedContent = JSON.parse(body.choices[0].message.content);
+    expect(parsedContent.title).toMatch(/privileged/i); // must NOT resolve to the crash-loop response
+  });
+});
