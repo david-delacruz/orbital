@@ -150,6 +150,7 @@ async function main(): Promise<void> {
     runInitialAndSchedule(intervalMs, workloadsRunConfig, undefined, retention, sharedSweepState),
     runInitialAndSchedule(intervalMs, networkRunConfig, undefined, retention, sharedSweepState),
   );
+  exitIfBothOrbitsFailed(workloadsHandle, networkHandle);
 
   const shutdown = (signal: string): void => {
     console.log(`[orchestrator] received ${signal}, stopping scheduler`);
@@ -236,6 +237,40 @@ export async function startOrbits(
     workloadsHandle: workloadsResult.status === 'fulfilled' ? workloadsResult.value : undefined,
     networkHandle: networkResult.status === 'fulfilled' ? networkResult.value : undefined,
   };
+}
+
+/**
+ * REM-FIX CRITICAL (3rd re-hunt, correlated both-orbits-fail blind spot): startOrbits() isolates
+ * failure between the two orbit loops -- a single rejecting call never tears down the other,
+ * already-started orbit's handle (see startOrbits()'s own doc comment). But both of main()'s
+ * runInitialAndSchedule() calls share the SAME default heartbeatPath (both pass
+ * `heartbeatPath: undefined`, falling through to the same ORBITAL_HEARTBEAT_PATH/
+ * DEFAULT_HEARTBEAT_PATH), so a single underlying cause -- e.g. a filesystem failure on that
+ * shared path -- is a plausible correlated cause that can make BOTH runInitialAndSchedule()
+ * promises reject simultaneously, not just one. If that happens, startOrbits() returns
+ * { workloadsHandle: undefined, networkHandle: undefined }: without this check, main() would log
+ * two error lines and then proceed past that point to register signal handlers and return
+ * normally -- the process stays alive indefinitely (the Prometheus /metrics listener keeps the
+ * event loop alive) doing ZERO orbit work, with no immediate crash to trigger a faster pod
+ * restart. Detection would then depend entirely on the heartbeat going stale and the Kubernetes
+ * liveness probe eventually restarting the pod -- real, but much slower than a direct signal.
+ *
+ * This intentionally does NOT change the "one succeeds, one fails" case -- a partial start
+ * (either handle defined) keeps running exactly as startOrbits() already handles it; this check
+ * fires only when BOTH handles are undefined. Extracted as its own exported function so this
+ * all-or-nothing exit condition has a direct unit test (main()'s own body stays untestable in
+ * isolation, per this file's existing header caveat).
+ */
+export function exitIfBothOrbitsFailed(
+  workloadsHandle: SchedulerHandle | undefined,
+  networkHandle: SchedulerHandle | undefined,
+): void {
+  if (workloadsHandle === undefined && networkHandle === undefined) {
+    console.error(
+      '[orchestrator] FATAL: both workloads and network orbits failed to start -- no scheduler is running, exiting',
+    );
+    process.exit(1);
+  }
 }
 
 /**

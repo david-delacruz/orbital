@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as runModule from './run.js';
 import * as schedulerModule from './scheduler.js';
-import { runInitialAndSchedule, stopSchedulers, startOrbits } from './main.js';
+import { runInitialAndSchedule, stopSchedulers, startOrbits, exitIfBothOrbitsFailed } from './main.js';
 
 // ---------------------------------------------------------------------------
 // REM-FIX CRITICAL (regression from 44fcdb5's readinessProbe fix): the heartbeat file was
@@ -247,5 +247,79 @@ describe('stopSchedulers', () => {
 
     expect(firstStop).toHaveBeenCalledTimes(1);
     expect(secondStop).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// REM-FIX CRITICAL (3rd re-hunt after 2 prior REM-FIXes, correlated both-orbits-fail blind
+// spot): startOrbits() correctly isolates failure between the two orbit loops -- a single
+// rejecting call never tears down the other, already-started orbit (see the 'startOrbits'
+// describe block above). But both main()'s runInitialAndSchedule() calls share the SAME
+// default heartbeatPath, so a single underlying cause (e.g. a shared-path filesystem failure)
+// is a plausible correlated cause that can make BOTH calls reject simultaneously. When that
+// happens, startOrbits() returns { workloadsHandle: undefined, networkHandle: undefined } --
+// without this check, main() would log two error lines and then proceed to register signal
+// handlers and return normally, leaving the process alive (the Prometheus /metrics listener
+// keeps the event loop open) with ZERO schedulers running and no immediate crash signal.
+// exitIfBothOrbitsFailed() gives the container orchestrator an unambiguous, immediate restart
+// signal instead of waiting on heartbeat staleness + the K8s liveness probe. It intentionally
+// leaves the "one succeeds, one fails" case untouched -- a partial start keeps running.
+// ---------------------------------------------------------------------------
+describe('exitIfBothOrbitsFailed', () => {
+  let heartbeatPath: string;
+
+  afterEach(() => {
+    fs.rmSync(heartbeatPath, { force: true });
+    vi.restoreAllMocks();
+  });
+
+  test('calls process.exit(1) when both orbit-startup calls reject (correlated failure)', async () => {
+    heartbeatPath = path.join(os.tmpdir(), `orbital-main-heartbeat-test-bothfail-${Date.now()}-${Math.random()}`);
+
+    const runResult: runModule.RunResult = {
+      runId: 'r', delivered: [], inconclusive: [], totalCostUsd: 0, prometheusPort: 0, deliveryFailures: [],
+    };
+    vi.spyOn(runModule, 'triggerRun').mockResolvedValue(runResult);
+    // Both orbit-startup calls' startScheduler() throws -- simulating the correlated,
+    // shared-cause failure described above (each runInitialAndSchedule() call rejects
+    // independently, but from the same underlying root cause).
+    vi.spyOn(schedulerModule, 'startScheduler').mockImplementation(() => {
+      throw new Error('shared heartbeat path filesystem failure');
+    });
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+
+    const { workloadsHandle, networkHandle } = await startOrbits(
+      runInitialAndSchedule(60_000, {} as never, heartbeatPath),
+      runInitialAndSchedule(60_000, {} as never, heartbeatPath),
+    );
+
+    exitIfBothOrbitsFailed(workloadsHandle, networkHandle);
+
+    expect(processExitSpy).toHaveBeenCalledTimes(1);
+    expect(processExitSpy).toHaveBeenCalledWith(1);
+    expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('both'));
+  });
+
+  test('does NOT call process.exit() when only one orbit fails (partial start keeps running, unchanged)', () => {
+    const processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    heartbeatPath = path.join(os.tmpdir(), `orbital-main-heartbeat-test-bothfail-partial-${Date.now()}-${Math.random()}`);
+    fs.writeFileSync(heartbeatPath, '');
+    const healthyHandle = { stop: vi.fn() };
+
+    exitIfBothOrbitsFailed(healthyHandle, undefined);
+    exitIfBothOrbitsFailed(undefined, healthyHandle);
+
+    expect(processExitSpy).not.toHaveBeenCalled();
+  });
+
+  test('does NOT call process.exit() when both orbits start successfully', () => {
+    const processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    heartbeatPath = path.join(os.tmpdir(), `orbital-main-heartbeat-test-bothfail-ok-${Date.now()}-${Math.random()}`);
+    fs.writeFileSync(heartbeatPath, '');
+
+    exitIfBothOrbitsFailed({ stop: vi.fn() }, { stop: vi.fn() });
+
+    expect(processExitSpy).not.toHaveBeenCalled();
   });
 });
