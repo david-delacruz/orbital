@@ -1,7 +1,8 @@
 import { describe, test, expect } from 'vitest';
 import { ALL_INVESTIGATION_KINDS } from '@orbital/orbit-workloads';
 import { ALL_NETWORK_INVESTIGATION_KINDS } from '@orbital/orbit-network';
-import { WORKLOADS_ORBIT, NETWORK_ORBIT } from './orbit-registry.js';
+import { ALL_IDENTITY_INVESTIGATION_KINDS } from '@orbital/orbit-identity';
+import { WORKLOADS_ORBIT, NETWORK_ORBIT, IDENTITY_ORBIT } from './orbit-registry.js';
 
 describe('WORKLOADS_ORBIT', () => {
   test('exposes kind "workloads" and all 4 investigation kinds', () => {
@@ -14,5 +15,12 @@ describe('NETWORK_ORBIT', () => {
   test('exposes kind "network" and all network investigation kinds', () => {
     expect(NETWORK_ORBIT.kind).toBe('network');
     expect(NETWORK_ORBIT.investigationKinds).toEqual(ALL_NETWORK_INVESTIGATION_KINDS);
+  });
+});
+
+describe('IDENTITY_ORBIT', () => {
+  test('exposes kind "identity" and all identity investigation kinds', () => {
+    expect(IDENTITY_ORBIT.kind).toBe('identity');
+    expect(IDENTITY_ORBIT.investigationKinds).toEqual(ALL_IDENTITY_INVESTIGATION_KINDS);
   });
 });

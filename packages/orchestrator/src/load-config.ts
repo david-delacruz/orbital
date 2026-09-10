@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import { PolicyArtifactSchema, type PolicyArtifact } from '@orbital/core';
 import { WORKLOADS_POLICY } from '@orbital/orbit-workloads';
 import { NETWORK_POLICY } from '@orbital/orbit-network';
+import { IDENTITY_POLICY } from '@orbital/orbit-identity';
 
 /** Reads the ConfigMap-mounted, values.yaml-derived policy.json (Durable Decision 5). An
  *  unset path, a missing file, or an empty `{}` (the chart's own "unconfigured" default) all
@@ -37,6 +38,25 @@ export function loadNetworkPolicyArtifact(policyPath: string | undefined): Polic
   }
   const parsed = JSON.parse(raw) as Record<string, unknown>;
   if (Object.keys(parsed).length === 0) return NETWORK_POLICY;
+  // Validate at the load boundary — see PolicyArtifactSchema's doc comment for why an
+  // unchecked cast here is a silent, fail-closed-forever security bug, not just a type gap.
+  return PolicyArtifactSchema.parse(parsed) as PolicyArtifact;
+}
+
+/** Phase 3 (identity orbit): identical body to loadNetworkPolicyArtifact() above, but falling
+ *  back to IDENTITY_POLICY instead of NETWORK_POLICY. A 3rd copy-paste, matching the
+ *  already-established 2-copy pattern -- not a new convention. */
+export function loadIdentityPolicyArtifact(policyPath: string | undefined): PolicyArtifact {
+  if (!policyPath) return IDENTITY_POLICY;
+  let raw: string;
+  try {
+    raw = fs.readFileSync(policyPath, 'utf8');
+  } catch (err) {
+    console.warn(`[orchestrator] identity policy file "${policyPath}" not readable, falling back to IDENTITY_POLICY:`, err);
+    return IDENTITY_POLICY;
+  }
+  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  if (Object.keys(parsed).length === 0) return IDENTITY_POLICY;
   // Validate at the load boundary — see PolicyArtifactSchema's doc comment for why an
   // unchecked cast here is a silent, fail-closed-forever security bug, not just a type gap.
   return PolicyArtifactSchema.parse(parsed) as PolicyArtifact;

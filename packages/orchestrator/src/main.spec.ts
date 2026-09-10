@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as runModule from './run.js';
 import * as schedulerModule from './scheduler.js';
-import { runInitialAndSchedule, stopSchedulers, startOrbits, exitIfBothOrbitsFailed } from './main.js';
+import { runInitialAndSchedule, stopSchedulers, startOrbits, exitIfAllOrbitsFailed } from './main.js';
 
 // ---------------------------------------------------------------------------
 // REM-FIX CRITICAL (regression from 44fcdb5's readinessProbe fix): the heartbeat file was
@@ -87,7 +87,7 @@ describe('runInitialAndSchedule', () => {
   // invoked twice, concurrently, in the same process, with two distinct RunConfigs, and each
   // call independently drives its own triggerRun()/startScheduler() invocation.
   // ---------------------------------------------------------------------------
-  test('supports two concurrent independent calls, each driving its own triggerRun()/startScheduler() invocation for its own RunConfig', async () => {
+  test('supports three concurrent independent calls, each driving its own triggerRun()/startScheduler() invocation for its own RunConfig', async () => {
     heartbeatPath = path.join(os.tmpdir(), `orbital-main-heartbeat-test-concurrent-${Date.now()}-${Math.random()}`);
 
     const runResult: runModule.RunResult = {
@@ -98,16 +98,19 @@ describe('runInitialAndSchedule', () => {
 
     const workloadsRunConfig = { orbit: { kind: 'workloads' } } as unknown as runModule.RunConfig;
     const networkRunConfig = { orbit: { kind: 'network' } } as unknown as runModule.RunConfig;
+    const identityRunConfig = { orbit: { kind: 'identity' } } as unknown as runModule.RunConfig;
 
     await Promise.all([
       runInitialAndSchedule(60_000, workloadsRunConfig, heartbeatPath),
       runInitialAndSchedule(60_000, networkRunConfig, heartbeatPath),
+      runInitialAndSchedule(60_000, identityRunConfig, heartbeatPath),
     ]);
 
-    expect(triggerRunSpy).toHaveBeenCalledTimes(2);
+    expect(triggerRunSpy).toHaveBeenCalledTimes(3);
     expect(triggerRunSpy).toHaveBeenCalledWith(workloadsRunConfig);
     expect(triggerRunSpy).toHaveBeenCalledWith(networkRunConfig);
-    expect(schedulerSpy).toHaveBeenCalledTimes(2);
+    expect(triggerRunSpy).toHaveBeenCalledWith(identityRunConfig);
+    expect(schedulerSpy).toHaveBeenCalledTimes(3);
   });
 
   // ---------------------------------------------------------------------------
@@ -152,17 +155,19 @@ describe('startOrbits', () => {
     vi.restoreAllMocks();
   });
 
-  test('isolates failure between two runInitialAndSchedule() calls: a rejecting call does not tear down the other orbit\'s already-started scheduler, and does not kill the process', async () => {
+  test('isolates failure between three runInitialAndSchedule() calls: a rejecting identity-orbit call does not tear down the other two already-started orbits\' schedulers, and does not kill the process', async () => {
     heartbeatPath = path.join(os.tmpdir(), `orbital-main-heartbeat-test-startorbits-${Date.now()}-${Math.random()}`);
 
     const runResult: runModule.RunResult = {
       runId: 'r', delivered: [], inconclusive: [], totalCostUsd: 0, prometheusPort: 0, deliveryFailures: [],
     };
-    const healthyHandle = { stop: vi.fn() };
+    const healthyWorkloadsHandle = { stop: vi.fn() };
+    const healthyNetworkHandle = { stop: vi.fn() };
     const triggerRunSpy = vi.spyOn(runModule, 'triggerRun').mockResolvedValue(runResult);
     const schedulerSpy = vi.spyOn(schedulerModule, 'startScheduler')
-      .mockReturnValueOnce(healthyHandle)
-      .mockImplementationOnce(() => { throw new Error('network scheduler boom'); });
+      .mockReturnValueOnce(healthyWorkloadsHandle)
+      .mockReturnValueOnce(healthyNetworkHandle)
+      .mockImplementationOnce(() => { throw new Error('identity scheduler boom'); });
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
       throw new Error('process.exit should not have been called');
@@ -170,22 +175,26 @@ describe('startOrbits', () => {
 
     const workloadsPromise = runInitialAndSchedule(60_000, {} as never, heartbeatPath);
     const networkPromise = runInitialAndSchedule(60_000, {} as never, heartbeatPath);
+    const identityPromise = runInitialAndSchedule(60_000, {} as never, heartbeatPath);
 
-    const result = await startOrbits(workloadsPromise, networkPromise);
+    const result = await startOrbits(workloadsPromise, networkPromise, identityPromise);
 
-    // Both orbits' startup was actually attempted (triggerRun/startScheduler each invoked twice).
-    expect(triggerRunSpy).toHaveBeenCalledTimes(2);
-    expect(schedulerSpy).toHaveBeenCalledTimes(2);
+    // All three orbits' startup was actually attempted (triggerRun/startScheduler each invoked
+    // three times).
+    expect(triggerRunSpy).toHaveBeenCalledTimes(3);
+    expect(schedulerSpy).toHaveBeenCalledTimes(3);
 
-    // The healthy orbit's handle is returned and was NOT torn down as a side effect of the other
-    // orbit's rejection.
-    expect(result.workloadsHandle).toBe(healthyHandle);
-    expect(healthyHandle.stop).not.toHaveBeenCalled();
+    // The two healthy orbits' handles are returned and were NOT torn down as a side effect of
+    // the third orbit's rejection.
+    expect(result.workloadsHandle).toBe(healthyWorkloadsHandle);
+    expect(healthyWorkloadsHandle.stop).not.toHaveBeenCalled();
+    expect(result.networkHandle).toBe(healthyNetworkHandle);
+    expect(healthyNetworkHandle.stop).not.toHaveBeenCalled();
 
     // The failed orbit's handle is absent, and its failure was logged, naming which orbit failed.
-    expect(result.networkHandle).toBeUndefined();
+    expect(result.identityHandle).toBeUndefined();
     expect(consoleErrorSpy).toHaveBeenCalledWith(
-      expect.stringContaining('network'),
+      expect.stringContaining('identity'),
       expect.any(Error),
     );
 
@@ -193,7 +202,7 @@ describe('startOrbits', () => {
     expect(processExitSpy).not.toHaveBeenCalled();
   });
 
-  test('returns both handles when neither orbit rejects', async () => {
+  test('returns all three handles when none reject', async () => {
     heartbeatPath = path.join(os.tmpdir(), `orbital-main-heartbeat-test-startorbits-ok-${Date.now()}-${Math.random()}`);
 
     const runResult: runModule.RunResult = {
@@ -201,18 +210,22 @@ describe('startOrbits', () => {
     };
     const workloadsHandle = { stop: vi.fn() };
     const networkHandle = { stop: vi.fn() };
+    const identityHandle = { stop: vi.fn() };
     vi.spyOn(runModule, 'triggerRun').mockResolvedValue(runResult);
     vi.spyOn(schedulerModule, 'startScheduler')
       .mockReturnValueOnce(workloadsHandle)
-      .mockReturnValueOnce(networkHandle);
+      .mockReturnValueOnce(networkHandle)
+      .mockReturnValueOnce(identityHandle);
 
     const result = await startOrbits(
+      runInitialAndSchedule(60_000, {} as never, heartbeatPath),
       runInitialAndSchedule(60_000, {} as never, heartbeatPath),
       runInitialAndSchedule(60_000, {} as never, heartbeatPath),
     );
 
     expect(result.workloadsHandle).toBe(workloadsHandle);
     expect(result.networkHandle).toBe(networkHandle);
+    expect(result.identityHandle).toBe(identityHandle);
   });
 });
 
@@ -227,26 +240,30 @@ describe('startOrbits', () => {
 describe('stopSchedulers', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  test('still calls the second handle\'s stop() even when the first handle\'s stop() throws', () => {
+  test('still calls the second AND third handles\' stop() even when the first handle\'s stop() throws', () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const throwingStop = vi.fn(() => { throw new Error('boom'); });
     const secondStop = vi.fn();
+    const thirdStop = vi.fn();
 
-    stopSchedulers({ stop: throwingStop }, { stop: secondStop });
+    stopSchedulers({ stop: throwingStop }, { stop: secondStop }, { stop: thirdStop });
 
     expect(throwingStop).toHaveBeenCalledTimes(1);
     expect(secondStop).toHaveBeenCalledTimes(1);
+    expect(thirdStop).toHaveBeenCalledTimes(1);
     expect(consoleSpy).toHaveBeenCalled();
   });
 
-  test('calls both stop() functions normally when neither throws', () => {
+  test('calls all three stop() functions normally when none throw', () => {
     const firstStop = vi.fn();
     const secondStop = vi.fn();
+    const thirdStop = vi.fn();
 
-    stopSchedulers({ stop: firstStop }, { stop: secondStop });
+    stopSchedulers({ stop: firstStop }, { stop: secondStop }, { stop: thirdStop });
 
     expect(firstStop).toHaveBeenCalledTimes(1);
     expect(secondStop).toHaveBeenCalledTimes(1);
+    expect(thirdStop).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -265,7 +282,7 @@ describe('stopSchedulers', () => {
 // signal instead of waiting on heartbeat staleness + the K8s liveness probe. It intentionally
 // leaves the "one succeeds, one fails" case untouched -- a partial start keeps running.
 // ---------------------------------------------------------------------------
-describe('exitIfBothOrbitsFailed', () => {
+describe('exitIfAllOrbitsFailed', () => {
   let heartbeatPath: string;
 
   afterEach(() => {
@@ -273,14 +290,14 @@ describe('exitIfBothOrbitsFailed', () => {
     vi.restoreAllMocks();
   });
 
-  test('calls process.exit(1) when both orbit-startup calls reject (correlated failure)', async () => {
-    heartbeatPath = path.join(os.tmpdir(), `orbital-main-heartbeat-test-bothfail-${Date.now()}-${Math.random()}`);
+  test('calls process.exit(1) when all three orbit-startup calls reject (correlated failure)', async () => {
+    heartbeatPath = path.join(os.tmpdir(), `orbital-main-heartbeat-test-allfail-${Date.now()}-${Math.random()}`);
 
     const runResult: runModule.RunResult = {
       runId: 'r', delivered: [], inconclusive: [], totalCostUsd: 0, prometheusPort: 0, deliveryFailures: [],
     };
     vi.spyOn(runModule, 'triggerRun').mockResolvedValue(runResult);
-    // Both orbit-startup calls' startScheduler() throws -- simulating the correlated,
+    // All three orbit-startup calls' startScheduler() throws -- simulating the correlated,
     // shared-cause failure described above (each runInitialAndSchedule() call rejects
     // independently, but from the same underlying root cause).
     vi.spyOn(schedulerModule, 'startScheduler').mockImplementation(() => {
@@ -289,36 +306,51 @@ describe('exitIfBothOrbitsFailed', () => {
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
 
-    const { workloadsHandle, networkHandle } = await startOrbits(
+    const { workloadsHandle, networkHandle, identityHandle } = await startOrbits(
+      runInitialAndSchedule(60_000, {} as never, heartbeatPath),
       runInitialAndSchedule(60_000, {} as never, heartbeatPath),
       runInitialAndSchedule(60_000, {} as never, heartbeatPath),
     );
 
-    exitIfBothOrbitsFailed(workloadsHandle, networkHandle);
+    exitIfAllOrbitsFailed(workloadsHandle, networkHandle, identityHandle);
 
     expect(processExitSpy).toHaveBeenCalledTimes(1);
     expect(processExitSpy).toHaveBeenCalledWith(1);
-    expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('both'));
+    expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('all'));
   });
 
-  test('does NOT call process.exit() when only one orbit fails (partial start keeps running, unchanged)', () => {
+  test('does NOT call process.exit() when only one of three orbits fails (partial start keeps running, unchanged)', () => {
     const processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-    heartbeatPath = path.join(os.tmpdir(), `orbital-main-heartbeat-test-bothfail-partial-${Date.now()}-${Math.random()}`);
+    heartbeatPath = path.join(os.tmpdir(), `orbital-main-heartbeat-test-allfail-partial-${Date.now()}-${Math.random()}`);
     fs.writeFileSync(heartbeatPath, '');
     const healthyHandle = { stop: vi.fn() };
 
-    exitIfBothOrbitsFailed(healthyHandle, undefined);
-    exitIfBothOrbitsFailed(undefined, healthyHandle);
+    exitIfAllOrbitsFailed(healthyHandle, healthyHandle, undefined);
+    exitIfAllOrbitsFailed(healthyHandle, undefined, healthyHandle);
+    exitIfAllOrbitsFailed(undefined, healthyHandle, healthyHandle);
 
     expect(processExitSpy).not.toHaveBeenCalled();
   });
 
-  test('does NOT call process.exit() when both orbits start successfully', () => {
+  test('does NOT call process.exit() when only two of three orbits fail (2-of-3 partial failure, new territory the 2-orbit version could not express)', () => {
     const processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-    heartbeatPath = path.join(os.tmpdir(), `orbital-main-heartbeat-test-bothfail-ok-${Date.now()}-${Math.random()}`);
+    heartbeatPath = path.join(os.tmpdir(), `orbital-main-heartbeat-test-allfail-2of3-${Date.now()}-${Math.random()}`);
+    fs.writeFileSync(heartbeatPath, '');
+    const healthyHandle = { stop: vi.fn() };
+
+    exitIfAllOrbitsFailed(healthyHandle, undefined, undefined);
+    exitIfAllOrbitsFailed(undefined, healthyHandle, undefined);
+    exitIfAllOrbitsFailed(undefined, undefined, healthyHandle);
+
+    expect(processExitSpy).not.toHaveBeenCalled();
+  });
+
+  test('does NOT call process.exit() when all three orbits start successfully', () => {
+    const processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    heartbeatPath = path.join(os.tmpdir(), `orbital-main-heartbeat-test-allfail-ok-${Date.now()}-${Math.random()}`);
     fs.writeFileSync(heartbeatPath, '');
 
-    exitIfBothOrbitsFailed({ stop: vi.fn() }, { stop: vi.fn() });
+    exitIfAllOrbitsFailed({ stop: vi.fn() }, { stop: vi.fn() }, { stop: vi.fn() });
 
     expect(processExitSpy).not.toHaveBeenCalled();
   });

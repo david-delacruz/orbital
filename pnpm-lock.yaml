@@ -144,6 +144,9 @@ importers:
       '@orbital/core':
         specifier: workspace:*
         version: link:../core
+      '@orbital/orbit-identity':
+        specifier: workspace:*
+        version: link:../orbit-identity
       '@orbital/orbit-network':
         specifier: workspace:*
         version: link:../orbit-network
