@@ -2,6 +2,72 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## 2026-09-10 — Network orbit (Orbital's 2nd orbit, v1.1 scope) — BUILD COMPLETE, 6/6 PHASES
+
+**What was done:**
+First piece of v1.1 scope per `plan_v1.md` line 68 ("Network, identity and posture orbits (v1.1,
+one at a time, same accept template as Phase 2)"). Brainstormed (K8s-native-only data source, no
+CNI/Hubble prerequisite; 2 investigations: unrestricted/overly-broad-egress `NetworkPolicy`
+posture, externally-exposed `Service`), planned (`docs/plans/2026-09-10-network-orbit-plan.md`,
+2 automatic fresh-review passes + 1 user-approved bounded 3rd fix cycle for a real architectural
+gap the planner correctly surfaced rather than silently picking — `OPEN-1`: the real Helm chart
+has exactly one Deployment/ServiceAccount/evidence-log, not one-per-orbit as `plan_v1.md` states
+as a principle; resolved as Option C, same pod/process/ServiceAccount with an extended Role), then
+built in 6 phases:
+
+- **P1** (`086ad33`, fast-pathed): new `packages/orbit-network` package mirroring
+  `packages/orbit-workloads` — 2 read-only tools (`list_network_policies`, `list_services`),
+  populated `TrustedToolRegistry` denylist test.
+- **P2** (`198a551`, reviewed APPROVE + hunted CLEAN, 0 critical): the 2 real investigations,
+  model tier, prompts — 7 required sub-cases (4 egress, 3 exposed-service) all real, non-tautological.
+- **P3** (`5eebccf`, 3 REM-FIX cycles — `51d55cf`/`b39fd07`/`ee93afd`, user-approved past the
+  circuit-breaker threshold): orchestrator fan-out wiring, two independent `runInitialAndSchedule()`
+  loops in one process for the first time in this codebase. Silent-failure hunts (twice) found and
+  fixed real concurrency bugs unique to this novelty: retention-sweep throttle silently doubling
+  frequency (shared `sweepState` now fixes it), cost-cap exposure silently doubling (now logged),
+  `Promise.all()` fail-fast risk (switched to `Promise.allSettled()` with per-orbit isolation), and
+  a correlated both-orbits-fail blind spot (now `process.exit(1)` immediately instead of relying on
+  heartbeat staleness).
+- **P4** (`ddbf560`, fast-pathed): Helm RBAC — extended the existing `orbit-workloads` Role with 2
+  new read-only rules (`networkpolicies`, `services`), `helm lint`/`kubeconform` both pass, zero
+  write verbs.
+- **P5** (`42ce12e` + 2 REM-FIX cycles — `c27fd44`/`76a7181`, user-approved): planted-incident
+  fixtures + the real live-`kind`-cluster exit gate. First live-cluster attempt FAILed on a missing
+  Dockerfile `COPY` line (same class of bug as Phase 3's root-Dockerfile fix, this time in
+  `evals/Dockerfile`); second attempt built/deployed correctly and DIRECTLY confirmed both
+  incidents produce correct verdicts via manual `/api/verdicts` inspection, but found 2 bugs in the
+  exit gate's OWN test harness (a case-sensitive `-t` filter silently skipping all assertions with
+  a false exit-0 pass and orphaning the cluster; a wrong-field keyword check). Third attempt: full
+  PASS, 7/7 scenarios, real assertions confirmed executing (not skipped), `thaamiru-sandbox`
+  confirmed untouched via full node/namespace comparison each time (not just a hash).
+- **P6** (`a428c75`, reviewed APPROVE + hunted CLEAN, 0 critical): `OrbitalView.tsx` renders
+  Network as a second live orbit node (`orbitStatuses` map replacing the singular
+  `orbitStatus`/`WORKLOADS_ORBIT_NAME`, per-orbit `FLOW_TARGETS`, aggregate `hasFinding` now a
+  genuine "any orbit" OR). Human-verify checkpoint satisfied via a real `scripts/demo.sh` run
+  (234s, 12 verdicts) viewed live in a browser: two independent, non-overlapping orbit nodes
+  (Workloads + Network) each with their own dashed correlation line to their own affected core
+  tile, "2 orbit(s) watching" topbar copy, Identity/Posture correctly reduced to 2 dim "not built"
+  nodes, verdicts panel correctly labeling entries by real orbit.
+
+**Verification:**
+- `pnpm typecheck && pnpm lint && pnpm test` (full workspace) → exit 0 throughout every phase.
+- 3 real live-`kind`-cluster runs total this workflow (2 for Phase 5's own exit gate after
+  REM-FIXes, 1 `scripts/demo.sh` run for Phase 6's visual check) — every one confirmed
+  `thaamiru-sandbox` byte-for-byte/structurally untouched before and after.
+- 5 REM-FIX cycles total (Phase 3 ×3, Phase 5 ×2), circuit breaker correctly gated user approval
+  for cycles 3 through 5; every fix independently re-reviewed/re-hunted before phase exit.
+
+**Deferred (non-blocking, tracked):**
+- `OrbitalView.tsx`'s `FLOW_TARGETS`/render-call-sites are hand-duplicated against
+  `LIVE_ORBIT_NAMES`, not type-derived from it — safe today (both entries present in all 3 places)
+  but would silently fail to render (not crash) for a 3rd future orbit unless typed against the
+  literal union first.
+- No click-simulation test exists for either orbit node's `onClick`/`clickableVerdictFor` logic
+  (pre-existing gap, not introduced by this phase).
+- `evals/Dockerfile`'s now-twice-recurring "new workspace package needs its own Dockerfile COPY
+  line" bug class could use an automated lint/CI check diffing `packages/*/package.json` deps
+  against each Dockerfile's COPY list.
+
 ## 2026-09-10 — P5.0–P5.9: Hardening for a first design partner — PHASE 5 COMPLETE (FINAL v1 PHASE)
 
 **What was done:**
