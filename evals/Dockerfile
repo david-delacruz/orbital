@@ -9,6 +9,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY patches ./patches
 COPY packages/core/package.json packages/core/package.json
 COPY packages/orbit-workloads/package.json packages/orbit-workloads/package.json
+COPY packages/orbit-network/package.json packages/orbit-network/package.json
 COPY packages/orchestrator/package.json packages/orchestrator/package.json
 COPY packages/server/package.json packages/server/package.json
 COPY packages/ui/package.json packages/ui/package.json
