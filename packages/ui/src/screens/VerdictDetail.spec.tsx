@@ -62,7 +62,9 @@ describe('VerdictDetail', () => {
     render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
     await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
     expect(screen.getByText(/crash loop detected/)).toBeInTheDocument();
-    expect(screen.getByText(/Kubernetes audit log/)).toBeInTheDocument();
+    // "Kubernetes audit log" legitimately appears twice by design -- once in the timeline's
+    // "evidence E1 · {source}" link and once in the evidence card's own header.
+    expect(screen.getAllByText(/Kubernetes audit log/).length).toBeGreaterThan(0);
     expect(screen.getByText(/Image signature verified/)).toBeInTheDocument();
     expect(screen.getByText(/Isolate the pod/)).toBeInTheDocument();
     // `payments-api-7d9f` appears in both the title and the affected-asset section — assert
@@ -120,11 +122,14 @@ describe('VerdictDetail', () => {
     render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
     await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
 
-    // Header: confidenceRationale, status, issuedAt, orbitsInvolved.
+    // Header: confidenceRationale, status, issuedAt (short clock form derived from the UTC
+    // instant, design copy is "issued 14:06 · 6 min ago · N findings correlated"), orbit badge.
     expect(screen.getByText(/test rationale/)).toBeInTheDocument();
     expect(screen.getByText('Open')).toBeInTheDocument();
-    expect(screen.getByText(/2026-09-09T14:06:00.000Z/)).toBeInTheDocument();
-    expect(screen.getByText(/1 orbit/i)).toBeInTheDocument(); // single distinct orbit (Workloads) in timeline
+    expect(screen.getByText(/issued 14:06/)).toBeInTheDocument();
+    expect(screen.getByText(/Workloads orbit/i)).toBeInTheDocument(); // single distinct orbit (Workloads) in timeline
+    // fixture's one timeline entry has an evidenceRef, so it counts as 1 correlated finding.
+    expect(screen.getByText(/1 finding correlated/i)).toBeInTheDocument();
 
     // Timeline: evidenceRef link to the evidence item.
     expect(screen.getByRole('link', { name: /E1/ })).toBeInTheDocument();
@@ -273,16 +278,30 @@ describe('VerdictDetail', () => {
 
   // ---------------------------------------------------------------------------
   // Regression: recommendation.suggestedManifests is a real schema field present in the API
-  // data but was never rendered anywhere in the recommendation section -- a silent content
-  // gap, not just a styling gap.
+  // data but was previously only rendered as a one-line generic notice ("Suggested manifests
+  // are attached to the report") instead of the actual manifest content -- a silent content
+  // gap. Each manifest must render as a real card: name, type badge, content, undoHint.
   // ---------------------------------------------------------------------------
 
-  test('Regression: renders "Suggested manifests are attached to the report" when recommendation.suggestedManifests has items', async () => {
+  test('Regression: renders suggested-manifest cards with name, type badge, content, and undoHint', async () => {
     const withManifests: Verdict = {
       ...fixture,
       recommendation: {
         ...fixture.recommendation,
-        suggestedManifests: [{ name: 'networkpolicy.yaml', content: 'apiVersion: v1' }],
+        suggestedManifests: [
+          {
+            name: 'isolate-payments-api-7d9f.yaml',
+            content: 'kind: NetworkPolicy\nmetadata:\n  name: isolate-payments-api-7d9f',
+            type: 'reversible',
+            undoHint: 'delete the policy',
+          },
+          {
+            name: 'capture-then-replace.sh',
+            content: 'kubectl delete pod -n prod payments-api-7d9f',
+            type: 'destructive',
+            undoHint: 'step 3 cannot be undone',
+          },
+        ],
       },
     };
     vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withManifests);
@@ -290,16 +309,118 @@ describe('VerdictDetail', () => {
     render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
     await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
 
-    expect(screen.getByText(/suggested manifests are attached to the report/i)).toBeInTheDocument();
+    expect(screen.getByText('isolate-payments-api-7d9f.yaml')).toBeInTheDocument();
+    expect(screen.getByText('capture-then-replace.sh')).toBeInTheDocument();
+    // "reversible" also appears in the recommendation's own reversibility badge (fixture's
+    // recommendation.reversibility === 'reversible'), so at least one match suffices here.
+    expect(screen.getAllByText('reversible').length).toBeGreaterThan(0);
+    expect(screen.getByText('destructive')).toBeInTheDocument();
+    expect(screen.getByText(/kind: NetworkPolicy/)).toBeInTheDocument();
+    expect(screen.getByText(/kubectl delete pod -n prod payments-api-7d9f/)).toBeInTheDocument();
+    expect(screen.getByText(/delete the policy/)).toBeInTheDocument();
+    expect(screen.getByText(/step 3 cannot be undone/)).toBeInTheDocument();
+    // The old generic notice must not remain now that real card content is shown.
+    expect(screen.queryByText(/suggested manifests are attached to the report/i)).toBeNull();
   });
 
-  test('Variant: omits the suggested-manifests line when recommendation.suggestedManifests is empty', async () => {
+  test('Variant: omits the suggested-manifests section entirely when recommendation.suggestedManifests is empty', async () => {
     vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(fixture); // fixture.recommendation.suggestedManifests === []
 
     render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
     await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
 
     expect(screen.queryByText(/suggested manifests are attached to the report/i)).toBeNull();
+    expect(screen.queryByText(/suggested manifests/i)).toBeNull();
+  });
+
+  test('clicking a manifest Copy button writes its content to the clipboard', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    const withManifests: Verdict = {
+      ...fixture,
+      recommendation: {
+        ...fixture.recommendation,
+        suggestedManifests: [{ name: 'networkpolicy.yaml', content: 'apiVersion: v1', type: 'reversible' }],
+      },
+    };
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withManifests);
+
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /copy networkpolicy\.yaml/i }));
+
+    expect(writeText).toHaveBeenCalledWith('apiVersion: v1');
+  });
+
+  // ---------------------------------------------------------------------------
+  // Regression: confidenceFactors is a new additive schema field (the "WHY CONFIDENCE"
+  // breakdown) and the confidence bar's width must track the real verdict.confidence value,
+  // not the design source's hardcoded 86% keyframe endpoint (theme.css `cf:shortcut` note).
+  // ---------------------------------------------------------------------------
+
+  test('Regression: renders confidenceFactors breakdown and scales the confidence bar to verdict.confidence', async () => {
+    const withFactors: Verdict = {
+      ...fixture,
+      confidence: 0.72,
+      confidenceFactors: [
+        { delta: -0.08, reason: 'the user has not been asked to confirm the session' },
+        { delta: -0.06, reason: 'no Network orbit in v1, so the destination is unverified' },
+      ],
+    };
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withFactors);
+
+    const { container } = render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+
+    expect(screen.getByText(/-0.08/)).toBeInTheDocument();
+    expect(screen.getByText(/the user has not been asked to confirm the session/)).toBeInTheDocument();
+    expect(screen.getByText(/-0.06/)).toBeInTheDocument();
+
+    const fill = container.querySelector('.verdict-detail__confidence-bar-fill') as HTMLElement | null;
+    expect(fill).not.toBeNull();
+    expect(fill!.style.width).toBe('72%');
+  });
+
+  test('Variant: renders cleanly with no broken empty section when confidenceFactors is absent', async () => {
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(fixture); // fixture has no confidenceFactors
+
+    const { container } = render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+
+    expect(container.querySelector('.verdict-detail__confidence-factors')).toBeNull();
+    const fill = container.querySelector('.verdict-detail__confidence-bar-fill') as HTMLElement | null;
+    expect(fill).not.toBeNull();
+    expect(fill!.style.width).toBe('86%'); // fixture.confidence === 0.86
+  });
+
+  // ---------------------------------------------------------------------------
+  // Regression: affectedAsset.replicas and investigationTrace.steps[].durationSeconds are new
+  // additive schema fields; a timeline entry with no evidenceRef (the orchestrator-correlation
+  // row, or an unbuilt-orbit "gap" entry) must render with the dashed/hollow-dot treatment.
+  // ---------------------------------------------------------------------------
+
+  test('Regression: renders affectedAsset.replicas, per-step durationSeconds, and a dashed style for timeline entries with no evidenceRef', async () => {
+    const withNewFields: Verdict = {
+      ...fixture,
+      affectedAsset: { ...fixture.affectedAsset, replicas: '3 · 2 nominal' },
+      investigationTrace: {
+        ...fixture.investigationTrace,
+        steps: [{ tier: 'SLM', description: 'triage', durationSeconds: 0.4 }],
+      },
+      timeline: [
+        ...fixture.timeline,
+        { time: '14:06', orbit: 'Orchestrator', summary: 'Correlated the findings', detail: 'no new evidence' },
+      ],
+    };
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withNewFields);
+
+    const { container } = render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+
+    expect(screen.getByText(/3 · 2 nominal/)).toBeInTheDocument();
+    expect(screen.getByText(/0\.4s/)).toBeInTheDocument();
+    expect(container.querySelectorAll('.verdict-detail__timeline-row--gap')).toHaveLength(1);
   });
 
   // ---------------------------------------------------------------------------

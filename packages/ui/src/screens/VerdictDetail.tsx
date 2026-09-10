@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { orbitsInvolved, type Verdict } from '@orbital/core/verdict';
 import { fetchVerdictById } from '../api-client.js';
 import { formatRelativeTime } from '../format-relative-time.js';
+import './verdict-detail.css';
 
 type LoadStatus = 'loading' | 'ready' | 'error';
 
@@ -15,6 +16,22 @@ const SAFE_EVENT_REF_SCHEME = /^(https?|k8s):/;
 
 function isSafeEventRef(ref: string): boolean {
   return SAFE_EVENT_REF_SCHEME.test(ref);
+}
+
+/** Design copy renders a short "HH:MM" clock time (e.g. "issued 14:06 · 6 min ago"). Uses UTC
+ *  getters so the derived time is deterministic regardless of the viewer's/test runner's local
+ *  timezone -- issuedAt is always stored as a UTC ISO instant. */
+function formatClockTime(isoString: string): string {
+  const d = new Date(isoString);
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function copyToClipboard(text: string): void {
+  navigator.clipboard
+    ?.writeText(text)
+    .catch((err: unknown) => console.error('failed to copy to clipboard', err));
 }
 
 export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }) {
@@ -68,116 +85,392 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
   if (loadStatus === 'error') {
     return (
       <div className="verdict-detail verdict-detail--error">
-        <button className="verdict-detail__back" onClick={onBack}>← Back</button>
-        <p role="alert">Unable to load verdict {id} — please try again.</p>
+        <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#ff8a5b" strokeWidth="1.4" aria-hidden="true">
+          <path d="M6 3h9l5 5v13H6z" />
+          <path d="M14 3v6h6" />
+          <path d="M9 13l6 6M15 13l-6 6" />
+        </svg>
+        <div className="verdict-detail__error-title">Cannot load verdict {id}</div>
+        <p role="alert" className="verdict-detail__error-message">
+          Unable to load verdict {id} — please try again.
+        </p>
+        <button className="verdict-detail__back" onClick={onBack}>
+          ← Back
+        </button>
       </div>
     );
   }
 
   if (loadStatus === 'loading' || !verdict) {
-    return <div className="verdict-detail verdict-detail--loading">Loading {id}…</div>;
+    return (
+      <div className="verdict-detail verdict-detail--loading" aria-label={`Loading ${id}`}>
+        <div className="verdict-detail__skel skel" style={{ width: 160, height: 11 }} />
+        <div style={{ display: 'flex', gap: 10 }}>
+          <div className="verdict-detail__skel skel" style={{ width: 56, height: 16, borderRadius: 999 }} />
+          <div className="verdict-detail__skel skel" style={{ width: 110, height: 16, borderRadius: 999 }} />
+        </div>
+        <div className="verdict-detail__skel skel" style={{ width: 620, height: 24 }} />
+        <div className="verdict-detail__skel skel" style={{ width: 860, height: 12 }} />
+      </div>
+    );
   }
+
+  const orbits = orbitsInvolved(verdict);
+  const findingsCount = verdict.timeline.filter((t) => t.evidenceRef).length;
+  const evidenceBySource = new Map(verdict.evidence.map((e) => [e.id, e.source]));
+  const confidencePct = Math.round(verdict.confidence * 100);
 
   return (
     <div className="verdict-detail">
-      <button className="verdict-detail__back" onClick={onBack}>← Back</button>
-      <header className="verdict-detail__header">
-        <span>{verdict.id}</span>{' '}
-        <span className="verdict-detail__severity-badge" data-severity={verdict.severity.toLowerCase()}>
-          {verdict.severity}
-        </span>
-        <span>confidence {verdict.confidence}</span>
-        <p className="verdict-detail__confidence-callout">
-          WHY CONFIDENCE {verdict.confidence}: {verdict.confidenceRationale}
-        </p>
-        <span>{verdict.status}</span>
-        <span>{verdict.issuedAt} ({formatRelativeTime(verdict.issuedAt)})</span>
-        <span>{orbitsInvolved(verdict).length} orbit{orbitsInvolved(verdict).length === 1 ? '' : 's'} involved</span>
-        <h1>{verdict.title}</h1>
-        <p>{verdict.whatHappened}</p>
-      </header>
-      <section aria-label="timeline" className="verdict-detail__timeline">
-        <h2>Timeline</h2>
-        {verdict.timeline.map((t, i) => (
-          <div key={i}>
-            {t.time} · {t.orbit} · {t.summary}{t.detail ? ` — ${t.detail}` : ''}
-            {t.evidenceRef && <a href={`#evidence-${t.evidenceRef}`}>Evidence {t.evidenceRef}</a>}
+      <div className="verdict-detail__header">
+        <nav className="verdict-detail__breadcrumb" aria-label="breadcrumb">
+          <button className="verdict-detail__breadcrumb-link" onClick={onBack}>
+            Verdicts
+          </button>
+          <span>/</span>
+          <span className="verdict-detail__breadcrumb-current">{verdict.id}</span>
+        </nav>
+        <div className="verdict-detail__header-top">
+          <div className="verdict-detail__header-main">
+            <div className="verdict-detail__meta">
+              <span
+                className="verdict-detail__severity-dot blink"
+                data-severity={verdict.severity.toLowerCase()}
+                aria-hidden="true"
+              />
+              <span className="verdict-detail__severity-badge mono" data-severity={verdict.severity.toLowerCase()}>
+                {verdict.severity}
+              </span>
+              <span className="verdict-detail__confidence">confidence {verdict.confidence}</span>
+              <span className="verdict-detail__status-badge mono" data-status={verdict.status.toLowerCase()}>
+                {verdict.status}
+              </span>
+              {orbits.map((orbit) => (
+                <span key={orbit} className="verdict-detail__orbit-badge mono">
+                  {orbit} orbit
+                </span>
+              ))}
+              <span className="verdict-detail__issued mono">
+                issued {formatClockTime(verdict.issuedAt)} · {formatRelativeTime(verdict.issuedAt)} ·{' '}
+                {findingsCount} finding{findingsCount === 1 ? '' : 's'} correlated
+              </span>
+            </div>
+            <h1 className="verdict-detail__title">{verdict.title}</h1>
+            <p className="verdict-detail__narrative">{verdict.whatHappened}</p>
           </div>
-        ))}
-      </section>
-      <section aria-label="evidence" className="verdict-detail__evidence">
-        <h2>Evidence</h2>
-        {verdict.evidence.map((e) => (
-          <div key={e.id} id={`evidence-${e.id}`}>
-            {e.source} · {e.timestamp}
-            <pre>
-              {Object.keys(e.rawFields).length === 0
-                ? 'No additional raw fields available.'
-                : JSON.stringify(e.rawFields, null, 2)}
-            </pre>
-            {isSafeEventRef(e.rawEventRef)
-              ? <a href={e.rawEventRef}>Open raw event</a>
-              : <span>{e.rawEventRef}</span>}
+          <div className="verdict-detail__actions">
+            <button className="verdict-detail__action-btn verdict-detail__action-btn--primary">Mark reviewed</button>
+            <button className="verdict-detail__action-btn">Export report</button>
+            <button className="verdict-detail__action-btn">Share</button>
           </div>
-        ))}
-      </section>
-      <section aria-label="checked" className="verdict-detail__checked">
-        <h2>Checked and ruled out</h2>
-        {verdict.checked.map((c, i) => (
-          <div key={i}>
-            <span className={c.reassuring ? 'checked__icon checked__icon--reassuring' : 'checked__icon checked__icon--inconclusive'}>
-              {c.reassuring ? '✓' : '⚠'}
-            </span>{' '}
-            {c.claim} — {c.reason}
-          </div>
-        ))}
-      </section>
-      <section aria-label="recommendation" className="verdict-detail__recommendation">
-        <h2>Recommendation</h2>
-        <p>{verdict.recommendation.action}</p>
-        {verdict.recommendation.suggestedManifests.length > 0 && (
-          <p className="verdict-detail__suggested-manifests">
-            Suggested manifests are attached to the report.
-          </p>
-        )}
-        <p>Blast radius: {verdict.recommendation.blastRadius}</p>
-        <p className="verdict-detail__reversibility">
-          Reversibility: {verdict.recommendation.reversibility}
-          {verdict.recommendation.reversibilityNote ? ` — ${verdict.recommendation.reversibilityNote}` : ''}
-        </p>
-      </section>
-      <section aria-label="affected-asset" className="verdict-detail__affected-asset">
-        <h2>Affected asset</h2>
-        {Object.entries(verdict.affectedAsset).map(([k, v]) => (
-          <div key={k}>{k}: {String(v)}</div>
-        ))}
-      </section>
-      <section aria-label="investigation-trace" className="verdict-detail__investigation-trace">
-        <h2>Investigation trace</h2>
-        <p>{verdict.investigationTrace.durationSeconds}s · €{verdict.investigationTrace.costEur}</p>
-        <ol>
-          {verdict.investigationTrace.steps.map((s, i) => (
-            <li key={i}>
-              <span className="investigation-trace__tier">{s.tier}</span>
-              {s.actor ? ` · ${s.actor}` : ''} — {s.description}
-            </li>
-          ))}
-        </ol>
-      </section>
-      <section aria-label="related" className="verdict-detail__related">
-        <h2>Related</h2>
-        {verdict.relatedVerdicts.map((r) => (
-          <div key={r.id}>
-            <span
-              className={`severity-dot severity-dot--${(r.severity ?? 'unknown').toLowerCase()}`}
-              aria-hidden="true"
-            />
-            <span>{r.title}</span> — <span>{r.id}</span> · <span>{r.orbit}</span>
-            {r.severity && <span> · {r.severity}</span>}
-            <span> · {formatRelativeTime(r.issuedAt)}</span> — <span>{r.relation}</span>
-          </div>
-        ))}
-      </section>
+        </div>
+      </div>
+
+      <div className="verdict-detail__body">
+        <div className="verdict-detail__main">
+          {/* Timeline */}
+          <section aria-label="timeline" className="verdict-detail__section">
+            <div className="verdict-detail__section-header">
+              <span className="verdict-detail__section-label">TIMELINE</span>
+              <span className="verdict-detail__section-hint">hover a step · click to open its raw event</span>
+            </div>
+            <div className="verdict-detail__timeline">
+              {verdict.timeline.map((t, i) => {
+                const isGap = !t.evidenceRef;
+                const evidenceSource = t.evidenceRef ? evidenceBySource.get(t.evidenceRef) : undefined;
+                return (
+                  <div
+                    key={i}
+                    className={isGap ? 'verdict-detail__timeline-row verdict-detail__timeline-row--gap' : 'verdict-detail__timeline-row'}
+                  >
+                    <span className="verdict-detail__timeline-dot" />
+                    <span className="verdict-detail__timeline-time mono">{t.time}</span>
+                    <div className="verdict-detail__timeline-body">
+                      <div className="verdict-detail__timeline-summary-line">
+                        <span className="verdict-detail__timeline-orbit-tag">{t.orbit}</span>
+                        <span className="verdict-detail__timeline-summary">{t.summary}</span>
+                      </div>
+                      {t.detail && <div className="verdict-detail__timeline-detail">{t.detail}</div>}
+                      {t.evidenceRef && (
+                        <a className="verdict-detail__timeline-evidence-link" href={`#evidence-${t.evidenceRef}`}>
+                          evidence {t.evidenceRef}
+                          {evidenceSource ? ` · ${evidenceSource}` : ''}
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Evidence */}
+          <section aria-label="evidence" className="verdict-detail__section">
+            <div className="verdict-detail__section-header">
+              <span className="verdict-detail__section-label">EVIDENCE</span>
+              <span className="verdict-detail__section-hint">
+                {verdict.evidence.length} raw event{verdict.evidence.length === 1 ? '' : 's'} · every claim above links to one
+              </span>
+            </div>
+            <div className="verdict-detail__evidence-grid">
+              {verdict.evidence.map((e) => (
+                <div key={e.id} id={`evidence-${e.id}`} className="verdict-detail__evidence-card">
+                  <div className="verdict-detail__evidence-card-header">
+                    <span className="verdict-detail__evidence-id mono">{e.id}</span>
+                    <span className="verdict-detail__evidence-source">{e.source}</span>
+                    <span className="verdict-detail__evidence-time mono">{e.timestamp}</span>
+                  </div>
+                  <div className="verdict-detail__evidence-raw">
+                    {Object.keys(e.rawFields).length === 0 ? (
+                      'No additional raw fields available.'
+                    ) : (
+                      Object.entries(e.rawFields).map(([k, v]) => (
+                        <div key={k} className="verdict-detail__evidence-raw-row">
+                          <span className="verdict-detail__evidence-raw-key">{k}:</span>
+                          <span>{String(v)}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  {isSafeEventRef(e.rawEventRef) ? (
+                    <a className="verdict-detail__evidence-link" href={e.rawEventRef}>
+                      Open raw event
+                    </a>
+                  ) : (
+                    <span className="verdict-detail__evidence-link-inert">{e.rawEventRef}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Checked and ruled out */}
+          <section aria-label="checked" className="verdict-detail__section">
+            <div className="verdict-detail__section-header">
+              <span className="verdict-detail__section-label">CHECKED AND RULED OUT</span>
+              <span className="verdict-detail__section-hint">
+                {verdict.checked.length} benign explanation{verdict.checked.length === 1 ? '' : 's'} tested
+              </span>
+            </div>
+            <div className="verdict-detail__checked-grid">
+              {verdict.checked.map((c, i) => (
+                <div key={i} className="verdict-detail__checked-item">
+                  <span className="verdict-detail__checked-icon" data-reassuring={String(c.reassuring)} aria-hidden="true">
+                    {c.reassuring ? '✓' : '⚠'}
+                  </span>
+                  <span className="verdict-detail__checked-text">
+                    <span className="verdict-detail__checked-claim">{c.claim}</span> {c.reason}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Recommendation + blast radius */}
+          <section aria-label="recommendation" className="verdict-detail__recommendation">
+            <div className="verdict-detail__recommendation-columns">
+              <div className="verdict-detail__recommendation-main">
+                <div className="verdict-detail__section-header">
+                  <span className="verdict-detail__section-label">RECOMMENDATION</span>
+                  <span
+                    className="verdict-detail__reversibility-badge mono"
+                    data-reversibility={verdict.recommendation.reversibility}
+                  >
+                    {verdict.recommendation.reversibility}
+                  </span>
+                </div>
+                <p className="verdict-detail__recommendation-action">{verdict.recommendation.action}</p>
+                {verdict.recommendation.reversibilityNote && (
+                  <p className="verdict-detail__reversibility-note">{verdict.recommendation.reversibilityNote}</p>
+                )}
+                <p className="verdict-detail__readonly-note">
+                  Orbital is read-only and does not act on its own. Nothing below is applied until you apply it.
+                </p>
+              </div>
+              <div className="verdict-detail__blast-radius">
+                <span className="verdict-detail__section-label">BLAST RADIUS</span>
+                <p className="verdict-detail__blast-radius-text">{verdict.recommendation.blastRadius}</p>
+              </div>
+            </div>
+
+            {verdict.recommendation.suggestedManifests.length > 0 && (
+              <div className="verdict-detail__manifests">
+                <div className="verdict-detail__manifests-header">
+                  <span className="verdict-detail__section-label">SUGGESTED MANIFESTS</span>
+                  <span className="verdict-detail__section-hint">
+                    {verdict.recommendation.suggestedManifests.length} file
+                    {verdict.recommendation.suggestedManifests.length === 1 ? '' : 's'} · attached to the report · not
+                    applied
+                  </span>
+                </div>
+                <div className="verdict-detail__manifest-grid">
+                  {verdict.recommendation.suggestedManifests.map((m, i) => {
+                    const hasContent = m.content.trim().length > 0;
+                    return (
+                      <div key={m.name} className="verdict-detail__manifest-card">
+                        <div className="verdict-detail__manifest-card-header">
+                          <span className="verdict-detail__manifest-index mono">{String(i + 1).padStart(2, '0')}</span>
+                          <span className="verdict-detail__manifest-name mono">{m.name}</span>
+                          {m.type && (
+                            <span className="verdict-detail__manifest-type mono" data-type={m.type}>
+                              {m.type}
+                            </span>
+                          )}
+                        </div>
+                        {hasContent ? (
+                          <pre className="verdict-detail__manifest-content">{m.content}</pre>
+                        ) : (
+                          <div className="verdict-detail__manifest-fallback">
+                            Manifest content attached to the report.
+                          </div>
+                        )}
+                        <div className="verdict-detail__manifest-footer">
+                          <button
+                            className="verdict-detail__manifest-copy-btn"
+                            aria-label={`Copy ${m.name} to clipboard`}
+                            onClick={() => copyToClipboard(m.content)}
+                          >
+                            Copy
+                          </button>
+                          {m.undoHint && <span className="verdict-detail__manifest-undo-hint mono">{m.undoHint}</span>}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+
+        <div className="verdict-detail__rail">
+          {/* Affected asset */}
+          <section aria-label="affected-asset" className="verdict-detail__rail-section">
+            <span className="verdict-detail__section-label">AFFECTED ASSET</span>
+            <div className="verdict-detail__kv-grid">
+              {verdict.affectedAsset.pod && (
+                <>
+                  <span className="verdict-detail__kv-key">pod</span>
+                  <span className="verdict-detail__kv-value">{verdict.affectedAsset.pod}</span>
+                </>
+              )}
+              {verdict.affectedAsset.namespace && (
+                <>
+                  <span className="verdict-detail__kv-key">namespace</span>
+                  <span className="verdict-detail__kv-value">{verdict.affectedAsset.namespace}</span>
+                </>
+              )}
+              {verdict.affectedAsset.node && (
+                <>
+                  <span className="verdict-detail__kv-key">node</span>
+                  <span className="verdict-detail__kv-value">{verdict.affectedAsset.node}</span>
+                </>
+              )}
+              {verdict.affectedAsset.image && (
+                <>
+                  <span className="verdict-detail__kv-key">image</span>
+                  <span className="verdict-detail__kv-value">{verdict.affectedAsset.image}</span>
+                </>
+              )}
+              {verdict.affectedAsset.serviceAccount && (
+                <>
+                  <span className="verdict-detail__kv-key">service acct</span>
+                  <span className="verdict-detail__kv-value">{verdict.affectedAsset.serviceAccount}</span>
+                </>
+              )}
+              {verdict.affectedAsset.owner && (
+                <>
+                  <span className="verdict-detail__kv-key">owner</span>
+                  <span className="verdict-detail__kv-value">{verdict.affectedAsset.owner}</span>
+                </>
+              )}
+              {verdict.affectedAsset.replicas && (
+                <>
+                  <span className="verdict-detail__kv-key">replicas</span>
+                  <span className="verdict-detail__kv-value">{verdict.affectedAsset.replicas}</span>
+                </>
+              )}
+            </div>
+          </section>
+
+          {/* Investigation trace */}
+          <section aria-label="investigation-trace" className="verdict-detail__rail-section">
+            <div className="verdict-detail__trace-header">
+              <span className="verdict-detail__section-label">INVESTIGATION TRACE</span>
+              <span className="verdict-detail__trace-meta">
+                {verdict.investigationTrace.durationSeconds}s · €{verdict.investigationTrace.costEur}
+              </span>
+            </div>
+            <ol className="verdict-detail__trace-steps">
+              {verdict.investigationTrace.steps.map((s, i) => (
+                <li key={i} className="verdict-detail__trace-step">
+                  <span className="verdict-detail__trace-tier mono" data-tier={s.tier}>
+                    {s.tier}
+                  </span>
+                  <span className="verdict-detail__trace-step-text">
+                    {s.actor && <span className="verdict-detail__trace-actor">{s.actor} </span>}
+                    {s.description}
+                    {s.durationSeconds !== undefined && (
+                      <>
+                        {' '}
+                        <span className="verdict-detail__trace-duration mono">{s.durationSeconds}s</span>
+                      </>
+                    )}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </section>
+
+          {/* Confidence rationale */}
+          <section aria-label="confidence-rationale" className="verdict-detail__rail-section">
+            <span className="verdict-detail__section-label">WHY CONFIDENCE {verdict.confidence}</span>
+            <p className="verdict-detail__confidence-rationale">{verdict.confidenceRationale}</p>
+            {verdict.confidenceFactors && verdict.confidenceFactors.length > 0 && (
+              <div className="verdict-detail__confidence-factors">
+                {verdict.confidenceFactors.map((f, i) => (
+                  <div key={i} className="verdict-detail__confidence-factor">
+                    <span className="verdict-detail__confidence-factor-delta mono">
+                      {f.delta > 0 ? '+' : ''}
+                      {f.delta}
+                    </span>
+                    <span className="verdict-detail__confidence-factor-reason">{f.reason}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="verdict-detail__confidence-bar-track">
+              <div className="verdict-detail__confidence-bar-fill" style={{ width: `${confidencePct}%` }} />
+            </div>
+          </section>
+
+          {/* Related verdicts */}
+          <section aria-label="related" className="verdict-detail__rail-section">
+            <span className="verdict-detail__section-label">RELATED</span>
+            <div className="verdict-detail__related-list">
+              {verdict.relatedVerdicts.map((r) => (
+                <div key={r.id} className="verdict-detail__related-item">
+                  <span
+                    className="verdict-detail__related-severity-dot"
+                    data-severity={(r.severity ?? 'unknown').toLowerCase()}
+                    aria-hidden="true"
+                  />
+                  <div className="verdict-detail__related-body">
+                    <div className="verdict-detail__related-title">{r.title}</div>
+                    <div className="verdict-detail__related-meta mono">
+                      <span>
+                        {r.id} · {r.orbit}
+                        {r.severity ? ` · ${r.severity}` : ''} · {formatRelativeTime(r.issuedAt)}
+                      </span>{' — '}
+                      <span>{r.relation}</span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      </div>
     </div>
   );
 }
