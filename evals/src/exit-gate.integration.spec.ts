@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { containsWriteVerb, WRITE_VERB_DENYLIST, JsonlAuditStore } from '@orbital/core';
 import { createKubeClients, runInvestigation, createTriageClient, createWorkloadsTrustedRegistry } from '@orbital/orbit-workloads';
+import type { InvestigationKind } from '@orbital/orbit-workloads';
 import {
   createListPodsTool, createListDeploymentsTool, createListEventsTool,
   createReadPodLogsTool, createListRoleBindingsTool, createListClusterRoleBindingsTool,
@@ -63,7 +64,10 @@ describe('Phase 2 exit gate — real kind cluster', () => {
 
     const scored = [];
     for (const fixture of FIXTURES) {
-      const verdict = await runInvestigation(fixture.investigationKind, {
+      // This spec's own FIXTURES array (line 23) is workloads-only; the cast is safe here —
+      // `IncidentFixture.investigationKind`'s type was widened repo-wide in Phase 5 to also
+      // accept `NetworkInvestigationKind` for the new network-orbit fixtures used elsewhere.
+      const verdict = await runInvestigation(fixture.investigationKind as InvestigationKind, {
         registry, namespace: NAMESPACE, triageClient, verdictClient, store,
       });
       scored.push(scoreVerdict(verdict, fixture));

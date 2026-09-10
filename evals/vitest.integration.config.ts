@@ -11,6 +11,7 @@ export default defineConfig({
       'src/exit-gate.integration.spec.ts',
       'src/exit-gate-phase3.integration.spec.ts',
       'src/exit-gate-phase4.integration.spec.ts',
+      'src/exit-gate-network-orbit.integration.spec.ts',
     ],
     environment: 'node',
   },

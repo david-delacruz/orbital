@@ -78,8 +78,8 @@ kind load docker-image orbital-evals-stub:0.1.0 --name "${CLUSTER_NAME}" \
   || die "kind load docker-image failed for orbital-evals-stub."
 ok "Images loaded"
 
-# --- Step 4: plant model stubs + 3 sample incidents -------------------------
-step "Planting model stubs and 3 sample incidents"
+# --- Step 4: plant model stubs + 5 sample incidents -------------------------
+step "Planting model stubs and 5 sample incidents"
 kubectl --context "${KUBECTX}" apply -f evals/src/fixtures/namespace.yaml \
   || die "kubectl apply -f evals/src/fixtures/namespace.yaml failed."
 kubectl --context "${KUBECTX}" apply \
@@ -87,6 +87,8 @@ kubectl --context "${KUBECTX}" apply \
   -f evals/src/incidents/cluster-admin-sa.yaml \
   -f evals/src/incidents/privileged-pod-appeared.yaml \
   -f evals/src/incidents/unusual-egress.yaml \
+  -f evals/src/incidents/unrestricted-egress-networkpolicy.yaml \
+  -f evals/src/incidents/externally-exposed-service.yaml \
   || die "kubectl apply of model stubs / sample incidents failed."
 kubectl --context "${KUBECTX}" wait --for=condition=Available deployment/local-triage-stub -n "${EVAL_NAMESPACE}" --timeout=90s || {
   echo "  local-triage-stub logs:"; kubectl --context "${KUBECTX}" logs -n "${EVAL_NAMESPACE}" -l app=local-triage-stub --tail=30 2>&1 | sed 's/^/    /'
@@ -96,7 +98,7 @@ kubectl --context "${KUBECTX}" wait --for=condition=Available deployment/byo-ver
   echo "  byo-verdict-stub logs:"; kubectl --context "${KUBECTX}" logs -n "${EVAL_NAMESPACE}" -l app=byo-verdict-stub --tail=30 2>&1 | sed 's/^/    /'
   die "byo-verdict-stub never became Available."
 }
-ok "Model stubs healthy, 3 incidents planted in '${EVAL_NAMESPACE}'"
+ok "Model stubs healthy, 5 incidents planted in '${EVAL_NAMESPACE}'"
 
 # --- Step 5: Helm install ----------------------------------------------------
 step "Installing Orbital via Helm"
@@ -131,8 +133,8 @@ kubectl --context "${KUBECTX}" wait --for=condition=Available deployment/orchest
 }
 ok "orchestrator is Ready"
 
-# --- Step 6: wait for 3 verdicts ---------------------------------------------
-step "Waiting for 3 verdicts"
+# --- Step 6: wait for 5 verdicts ---------------------------------------------
+step "Waiting for 5 verdicts"
 kubectl --context "${KUBECTX}" port-forward -n "${NAMESPACE}" svc/orbital-server 18080:80 >/tmp/orbital-demo-pf.log 2>&1 &
 PF_PID=$!
 sleep 2
@@ -145,12 +147,12 @@ while [[ $(date +%s) -lt ${VERDICT_DEADLINE} ]]; do
     | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>{try{console.log(JSON.parse(d).length)}catch{console.log(0)}})' \
     2>/dev/null)
   VERDICT_COUNT=${VERDICT_COUNT:-0}
-  [[ "${VERDICT_COUNT}" -ge 3 ]] && break
+  [[ "${VERDICT_COUNT}" -ge 5 ]] && break
   sleep 3
 done
-if [[ "${VERDICT_COUNT}" -lt 3 ]]; then
+if [[ "${VERDICT_COUNT}" -lt 5 ]]; then
   echo "  orchestrator logs:"; kubectl --context "${KUBECTX}" logs -n "${NAMESPACE}" deploy/orchestrator -c orchestrator --tail=50 2>&1 | sed 's/^/    /'
-  die "Timed out waiting for 3 verdicts (saw ${VERDICT_COUNT})."
+  die "Timed out waiting for 5 verdicts (saw ${VERDICT_COUNT})."
 fi
 ok "${VERDICT_COUNT} verdicts found"
 

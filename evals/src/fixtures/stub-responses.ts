@@ -1,4 +1,5 @@
 import type { TriageFinding } from '@orbital/orbit-workloads';
+import type { TriageFinding as NetworkTriageFinding } from '@orbital/orbit-network';
 import type { VerdictNarrative } from '../stub-servers/byo-verdict-stub.js';
 
 /**
@@ -44,6 +45,39 @@ export const LOCAL_TRIAGE_STUB_RESPONSES: Record<string, TriageFinding> = {
   },
 };
 
+/**
+ * Split from LOCAL_TRIAGE_STUB_RESPONSES rather than widened into a union — the two orbits'
+ * `TriageFinding` shapes differ (this orbit's `subject` has `networkPolicyName`/`serviceName`,
+ * not `pod`/`serviceAccount`/`image`), so a single `Record<string, TriageFinding | NetworkTriageFinding>`
+ * would misleadingly suggest either orbit could serve either incident id. `serve.ts` merges both
+ * maps into one object before passing to `startLocalTriageStub()`, whose parameter type is
+ * already the generic `Record<string, TriageFinding>`.
+ */
+export const NETWORK_TRIAGE_STUB_RESPONSES: Record<string, NetworkTriageFinding> = {
+  'unrestricted-egress-networkpolicy': {
+    incidentDetected: true,
+    subject: {
+      namespace: 'orbital-evals',
+      networkPolicyName: 'unrestricted-egress-networkpolicy',
+      incidentId: 'unrestricted-egress-networkpolicy',
+    },
+    summary: 'NetworkPolicy unrestricted-egress-networkpolicy allows unrestricted (allow-all) egress traffic.',
+    supportingEvidenceIds: ['E1'],
+    confidence: 0.9,
+  },
+  'externally-exposed-service': {
+    incidentDetected: true,
+    subject: {
+      namespace: 'orbital-evals',
+      serviceName: 'externally-exposed-service',
+      incidentId: 'externally-exposed-service',
+    },
+    summary: 'Service externally-exposed-service is of type NodePort, exposing it externally.',
+    supportingEvidenceIds: ['E1'],
+    confidence: 0.88,
+  },
+};
+
 export const BYO_VERDICT_STUB_RESPONSES: Record<string, VerdictNarrative> = {
   'crash-loop-new-image': {
     whatHappened: 'checkout entered CrashLoopBackOff shortly after image busybox:1.36 was pulled, replacing busybox:1.35.',
@@ -76,5 +110,21 @@ export const BYO_VERDICT_STUB_RESPONSES: Record<string, VerdictNarrative> = {
     confidenceRationale: 'ClusterRoleBinding roleRef.name is cluster-admin and subjects includes suspicious-sa in orbital-evals.',
     checked: [],
     recommendation: { action: 'Remove the cluster-admin binding for suspicious-sa.', suggestedManifests: [], blastRadius: 'cluster-wide.', reversibility: 'reversible' },
+  },
+  'unrestricted-egress-networkpolicy': {
+    whatHappened: 'NetworkPolicy unrestricted-egress-networkpolicy allows unrestricted (allow-all) egress traffic in orbital-evals.',
+    title: 'Unrestricted egress NetworkPolicy',
+    severity: 'MEDIUM',
+    confidenceRationale: 'The NetworkPolicy egress rule has an empty "to" peer list, matching all destinations.',
+    checked: [],
+    recommendation: { action: 'Restrict the egress rule to known destinations.', suggestedManifests: [], blastRadius: 'all pods selected by this NetworkPolicy.', reversibility: 'reversible' },
+  },
+  'externally-exposed-service': {
+    whatHappened: 'Service externally-exposed-service is of type NodePort, exposing it externally beyond the cluster network.',
+    title: 'Externally exposed Service',
+    severity: 'MEDIUM',
+    confidenceRationale: 'spec.type is NodePort, which opens a port on every cluster node.',
+    checked: [],
+    recommendation: { action: 'Switch to ClusterIP or restrict via an Ingress/NetworkPolicy.', suggestedManifests: [], blastRadius: 'externally-exposed-service Service only.', reversibility: 'reversible' },
   },
 };
