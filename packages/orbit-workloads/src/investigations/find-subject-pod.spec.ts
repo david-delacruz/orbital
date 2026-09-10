@@ -67,4 +67,33 @@ describe('findSubjectPod', () => {
       warnSpy.mockRestore();
     }
   });
+
+  test('PRIMARY PATH (production): matches by real pod-name equality (subject.pod) when incidentId is absent — a real model reports the actual, dynamically-generated pod name it saw in its own clusterData input, so this is the mechanism that must work outside the eval harness', () => {
+    const pods = [
+      { name: 'checkout-7d9f4c9b8-x2k1p', labels: { app: 'checkout' } },
+      { name: 'debug-tools', labels: { app: 'debug-tools' } },
+    ];
+    expect(findSubjectPod(pods, { pod: 'checkout-7d9f4c9b8-x2k1p' })).toEqual(pods[0]);
+  });
+
+  test('PRIMARY PATH (production): matches by real serviceAccount-name equality (subject.serviceAccount) when incidentId is absent — the service-account-cluster-admin investigation has no pod subject, only a service account', () => {
+    const pods = [{ name: 'over-privileged', serviceAccountName: 'suspicious-sa', labels: {} }];
+    expect(findSubjectPod(pods, { serviceAccount: 'suspicious-sa' })).toEqual(pods[0]);
+  });
+
+  test('PRIMARY PATH takes precedence over the incidentId FALLBACK when both are present — real-name equality is tried first', () => {
+    const pods = [
+      { name: 'real-checkout', labels: { 'orbital.dev/incident-id': 'other-incident' } },
+      { name: 'label-matched-only', labels: { 'orbital.dev/incident-id': 'crash-loop-new-image' } },
+    ];
+    expect(findSubjectPod(pods, { pod: 'real-checkout', incidentId: 'crash-loop-new-image' })).toEqual(pods[0]);
+  });
+
+  test('FALLBACK still resolves via incidentId label when subject.pod does not match any real pod name (the eval-harness static-stub-fixture case)', () => {
+    const pods = [
+      { name: 'checkout-7d9f4c9b8-x2k1p', labels: { 'orbital.dev/incident-id': 'crash-loop-new-image' } },
+    ];
+    // 'checkout' (a canned stub literal) never equals the real generated name above.
+    expect(findSubjectPod(pods, { pod: 'checkout', incidentId: 'crash-loop-new-image' })).toEqual(pods[0]);
+  });
 });
