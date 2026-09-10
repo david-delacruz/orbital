@@ -79,7 +79,7 @@ describe('OrbitalView', () => {
     expect(screen.queryByText('no open findings')).toBeNull();
   });
 
-  test('ignores an SSE orbit-status event for a non-Workloads orbit', async () => {
+  test('ignores an SSE orbit-status event for a non-live orbit (not Workloads or Network)', async () => {
     vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
 
     render(<OrbitalView onSelectVerdict={() => {}} />);
@@ -100,7 +100,7 @@ describe('OrbitalView', () => {
       expect(screen.getByText('real workloads finding')).toBeDefined();
     });
 
-    // Now an event for a different orbit must be discarded -- the Workloads node must
+    // Now an event for a non-live orbit must be discarded -- the Workloads node must
     // keep showing the prior real finding, not the Orchestrator-orbit summary.
     act(() => {
       source.emit('orbit-status', {
@@ -112,6 +112,98 @@ describe('OrbitalView', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.getByText('real workloads finding')).toBeDefined();
     expect(screen.queryByText('budget halt')).toBeNull();
+  });
+
+  test('a Network orbit-status event updates only the Network node, leaving Workloads untouched', async () => {
+    const open = makeVerdict({ id: 'VRD-1', status: 'Open', title: 'a real open verdict' });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([open]);
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    // A real verdict is present, so the right rail renders the verdicts list (not the empty
+    // state), leaving 'no open findings' unambiguous to the two orbit nodes' own default text.
+    await waitFor(() => expect(screen.getAllByText('no open findings')).toHaveLength(2));
+
+    act(() => {
+      source.emit('orbit-status', {
+        orbitName: 'Network',
+        status: 'has-finding',
+        findingSummary: 'suspicious egress detected',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('suspicious egress detected')).toBeDefined();
+    });
+    // Workloads must remain at its clear default -- exactly one 'no open findings' left.
+    expect(screen.getAllByText('no open findings')).toHaveLength(1);
+    expect(screen.getAllByText('Workloads').length).toBeGreaterThan(0);
+    expect(screen.getByText('Network')).toBeDefined();
+  });
+
+  test('both orbit nodes render simultaneously with independent clear/finding visuals', async () => {
+    const open = makeVerdict({ id: 'VRD-1', status: 'Open', title: 'a real open verdict' });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([open]);
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    act(() => {
+      source.emit('orbit-status', {
+        orbitName: 'Workloads',
+        status: 'clear',
+        findingSummary: 'no open findings',
+      });
+      source.emit('orbit-status', {
+        orbitName: 'Network',
+        status: 'has-finding',
+        findingSummary: 'port-scan detected',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('port-scan detected')).toBeDefined();
+    });
+    expect(screen.getByText('no open findings')).toBeDefined();
+    expect(screen.getAllByText('Workloads').length).toBeGreaterThan(0);
+    expect(screen.getByText('Network')).toBeDefined();
+  });
+
+  test('when only Network has a finding, the aggregate hasFinding drives the orchestrator badge and exactly one flow line targets the Network node', async () => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+
+    const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    act(() => {
+      source.emit('orbit-status', {
+        orbitName: 'Network',
+        status: 'has-finding',
+        findingSummary: 'port-scan detected',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('port-scan detected')).toBeDefined();
+    });
+
+    // Orchestrator badge must show its "finding" (live) variant, not idle.
+    expect(container.querySelector('.ov-orch-badge--live')).not.toBeNull();
+    expect(container.querySelector('.ov-orch-badge--idle')).toBeNull();
+
+    // Exactly one flow line renders, and it targets the Network node's own position
+    // (translate(400 560)), not the Workloads node's (551 238).
+    const flowLines = container.querySelectorAll('line.flow');
+    expect(flowLines).toHaveLength(1);
+    expect(flowLines[0].getAttribute('x2')).toBe('400');
+    expect(flowLines[0].getAttribute('y2')).toBe('560');
   });
 
   test('filters the verdicts panel to Open/Investigating, excluding Resolved and Dismissed', async () => {

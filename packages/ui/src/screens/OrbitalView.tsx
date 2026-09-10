@@ -21,16 +21,24 @@ interface OrchestratorHealth {
   scheduleIntervalMs: number;
 }
 
-/** This session's resolved scope decision: only the Workloads orbit is real through Phase 4
+/** This session's resolved scope decision: Workloads and Network are the two real, live orbits
  *  (see `docs/screens/orbital-view-fields.md`). Every `orbit-status` payload -- the on-connect
- *  snapshot AND every live SSE event -- is filtered against this before it can reach the
- *  hardcoded "Workloads" node; other orbits (e.g. `orbit: 'Orchestrator'`, tagged by
- *  `packages/orchestrator/src/run.ts`'s budget-exhausted path) must never mislabel this node. */
-const WORKLOADS_ORBIT_NAME = 'Workloads';
+ *  snapshot AND every live SSE event -- is filtered against this before it can reach a live
+ *  orbit node; other orbits (e.g. `orbit: 'Orchestrator'`, tagged by
+ *  `packages/orchestrator/src/run.ts`'s budget-exhausted path) must never mislabel these nodes. */
+const LIVE_ORBIT_NAMES = ['Workloads', 'Network'] as const;
 
-/** The 3 orbits the design shows as permanently dim/dashed nodes -- not built in v1. Purely
+/** The 2 orbits the design shows as permanently dim/dashed nodes -- not built in v1. Purely
  *  decorative labels, matching docs/screens/design-canvas-export/Main.dc.html verbatim. */
-const UNBUILT_ORBITS = ['Identity', 'Network', 'Posture'] as const;
+const UNBUILT_ORBITS = ['Identity', 'Posture'] as const;
+
+/** Per-orbit target for the core-to-node flow-line/glow effect, keyed by orbit name -- mirrors
+ *  each orbit node's own SVG position (see the `translate(...)` on each `renderLiveOrbitNode`
+ *  call site below). */
+const FLOW_TARGETS: Record<string, { x: number; y: number; glowX: number; glowY: number }> = {
+  Workloads: { x: 551, y: 238, glowX: 424, glowY: 326 },
+  Network: { x: 400, y: 560, glowX: 400, glowY: 374 },
+};
 
 /** "current findings" for this panel means unresolved verdicts only -- Resolved/Dismissed/
  *  Inconclusive verdicts are real data but not an open finding requiring attention here. */
@@ -50,11 +58,13 @@ function truncate(text: string, maxChars: number): string {
   return text.length > maxChars ? text.slice(0, maxChars - 1).trimEnd() + '…' : text;
 }
 
-const CLEAR_ORBIT_STATUS: OrbitStatus = {
-  orbitName: WORKLOADS_ORBIT_NAME,
-  status: 'clear',
-  findingSummary: 'no open findings',
-};
+function clearOrbitStatus(orbitName: string): OrbitStatus {
+  return { orbitName, status: 'clear', findingSummary: 'no open findings' };
+}
+
+const INITIAL_ORBIT_STATUSES: Record<string, OrbitStatus> = Object.fromEntries(
+  LIVE_ORBIT_NAMES.map((name) => [name, clearOrbitStatus(name)]),
+);
 
 type LoadStatus = 'loading' | 'ready' | 'error';
 type SeverityFilter = 'all' | 'high' | 'medium';
@@ -88,7 +98,7 @@ const orbitIcon = (
 
 export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string) => void }) {
   const [verdicts, setVerdicts] = useState<Verdict[]>([]);
-  const [orbitStatus, setOrbitStatus] = useState<OrbitStatus>(CLEAR_ORBIT_STATUS);
+  const [orbitStatuses, setOrbitStatuses] = useState<Record<string, OrbitStatus>>(INITIAL_ORBIT_STATUSES);
   const [loadStatus, setLoadStatus] = useState<LoadStatus>('loading');
   const [feedDegraded, setFeedDegraded] = useState(false);
   const [orchestratorHealth, setOrchestratorHealth] = useState<OrchestratorHealth | null>(null);
@@ -125,8 +135,8 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
 
     source.addEventListener('orbit-status', (e) => {
       const status: OrbitStatus = JSON.parse((e as MessageEvent).data);
-      if (status.orbitName !== WORKLOADS_ORBIT_NAME) return;
-      setOrbitStatus(status);
+      if (!LIVE_ORBIT_NAMES.includes(status.orbitName as (typeof LIVE_ORBIT_NAMES)[number])) return;
+      setOrbitStatuses((prev) => ({ ...prev, [status.orbitName]: status }));
     });
 
     source.addEventListener('verdict', (e) => {
@@ -163,8 +173,56 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
     setRetryToken((t) => t + 1);
   };
 
+  /** Renders one live orbit node (Workloads or Network) at the given SVG position. `status` is
+   *  an explicit parameter -- not read implicitly from the `orbitStatuses` map -- so this helper
+   *  stays testable in isolation and its data flow stays visible at each call site. */
+  function renderLiveOrbitNode(
+    orbitName: string,
+    transform: string,
+    status: OrbitStatus,
+    clickableVerdict: Verdict | undefined,
+  ) {
+    const nodeHasFinding = status.status === 'has-finding';
+    return (
+      <g
+        key={orbitName}
+        transform={transform}
+        onClick={clickableVerdict ? () => onSelectVerdict(clickableVerdict.id) : undefined}
+        className={
+          (nodeHasFinding ? 'ov-orbit-node ov-orbit-node--finding' : 'ov-orbit-node ov-orbit-node--clear') +
+          (clickableVerdict ? ' ov-orbit-node--clickable' : '')
+        }
+        role={clickableVerdict ? 'button' : undefined}
+        aria-label={clickableVerdict ? `Open the top ${status.orbitName} verdict` : undefined}
+      >
+        <circle r="44" fill="transparent" />
+        {nodeHasFinding && <circle className="halo" r="26" fill="none" stroke="#ff8a5b" strokeWidth="1" />}
+        <circle r="26" fill="#0e1424" stroke={nodeHasFinding ? '#ff8a5b' : '#5ee3a1'} strokeWidth="1.5" />
+        <svg
+          x="-11"
+          y="-11"
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke={nodeHasFinding ? '#ff8a5b' : '#5ee3a1'}
+          strokeWidth="1.7"
+        >
+          <path d="M4 7l8-4 8 4v10l-8 4-8-4z" />
+          <path d="M4 7l8 4 8-4M12 11v10" />
+        </svg>
+        <text x="38" y="-24" fontFamily="Space Grotesk, Arial, sans-serif" fontSize="14" fontWeight="500" fill="#eef2f8">
+          {status.orbitName}
+        </text>
+        <text x="38" y="-8" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="10" fill={nodeHasFinding ? '#ff8a5b' : '#5ee3a1'}>
+          {truncate(status.findingSummary, MAX_FINDING_SUMMARY_CHARS)}
+        </text>
+      </g>
+    );
+  }
+
   const openVerdicts = verdicts.filter((v) => OPEN_VERDICT_STATUSES.has(v.status));
-  const hasFinding = orbitStatus.status === 'has-finding';
+  const hasFinding = Object.values(orbitStatuses).some((s) => s.status === 'has-finding');
 
   const topBar = (
     <div className="ov-topbar">
@@ -234,7 +292,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
     return (
       <div className="ov-topbar__status ov-topbar__status--live">
         <span className="ov-status-dot ov-status-dot--green blink" />
-        Shield active · 1 orbit watching
+        Shield active · {Object.keys(orbitStatuses).length} orbit(s) watching
       </div>
     );
   }
@@ -344,6 +402,12 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
   const filteredOpenVerdicts = openVerdicts.filter((v) => matchesSeverityFilter(v, severityFilter));
   const [expandedVerdict, ...collapsedVerdicts] = filteredOpenVerdicts;
 
+  /** The first open verdict whose timeline touches the given orbit -- each live orbit node
+   *  navigates only to a verdict that actually concerns it, scoped per node. */
+  function clickableVerdictFor(orbitName: string): Verdict | undefined {
+    return filteredOpenVerdicts.find((v) => v.timeline.some((t) => t.orbit === orbitName));
+  }
+
   return (
     <div className="orbital-view">
       {topBar}
@@ -409,43 +473,53 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
               <rect x="400" y="374" width="18" height="18" rx="3" />
               <rect x="424" y="374" width="18" height="18" rx="3" />
             </g>
-            {hasFinding && (
-              <g>
-                <line className="flow" x1="430" y1="322" x2="551" y2="238" stroke="#ff8a5b" strokeWidth="1.2" opacity="0.9" />
-                <rect x="424" y="326" width="18" height="18" rx="3" fill="#ff8a5b" filter="url(#ov-glow)" className="blink" />
-              </g>
+            {LIVE_ORBIT_NAMES.map(
+              (name) =>
+                orbitStatuses[name].status === 'has-finding' && (
+                  <g key={name}>
+                    <line
+                      className="flow"
+                      x1="430"
+                      y1="322"
+                      x2={FLOW_TARGETS[name].x}
+                      y2={FLOW_TARGETS[name].y}
+                      stroke="#ff8a5b"
+                      strokeWidth="1.2"
+                      opacity="0.9"
+                    />
+                    <rect
+                      x={FLOW_TARGETS[name].glowX}
+                      y={FLOW_TARGETS[name].glowY}
+                      width="18"
+                      height="18"
+                      rx="3"
+                      fill="#ff8a5b"
+                      filter="url(#ov-glow)"
+                      className="blink"
+                    />
+                  </g>
+                ),
             )}
             <text x="400" y="418" textAnchor="middle" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="11" fill="#7f8ba0">
               prod-eu-west
             </text>
 
-            {/* Workloads orbit: the one real orbit in v1. Clickable only when there's a real
-                top verdict to navigate to -- role/cursor/handler all agree on that, independent
-                of the has-finding/clear visual variant (orbitStatus can lag the verdict list). */}
-            <g
-              transform="translate(551 238)"
-              onClick={expandedVerdict ? () => onSelectVerdict(expandedVerdict.id) : undefined}
-              className={
-                (hasFinding ? 'ov-orbit-node ov-orbit-node--finding' : 'ov-orbit-node ov-orbit-node--clear') +
-                (expandedVerdict ? ' ov-orbit-node--clickable' : '')
-              }
-              role={expandedVerdict ? 'button' : undefined}
-              aria-label={expandedVerdict ? `Open the top ${orbitStatus.orbitName} verdict` : undefined}
-            >
-              <circle r="44" fill="transparent" />
-              {hasFinding && <circle className="halo" r="26" fill="none" stroke="#ff8a5b" strokeWidth="1" />}
-              <circle r="26" fill="#0e1424" stroke={hasFinding ? '#ff8a5b' : '#5ee3a1'} strokeWidth="1.5" />
-              <svg x="-11" y="-11" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke={hasFinding ? '#ff8a5b' : '#5ee3a1'} strokeWidth="1.7">
-                <path d="M4 7l8-4 8 4v10l-8 4-8-4z" />
-                <path d="M4 7l8 4 8-4M12 11v10" />
-              </svg>
-              <text x="38" y="-24" fontFamily="Space Grotesk, Arial, sans-serif" fontSize="14" fontWeight="500" fill="#eef2f8">
-                {orbitStatus.orbitName}
-              </text>
-              <text x="38" y="-8" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="10" fill={hasFinding ? '#ff8a5b' : '#5ee3a1'}>
-                {truncate(orbitStatus.findingSummary, MAX_FINDING_SUMMARY_CHARS)}
-              </text>
-            </g>
+            {/* Live orbit nodes: Workloads and Network are both real in v1.1. Each node is
+                clickable only when there's a real open verdict touching that orbit to navigate
+                to -- role/cursor/handler all agree on that, independent of the has-finding/clear
+                visual variant (an orbit's status can lag the verdict list). */}
+            {renderLiveOrbitNode(
+              'Workloads',
+              'translate(551 238)',
+              orbitStatuses['Workloads'],
+              clickableVerdictFor('Workloads'),
+            )}
+            {renderLiveOrbitNode(
+              'Network',
+              'translate(400 560)',
+              orbitStatuses['Network'],
+              clickableVerdictFor('Network'),
+            )}
 
             {/* Unbuilt orbits */}
             <g transform="translate(246 200)" className="ov-orbit-node ov-orbit-node--unbuilt">
@@ -461,19 +535,6 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
                 not built · after v1
               </text>
             </g>
-            <g transform="translate(400 560)" className="ov-orbit-node ov-orbit-node--unbuilt">
-              <circle r="22" fill="#080b12" stroke="#243049" strokeWidth="1" strokeDasharray="3 4" />
-              <svg x="-10" y="-10" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#3b4a66" strokeWidth="1.6">
-                <circle cx="12" cy="12" r="9" />
-                <path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" />
-              </svg>
-              <text x="34" y="0" fontFamily="Space Grotesk, Arial, sans-serif" fontSize="13" fill="#9fb3c8">
-                {UNBUILT_ORBITS[1]}
-              </text>
-              <text x="34" y="15" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="10" fill="#7f8ba0">
-                not built · after v1
-              </text>
-            </g>
             <g transform="translate(608 505)" className="ov-orbit-node ov-orbit-node--unbuilt">
               <circle r="22" fill="#080b12" stroke="#243049" strokeWidth="1" strokeDasharray="3 4" />
               <svg x="-10" y="-10" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#3b4a66" strokeWidth="1.6">
@@ -481,7 +542,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
                 <path d="M9 12l2 2 4-4" />
               </svg>
               <text x="34" y="0" fontFamily="Space Grotesk, Arial, sans-serif" fontSize="13" fill="#9fb3c8">
-                {UNBUILT_ORBITS[2]}
+                {UNBUILT_ORBITS[1]}
               </text>
               <text x="34" y="15" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="10" fill="#7f8ba0">
                 not built · after v1
@@ -543,7 +604,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
                 <div className="ov-empty-state__headline">Nothing needs your attention</div>
                 <div className="verdicts-panel__header ov-empty-state__body">no open findings</div>
                 <div className="ov-empty-state__coverage-note mono">
-                  Identity, Network and Posture are not built yet — a clean Workloads result does
+                  Identity and Posture are not built yet — a clean Workloads result does
                   not mean the cluster is clean.
                 </div>
               </div>
@@ -657,7 +718,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
                     <span className="verdict-card__collapsed-body">
                       <span className="verdict-card__title">{v.title}</span>
                       <span className="verdict-card__collapsed-meta mono">
-                        {v.id} · {v.timeline[0]?.orbit ?? WORKLOADS_ORBIT_NAME} · {v.severity} ·{' '}
+                        {v.id} · {v.timeline[0]?.orbit ?? 'Unknown orbit'} · {v.severity} ·{' '}
                         {formatRelativeTime(v.issuedAt)}
                       </span>
                     </span>
