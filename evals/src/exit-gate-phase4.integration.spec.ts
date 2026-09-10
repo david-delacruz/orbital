@@ -1,4 +1,4 @@
-import { describe, test, expect } from 'vitest';
+import { describe, test, expect, afterAll } from 'vitest';
 import { execSync } from 'node:child_process';
 import * as path from 'node:path';
 
@@ -16,6 +16,17 @@ const NAMESPACE = 'orbital';
 // (`orbital`) `kubectl auth can-i` defaults to when no `-n` is given.
 const WATCH_NAMESPACE = 'orbital-evals';
 const SCHEDULE_INTERVAL_MS = 15_000;
+// How long we're willing to wait for the orchestrator's ONE-TIME immediate startup run
+// (`packages/orchestrator/src/main.ts`'s `await triggerRun(runConfig)` fired BEFORE
+// `startScheduler(intervalMs, runConfig)` — a deliberate P4.5 fix for a different race) to
+// complete and produce verdicts for the 3 incidents planted before `helm install`
+// (`phase4-exit-gate.sh` deliberately withholds `crash-loop-new-image.yaml` — see below).
+// Generous relative to the empirically observed ~3.5-3.8s full investigation run, to absorb
+// real pod-startup and port-forward jitter.
+const STARTUP_RUN_TIMEOUT_MS = 60_000;
+// Margin added on top of the configured scheduling interval when waiting for the periodic tick
+// that must discover the crash-loop incident planted only AFTER the immediate run has settled.
+const SCHEDULE_MARGIN_MS = 30_000;
 
 function portForwardServer(): { url: string; stop: () => void } {
   // Assumes a single `orbital-server` Service (P4.9); a fixed local port keeps this
@@ -26,30 +37,88 @@ function portForwardServer(): { url: string; stop: () => void } {
   return { url: 'http://localhost:18080', stop: () => execSync(`kill ${proc.toString().trim()} || true`) };
 }
 
+/**
+ * Fetches `${baseUrl}/api/verdicts`, tolerating BOTH non-2xx responses (transient port-forward
+ * / pod-startup noise — e.g. 502/504 from a still-starting server pod) AND connection-level
+ * failures (`ECONNREFUSED` / undici's generic "fetch failed", e.g. `kubectl port-forward`'s
+ * local listener not open yet) by returning an empty array instead of throwing. Callers treat
+ * an empty array as "not found yet" and keep polling until their own deadline — a genuine
+ * failure to ever find the expected verdict is reported by the caller's final `expect`, not by
+ * an opaque uncaught rejection escaping the polling loop.
+ */
+async function pollVerdicts(baseUrl: string): Promise<Array<{ title: string }>> {
+  try {
+    const res = await fetch(`${baseUrl}/api/verdicts`);
+    if (!res.ok) return [];
+    return await res.json();
+  } catch (err) {
+    console.log(`[exit-gate] /api/verdicts fetch failed, retrying: ${(err as Error).message}`);
+    return [];
+  }
+}
+
 describe('Phase 4 exit gate — real kind cluster', () => {
-  test('accept line 1+2: helm install brings up the stack and the UI-facing API shows a planted incident\'s verdict within one scheduling interval', async () => {
+  afterAll(() => {
+    // Automated cluster teardown (REM-FIX P4.11, user-approved convention change from Phase
+    // 2/3's manual-teardown convention). This `afterAll` — not a trap in `phase4-exit-gate.sh`
+    // — is the correct layer: the script only ever sets up the cluster and exits BEFORE this
+    // spec runs (`bash phase4-exit-gate.sh && vitest run ...` is two separate processes), so a
+    // trap on the script's own EXIT would tear the cluster down immediately after setup, before
+    // any test executed against it. This hook runs once, after all tests in this file finish
+    // (pass or fail), making it the true last step of the whole exit-gate invocation.
+    // Escape hatch: set ORBITAL_EXIT_GATE_KEEP_CLUSTER=1 to skip teardown and inspect a failed
+    // run's cluster state by hand.
+    if (process.env.ORBITAL_EXIT_GATE_KEEP_CLUSTER === '1') {
+      console.log('[exit-gate] ORBITAL_EXIT_GATE_KEEP_CLUSTER=1 set, skipping cluster teardown.');
+      return;
+    }
+    // Explicit --name orbital only — never a bare `kind delete cluster`, which could default to
+    // (and destroy) an unrelated cluster such as `thaamiru-sandbox`.
+    execSync('kind delete cluster --name orbital', { stdio: 'inherit' });
+  });
+
+  test('accept line 1+2: helm install brings up the stack and the periodic scheduler discovers a newly-planted incident within one scheduling interval', async () => {
     const pf = portForwardServer();
     try {
       await new Promise((r) => setTimeout(r, 2000)); // let the port-forward establish
-      const deadline = Date.now() + SCHEDULE_INTERVAL_MS + 30_000; // interval + margin
+
+      // Phase A: wait for the orchestrator's ONE-TIME immediate startup run to complete, using
+      // the verdicts from the 3 incidents already planted before `helm install` (see
+      // `phase4-exit-gate.sh`) as the observable completion signal — NOT a fixed sleep, and NOT
+      // the crash-loop incident itself, which must not exist yet for the periodicity proof
+      // below to mean anything.
+      const startupDeadline = Date.now() + STARTUP_RUN_TIMEOUT_MS;
+      let startupSettled = false;
+      let crashAlreadyPresent = false;
+      while (Date.now() < startupDeadline && !startupSettled) {
+        const verdicts = await pollVerdicts(pf.url);
+        crashAlreadyPresent = verdicts.some((v) => v.title.toLowerCase().includes('crash'));
+        startupSettled = verdicts.length > 0;
+        if (!startupSettled) await new Promise((r) => setTimeout(r, 2000));
+      }
+      expect(startupSettled).toBe(true);
+      // Sanity check on this test's own precondition: if this ever fires, `phase4-exit-gate.sh`
+      // regressed and planted `crash-loop-new-image.yaml` too early, which would make the
+      // periodicity proof below meaningless (the exact CRITICAL bug this REM-FIX addresses).
+      expect(crashAlreadyPresent).toBe(false);
+
+      // Phase B: only NOW plant the crash-loop incident. Because it did not exist during the
+      // immediate startup run confirmed above, the ONLY way it can be found is the periodic
+      // `setInterval` tick started by `startScheduler()` actually firing — this is what proves
+      // the periodic scheduler genuinely works, not just that some investigation ran once.
+      execSync('kubectl apply -f evals/src/incidents/crash-loop-new-image.yaml', { cwd: REPO_ROOT });
+      const tickDeadline = Date.now() + SCHEDULE_INTERVAL_MS + SCHEDULE_MARGIN_MS;
       let found = false;
-      while (Date.now() < deadline && !found) {
-        // Tolerate non-200s (e.g. a not-yet-ready port-forward or a still-starting server pod
-        // returning 502/504) as "not found yet" rather than parsing a non-JSON error body —
-        // this loop's job is to poll until the real pipeline produces a verdict, not to fail
-        // fast on transient startup noise.
-        const res = await fetch(`${pf.url}/api/verdicts`);
-        if (res.ok) {
-          const verdicts = await res.json();
-          found = verdicts.some((v: { title: string }) => v.title.toLowerCase().includes('crash'));
-        }
+      while (Date.now() < tickDeadline && !found) {
+        const verdicts = await pollVerdicts(pf.url);
+        found = verdicts.some((v) => v.title.toLowerCase().includes('crash'));
         if (!found) await new Promise((r) => setTimeout(r, 3000));
       }
       expect(found).toBe(true);
     } finally {
       pf.stop();
     }
-  }, 90_000);
+  }, STARTUP_RUN_TIMEOUT_MS + SCHEDULE_INTERVAL_MS + SCHEDULE_MARGIN_MS + 15_000);
 
   test('accept line 3: helm lint and a kubeconform check pass', () => {
     // P4.8's REM-FIX (commit `c3d8e2d`) added `fail`-guards to networkpolicy.yaml: whenever

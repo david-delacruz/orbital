@@ -138,15 +138,106 @@ EXIT: 0 — thaamiru-sandbox present and untouched before AND after every cluste
 session; only the `orbital` cluster (created and deleted this session) was ever touched.
 ```
 
-**0 REM-FIX cycles this phase** (2 inline fixes to this phase's own new spec file, caught and
-fixed during the same session before any review handoff — not a remediation cycle against
-already-reviewed/committed code).
+**2 inline fixes to this phase's own new spec file** (caught and fixed during the same session
+before any review handoff — not a remediation cycle against already-reviewed/committed code), plus
+**1 REM-FIX cycle** applied afterward (below) — this BUILD's 10th and final circuit-breaker
+checkpoint.
 
-**All 4 `plan_v1.md` Phase 4 accept lines proven:**
+---
+
+### REM-FIX (cycle 10, this BUILD's final) — 4 findings, user approved fixing everything
+
+**Findings fixed:**
+1. **[CRITICAL]** The original exit-gate spec planted the crash-loop incident BEFORE `helm
+   install` ever created the orchestrator pod. `packages/orchestrator/src/main.ts` fires an
+   immediate `await triggerRun(runConfig)` BEFORE `startScheduler(intervalMs, runConfig)` (a
+   deliberate P4.5 fix), so the spec's ONE test could pass entirely off the one-time immediate
+   startup run — the periodic `setInterval` loop never had to fire even once. Empirically
+   confirmed by 3 full test runs completing in 3.5-3.8s each, far under the 15s
+   `scheduleIntervalMs`.
+   **Fix:** `evals/scripts/phase4-exit-gate.sh` no longer applies `crash-loop-new-image.yaml`
+   during setup (the other 3 incidents + model stubs still are). The spec
+   (`evals/src/exit-gate-phase4.integration.spec.ts`) now: (a) polls `/api/verdicts` until the
+   3 pre-planted incidents' verdicts appear (proof the immediate run completed) while asserting
+   NO crash-related verdict is present yet; (b) only then `kubectl apply`s
+   `crash-loop-new-image.yaml`; (c) polls up to `SCHEDULE_INTERVAL_MS + SCHEDULE_MARGIN_MS` for
+   the crash verdict to appear. Independently re-verified outside the test harness with real
+   wall-clock timestamps on a live cluster: incident planted at `05:14:00.3`, first detected via
+   the scheduled tick at `05:14:10.917` (~10.6s later, not instantaneous), then re-detected every
+   ~15s tick afterward (`05:14:25.899`, `05:14:40.936`) — this is only possible if the periodic
+   scheduler is genuinely firing, since the incident did not exist during the immediate startup
+   run.
+2. **[HIGH]** The polling loop's `fetch()` call only checked `!res.ok`; a connection-level throw
+   (`ECONNREFUSED`/"fetch failed", e.g. before `kubectl port-forward`'s local listener opens)
+   would propagate uncaught and fail the test with an opaque error instead of retrying.
+   **Fix:** extracted a `pollVerdicts()` helper that wraps the `fetch()` call in try/catch,
+   logs and treats a connection error the same as a non-ok response ("not found yet"), and lets
+   the caller's own deadline-driven `expect` report a real timeout if it never succeeds.
+3. **[MEDIUM]** This close-out entry omitted the whole-BUILD cumulative REM-FIX count that every
+   prior phase's close-out (P0-P3) stated explicitly. **Fix:** see the cumulative-count sentence
+   at the end of this entry — independently re-derived from the workflow artifact's own
+   `circuit_breaker.remfix_count`/`remediation_history` fields, not asserted from memory or from
+   the remediation prompt (Phase 3's own close-out mis-stated this exact kind of count twice
+   before being caught — see `.craftflow/state/project/activeContext.md` Decisions).
+4. **[Convention change, user-approved]** Added automated `kind` cluster teardown — this project's
+   prior convention (Phase 2/3, and originally this phase) was manual teardown. **Fix:** an
+   `afterAll` in the vitest spec now runs `kind delete cluster --name orbital` after all 3 tests
+   finish (pass or fail); `evals/scripts/phase4-exit-gate.sh` deliberately does NOT trap its own
+   EXIT for this (it exits before the spec runs, so a script-level trap would tear the cluster
+   down before any test executed — see the script's own header comment). Escape hatch:
+   `ORBITAL_EXIT_GATE_KEEP_CLUSTER=1` skips automatic teardown for post-failure inspection. Every
+   cluster operation still uses explicit `--name orbital`; `thaamiru-sandbox` was confirmed
+   present and untouched before and after every cluster operation in this REM-FIX session too.
+
+**Re-verified (commands + results, this REM-FIX session, fresh `kind` cluster):**
+```
+$ kind get clusters                                    # BEFORE
+thaamiru-sandbox
+$ bash evals/scripts/phase4-exit-gate.sh               # crash-loop-new-image.yaml NOT applied
+... EXIT 0 (same setup sequence as before, minus the crash-loop incident)
+$ kubectl get pods -n orbital-evals                    # confirms no "checkout" pod yet
+byo-verdict-stub-... local-triage-stub-... over-privileged worker debug-tools   (all Running)
+$ pnpm --filter evals exec vitest run --config vitest.integration.config.ts \
+    src/exit-gate-phase4.integration.spec.ts
+ ✓ accept line 1+2: helm install brings up the stack and the periodic scheduler discovers a
+   newly-planted incident within one scheduling interval
+ ✓ accept line 3: helm lint and a kubeconform check pass
+ ✓ accept line 4: RBAC shows no write verbs for the orbit-workloads ServiceAccount
+Deleting cluster "orbital" ... Deleted nodes: ["orbital-control-plane"]   # automated afterAll
+Test Files  1 passed (1) / Tests  3 passed (3)
+EXIT: 0   (reproduced twice this REM-FIX session: 9.33s and 17.30s wall time, both correct —
+duration varies with where in the 15s interval the crash-loop plant lands, by design)
+$ kind get clusters                                    # AFTER, both runs
+thaamiru-sandbox
+```
+```
+$ pnpm typecheck && pnpm lint && CI=true pnpm test && pnpm audit --audit-level=high
+EXIT: 0 all four. 399/399 tests (same count as before this REM-FIX, 0 regressions):
+packages/core 201, packages/orbit-workloads 87, packages/server 20, packages/ui 16,
+packages/orchestrator 47, evals 28. pnpm audit: 2 low (same 2 pre-existing, unchanged).
+$ pgrep -f "vitest|jest" || echo "Clean"
+Clean
+```
+
+**Whole-BUILD cumulative REM-FIX count:** this BUILD had exactly **10 REM-FIX cycles** total,
+across **P4.0, P4.1, P4.3, P4.5, P4.6, P4.7, P4.8, P4.9, P4.10, and P4.11 (this final one)** —
+independently re-derived from `.craftflow/state/workflows/wf-execute-approved-gated-phase-4-s-20260909-172857-29355ae4.json`'s
+own `circuit_breaker.remfix_count: 10` and `remediation_history` array (not asserted from the
+remediation prompt or from memory), per this project's own hard-learned Phase 3 lesson that a
+REM-FIX count must be re-derived from the raw workflow artifact, not just written down.
+
+---
+
+**All 4 `plan_v1.md` Phase 4 accept lines proven (re-confirmed after REM-FIX):**
 1. `helm install orbital charts/orbital` on `kind` brings up the stack — PASS.
 2. The UI-facing API (`GET /api/verdicts`) shows a planted incident's verdict within one
-   scheduling interval — PASS (crash-loop verdict present within the first ~15s tick, reproduced
-   continuously for ~5 minutes).
+   scheduling interval — PASS, and genuinely proven against the periodic `setInterval` scheduler
+   itself (REM-FIX cycle 10): the crash-loop incident is planted only AFTER the orchestrator's
+   one-time immediate startup run has already completed and settled (confirmed via the other 3
+   pre-planted incidents' verdicts), so its detection can only come from a real scheduled tick —
+   independently confirmed with real wall-clock timestamps (planted `05:14:00.3`, first detected
+   `05:14:10.917`, ~10.6s later — not instantaneous — then re-detected every ~15s tick
+   afterward).
 3. `helm lint` and a `kubeconform` check pass — PASS (`0 chart(s) failed`; `9 resources ... 0
    invalid, 0 errors`).
 4. RBAC verified with `kubectl auth can-i --list --as=system:serviceaccount:orbital:orbit-workloads`
