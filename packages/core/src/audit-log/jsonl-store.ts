@@ -240,15 +240,22 @@ export class JsonlAuditStore implements AuditStore {
     if (!fs.existsSync(this.filePath)) return { rotated: false };
     const content = fs.readFileSync(this.filePath, 'utf8');
     const lines = content.split('\n').filter((l) => l.trim());
-    let oldestTimestamp: string | undefined;
+    // REM-FIX CRITICAL: scan the WHOLE file and take the TRUE minimum timestamp across every
+    // parsed entry -- not just the first parseable line. AuditEntryInput.timestamp is
+    // caller-supplied (captured before an async round-trip, appended only after), and
+    // scheduler.ts's tick is fire-and-forget against this store's shared mutex, so a
+    // faster later-tick append can land in the file BEFORE a slower earlier-tick one's. The
+    // positionally-first line is therefore not provably the chronologically-oldest entry.
+    let oldestTimestampMs: number | undefined;
     for (const line of lines) {
       try {
-        oldestTimestamp = (JSON.parse(line) as AuditEntry).timestamp;
-        break; // first parseable line is the oldest surviving entry
+        const ts = new Date((JSON.parse(line) as AuditEntry).timestamp).getTime();
+        if (oldestTimestampMs === undefined || ts < oldestTimestampMs) oldestTimestampMs = ts;
       } catch {
-        continue; // tolerate a corrupt leading line, matching read()'s own skip contract
+        continue; // tolerate a corrupt line anywhere in the file, matching read()'s own skip contract
       }
     }
+    const oldestTimestamp = oldestTimestampMs === undefined ? undefined : new Date(oldestTimestampMs).toISOString();
     if (!oldestTimestamp) {
       if (lines.length > 0) {
         // REM-FIX HIGH: every line in the live file failed JSON.parse -- without this warning,

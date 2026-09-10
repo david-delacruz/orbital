@@ -778,6 +778,33 @@ test('rotateIfExpired() warns (does not silently no-op) when every line in a non
   }
 });
 
+test('rotateIfExpired() uses the TRUE oldest timestamp across ALL entries, not the positionally-first line', async () => {
+  // Simulates the concurrent-tick race the retention plan documents: a faster later-tick
+  // investigation's append() can land in the file BEFORE a slower earlier-tick one's, so the
+  // positionally-FIRST line is not necessarily the chronologically-oldest entry. Written as raw
+  // JSONL (not via store.append(), which always appends in call order) to reproduce that
+  // out-of-position ordering directly.
+  const recent = new Date().toISOString();
+  const trueOldest = new Date(Date.now() - 1000 * 60 * 60 * 24 * 100).toISOString(); // 100 days ago
+  const line1 = JSON.stringify({
+    seq: 1, hash: 'h1', prevHash: GENESIS_HASH, timestamp: recent,
+    actor: 'test-agent', tool: 'read_file', args: {}, decision: 'allow',
+  });
+  const line2 = JSON.stringify({
+    seq: 2, hash: 'h2', prevHash: 'h1', timestamp: trueOldest,
+    actor: 'test-agent', tool: 'read_file', args: {}, decision: 'allow',
+  });
+  fs.writeFileSync(tmpFile, line1 + '\n' + line2 + '\n', 'utf8');
+
+  const store = new JsonlAuditStore(tmpFile);
+  const result = await store.rotateIfExpired(1000 * 60 * 60 * 24 * 90); // 90-day threshold
+  // A position-based check would read line1 (recent) as "the oldest" and never rotate. The true
+  // oldest entry (positionally second, 100 days old) exceeds the threshold, so it MUST rotate.
+  expect(result.rotated).toBe(true);
+  expect(fs.existsSync(tmpFile)).toBe(false);
+  fs.rmSync(result.rotatedTo!, { force: true });
+});
+
 test('rotateIfExpired() rejects (does not silently swallow) when fs.renameSync throws', async () => {
   const store = new JsonlAuditStore(tmpFile);
   const old = new Date(Date.now() - 1000 * 60 * 60 * 24 * 100).toISOString();
