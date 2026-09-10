@@ -1,5 +1,5 @@
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
-import { JsonlAuditStore, parseVerdictFromEntry, type Verdict } from '@orbital/core';
+import { JsonlAuditStore, parseVerdictFromEntry, type Verdict, type ReadStats } from '@orbital/core';
 
 export interface OrbitStatus {
   orbitName: string;
@@ -7,12 +7,33 @@ export interface OrbitStatus {
   findingSummary: string;
 }
 
+/** Signal for the UI/health endpoint to distinguish "the orchestrator is genuinely dead/stuck"
+ *  from "the browser's own connection to the server is flaky" (the latter is the pre-existing
+ *  SSE feed-degraded indicator, OrbitalView.tsx). Derived from the evidence log's own most
+ *  recent entry timestamp -- the shared emptyDir volume is the only signal `server` can see
+ *  about `orchestrator`'s liveness beyond Kubernetes' own pod-level probes. */
+export interface OrchestratorHealth {
+  degraded: boolean;
+  lastEntryAt: string | null;
+  msSinceLastEntry: number | null;
+  scheduleIntervalMs: number;
+}
+
 export type VerdictStoreEvent =
   | { type: 'verdict'; verdict: Verdict }
   | { type: 'orbit-status'; status: OrbitStatus }
+  | { type: 'orchestrator-health'; health: OrchestratorHealth }
   | { type: 'error'; message: string };
 
 const UNRESOLVED_STATUSES = new Set(['Open', 'Investigating']);
+
+/** REM-FIX CRITICAL (post-close holistic recheck, finding 2): how many multiples of the
+ *  configured scheduling interval must elapse with no new evidence-log entry before the
+ *  orchestrator is considered degraded/stale. >1x alone would false-positive on ordinary
+ *  per-tick jitter (investigation duration, cluster API latency); 2.5x gives real margin
+ *  while still catching a genuinely dead/stuck orchestrator well before an operator would
+ *  otherwise notice. */
+const STALENESS_MULTIPLIER = 2.5;
 
 /** Pure — no I/O. Most recent (by issuedAt) unresolved verdict whose `timeline` touches
  *  `orbitName` wins; "no open findings" is the fixed clear-state summary text. */
@@ -23,6 +44,22 @@ export function deriveOrbitStatus(verdicts: Verdict[], orbitName: string): Orbit
   const latest = relevant[0];
   if (!latest) return { orbitName, status: 'clear', findingSummary: 'no open findings' };
   return { orbitName, status: 'has-finding', findingSummary: latest.title };
+}
+
+/** Pure — no I/O. `lastEntryAt` is the evidence log's most recently observed entry timestamp
+ *  (null when nothing has been seen yet, e.g. right after startup -- never reported as
+ *  degraded, since "no data yet" is not the same signal as "was alive, then went stale"). */
+export function computeOrchestratorHealth(
+  lastEntryAt: string | null,
+  scheduleIntervalMs: number,
+  nowMs: number = Date.now(),
+): OrchestratorHealth {
+  if (lastEntryAt === null) {
+    return { degraded: false, lastEntryAt: null, msSinceLastEntry: null, scheduleIntervalMs };
+  }
+  const msSinceLastEntry = Math.max(0, nowMs - new Date(lastEntryAt).getTime());
+  const degraded = msSinceLastEntry > scheduleIntervalMs * STALENESS_MULTIPLIER;
+  return { degraded, lastEntryAt, msSinceLastEntry, scheduleIntervalMs };
 }
 
 /**
@@ -51,12 +88,20 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
   // health endpoint / UI to surface.
   private skippedEntryCount = 0;
   private lastSkipAt: string | null = null;
+  // REM-FIX CRITICAL (post-close holistic recheck, finding 2): timestamp of the most recently
+  // observed AuditEntry (any tool, not just verdict.append) -- the only liveness signal
+  // `server` can see about `orchestrator` beyond Kubernetes' own pod-level probes. Feeds
+  // getOrchestratorHealth()/computeOrchestratorHealth().
+  private lastEntryAt: string | null = null;
 
   constructor(
     auditLogPath: string = process.env.ORBITAL_AUDIT_LOG_PATH ?? '/data/evidence.jsonl',
     private readonly pollIntervalMs: number = Number(process.env.ORBITAL_POLL_INTERVAL_MS ?? 2000),
   ) {
-    this.store = new JsonlAuditStore(auditLogPath);
+    // REM-FIX MEDIUM (post-close holistic recheck, finding 5): this service never appends --
+    // read-only, so it must never hold the single-writer advisory lock (see
+    // JsonlAuditStoreOptions.readOnly's own doc comment).
+    this.store = new JsonlAuditStore(auditLogPath, { readOnly: true });
   }
 
   async onModuleInit(): Promise<void> {
@@ -83,7 +128,13 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
       // their timeline entries orbit: 'Orchestrator', which was previously
       // silently missed.
       const touchedOrbits = new Set<string>();
-      for await (const entry of this.store.read({ fromSeq: this.lastSeq + 1 })) {
+      // REM-FIX CRITICAL (post-close holistic recheck, finding 1): a torn-write fragment glued
+      // to the next real append is skipped WITHOUT a seq jump (the reused seq means the
+      // seq-gap arithmetic below sees nothing) -- readStats is JsonlAuditStore's own direct
+      // "did I skip anything on this read" signal, independent of seq arithmetic, so it also
+      // catches that pattern.
+      const readStats: ReadStats = { skippedLines: 0 };
+      for await (const entry of this.store.read({ fromSeq: this.lastSeq + 1 }, readStats)) {
         // REM-FIX HIGH: detect a gap in consecutive seq values — evidence
         // that JsonlAuditStore.read() (packages/core) silently skipped a
         // corrupt/truncated line between the previous entry we saw and this
@@ -93,6 +144,7 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
           this.lastSkipAt = new Date().toISOString();
         }
         this.lastSeq = entry.seq;
+        this.lastEntryAt = entry.timestamp;
         if (entry.tool !== 'verdict.append') continue;
         let verdict: Verdict;
         try {
@@ -106,10 +158,20 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
         for (const timelineEntry of verdict.timeline) touchedOrbits.add(timelineEntry.orbit);
         for (const listener of this.listeners) listener({ type: 'verdict', verdict });
       }
+      if (readStats.skippedLines > 0) {
+        this.skippedEntryCount += readStats.skippedLines;
+        this.lastSkipAt = new Date().toISOString();
+      }
       for (const orbitName of touchedOrbits) {
         const status = deriveOrbitStatus(this.list(), orbitName);
         for (const listener of this.listeners) listener({ type: 'orbit-status', status });
       }
+      // REM-FIX CRITICAL (post-close holistic recheck, finding 2): emitted every tick,
+      // independent of whether this tick saw any new entries -- staleness is specifically
+      // about the ABSENCE of new entries over time, so it must keep being recomputed even
+      // when nothing new arrived.
+      const health = this.getOrchestratorHealth();
+      for (const listener of this.listeners) listener({ type: 'orchestrator-health', health });
     } catch (err) {
       // REM-FIX HIGH: a non-ENOENT read error (EACCES, I/O error, etc. —
       // JsonlAuditStore.read() already swallows ENOENT internally and never
@@ -135,6 +197,14 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
 
   currentOrbitStatus(orbitName: string): OrbitStatus {
     return deriveOrbitStatus(this.list(), orbitName);
+  }
+
+  /** REM-FIX CRITICAL (post-close holistic recheck, finding 2): degraded once no evidence-log
+   *  entry has been seen for more than STALENESS_MULTIPLIER x ORBITAL_SCHEDULE_INTERVAL_MS --
+   *  the signal HealthController and the UI's degraded banner both read. */
+  getOrchestratorHealth(nowMs: number = Date.now()): OrchestratorHealth {
+    const scheduleIntervalMs = Number(process.env.ORBITAL_SCHEDULE_INTERVAL_MS ?? 60_000);
+    return computeOrchestratorHealth(this.lastEntryAt, scheduleIntervalMs, nowMs);
   }
 
   subscribe(fn: (event: VerdictStoreEvent) => void): () => void {

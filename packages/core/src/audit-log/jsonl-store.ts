@@ -56,6 +56,25 @@ export interface JsonlAuditStoreOptions {
    * is never stored in the JSONL file.
    */
   hmacKey?: string;
+  /**
+   * REM-FIX MEDIUM (post-close holistic recheck): a read-only consumer (e.g. a
+   * dashboard-serving gateway that only ever calls read()/verifyChain(), never append()) has
+   * no business holding the single-writer advisory lock -- skip acquiring it entirely. Every
+   * `JsonlAuditStore` used purely for polling/reading should set this so a real writer
+   * instance targeting the same file never sees a permanently-true, non-actionable EEXIST
+   * warning.
+   */
+  readOnly?: boolean;
+}
+
+/** Mutable, per-`read()`-call stats the caller can pass in to learn whether ANY line was
+ *  skipped as unparseable/corrupt during that call -- a direct signal instead of having to
+ *  infer it from seq arithmetic (which misses the SEQ-REUSE corruption pattern: a torn-write
+ *  fragment glued to the next entry is skipped without ever advancing the seq counter, so a
+ *  gap-based detector sees nothing). A plain object (not an instance field) so concurrent
+ *  read() calls never share/clobber each other's counts. */
+export interface ReadStats {
+  skippedLines: number;
 }
 
 /**
@@ -109,7 +128,11 @@ export class JsonlAuditStore implements AuditStore {
         'Set SHIELD_AUDIT_HMAC_KEY in production.'
       );
     }
-    this._acquireAdvisoryLock();
+    // REM-FIX MEDIUM: a read-only consumer never writes, so it has no business holding (or
+    // contending for) the single-writer advisory lock -- see JsonlAuditStoreOptions.readOnly.
+    if (!options?.readOnly) {
+      this._acquireAdvisoryLock();
+    }
   }
 
   /**
@@ -212,8 +235,37 @@ export class JsonlAuditStore implements AuditStore {
     };
     const hash = computeEntryHash(entryWithoutHash, this.hmacKey);
     const full: AuditEntry = { ...entryWithoutHash, hash };
-    fs.appendFileSync(this.filePath, JSON.stringify(full) + '\n', 'utf8');
+    // REM-FIX CRITICAL (post-close holistic recheck): if a prior write crashed mid-append (e.g.
+    // OOM-kill -- a real trigger, both containers run under resources.limits.memory: 512Mi), the
+    // file can end with a newline-less trailing fragment. Appending directly onto that fragment
+    // would glue this entry onto it, producing ONE unparseable line that read() silently skips
+    // forever -- permanently destroying this entry and reusing its seq for whatever gets
+    // appended next. Separate with a leading '\n' whenever the file already has content that
+    // doesn't end in one, so this entry always lands on its own clean, parseable line.
+    const prefix = this._needsLeadingNewline() ? '\n' : '';
+    fs.appendFileSync(this.filePath, prefix + JSON.stringify(full) + '\n', 'utf8');
     return full;
+  }
+
+  /** True when the file exists, is non-empty, and its last byte is not '\n' -- i.e. a prior
+   *  write was torn mid-append and left a corrupt trailing fragment. Reads only the last byte
+   *  (not the whole file) so this stays cheap on a large evidence log. */
+  private _needsLeadingNewline(): boolean {
+    let fd: number;
+    try {
+      fd = fs.openSync(this.filePath, 'r');
+    } catch {
+      return false; // file doesn't exist yet -- nothing to separate from
+    }
+    try {
+      const stats = fs.fstatSync(fd);
+      if (stats.size === 0) return false;
+      const buf = Buffer.alloc(1);
+      fs.readSync(fd, buf, 0, 1, stats.size - 1);
+      return buf[0] !== 10; // 10 === '\n'
+    } finally {
+      fs.closeSync(fd);
+    }
   }
 
   private _readTail(): { seq: number; prevHash: string } {
@@ -248,7 +300,7 @@ export class JsonlAuditStore implements AuditStore {
    * read error (e.g. permission denied) is rethrown, same as before (the
    * prior sync implementation never caught non-ENOENT errors either).
    */
-  async *read(range?: AuditRange): AsyncIterable<AuditEntry> {
+  async *read(range?: AuditRange, stats?: ReadStats): AsyncIterable<AuditEntry> {
     let content: string;
     try {
       content = await fs.promises.readFile(this.filePath, 'utf8');
@@ -265,6 +317,10 @@ export class JsonlAuditStore implements AuditStore {
         entry = JSON.parse(line) as AuditEntry;
       } catch {
         console.warn('[SHIELD] JsonlAuditStore: skipping malformed JSONL line in read()');
+        // REM-FIX CRITICAL (post-close holistic recheck): surface the skip directly to the
+        // caller instead of only logging it, so verifyChain() (and any other caller) can
+        // distinguish "no corruption seen" from "a line was skipped, this read is incomplete".
+        if (stats) stats.skippedLines++;
         continue;
       }
       if (range?.fromSeq !== undefined && entry.seq < range.fromSeq) continue;
@@ -274,22 +330,27 @@ export class JsonlAuditStore implements AuditStore {
     }
   }
 
-  async verifyChain(): Promise<{ valid: boolean; brokenAt?: number }> {
+  async verifyChain(): Promise<{ valid: boolean; brokenAt?: number; corruptionDetected: boolean }> {
     let prevHash = GENESIS_HASH;
-    for await (const entry of this.read()) {
+    const stats: ReadStats = { skippedLines: 0 };
+    for await (const entry of this.read(undefined, stats)) {
       const { hash, ...entryWithoutHash } = entry;
       const computed = computeEntryHash(
         entryWithoutHash as Omit<AuditEntry, 'hash'>,
         this.hmacKey   // C2 fix: pass hmacKey so HMAC-protected chains are verified correctly
       );
       if (computed !== hash) {
-        return { valid: false, brokenAt: entry.seq };
+        return { valid: false, brokenAt: entry.seq, corruptionDetected: stats.skippedLines > 0 };
       }
       if (entry.prevHash !== prevHash) {
-        return { valid: false, brokenAt: entry.seq };
+        return { valid: false, brokenAt: entry.seq, corruptionDetected: stats.skippedLines > 0 };
       }
       prevHash = hash;
     }
-    return { valid: true };
+    // REM-FIX CRITICAL: `valid: true` here only means the entries actually read chain together
+    // correctly -- it does NOT mean the log is complete. `corruptionDetected: true` reports,
+    // instead of silently hiding, that at least one unparseable line (e.g. a torn-write
+    // fragment) was skipped and is therefore unaccounted for by this verification.
+    return { valid: true, corruptionDetected: stats.skippedLines > 0 };
   }
 }

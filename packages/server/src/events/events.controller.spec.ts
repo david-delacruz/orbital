@@ -68,6 +68,35 @@ describe('EventsController', () => {
     ]);
   });
 
+  // ---------------------------------------------------------------------------
+  // REM-FIX CRITICAL (post-close holistic recheck, finding 2): the SSE stream must relay
+  // VerdictStoreService's 'orchestrator-health' events so a connected UI client learns the
+  // orchestrator has gone stale without needing to poll /health separately.
+  // ---------------------------------------------------------------------------
+
+  test('forwards an orchestrator-health event emitted by the store', async () => {
+    let capturedListener: ((e: VerdictStoreEvent) => void) | undefined;
+    const fakeStore = {
+      list: () => [] as Verdict[],
+      currentOrbitStatus: () => ({ orbitName: 'Workloads', status: 'clear', findingSummary: 'no open findings' }) as OrbitStatus,
+      subscribe: (fn: (e: VerdictStoreEvent) => void) => {
+        capturedListener = fn;
+        return () => { capturedListener = undefined; };
+      },
+    } as unknown as VerdictStoreService;
+
+    const controller = new EventsController(fakeStore);
+    const stream = controller.stream();
+    const resultPromise = firstValueFrom(stream.pipe(take(1), toArray()));
+
+    await new Promise((r) => setTimeout(r, 0));
+    const health = { degraded: true, lastEntryAt: '2026-09-10T00:00:00.000Z', msSinceLastEntry: 999_999, scheduleIntervalMs: 60_000 };
+    capturedListener?.({ type: 'orchestrator-health', health });
+
+    const [event] = await resultPromise;
+    expect(event).toEqual({ type: 'orchestrator-health', data: health });
+  });
+
   test('forwards a store error by erroring the SSE observable, not calling next()', async () => {
     let capturedListener: ((e: VerdictStoreEvent) => void) | undefined;
     const fakeStore = {

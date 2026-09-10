@@ -54,6 +54,12 @@ policy: {}
 delivery:
   slack:
     webhookUrl: ""
+    # REM-FIX MEDIUM (post-close holistic recheck, finding 6): packages/orchestrator/src/
+    # main.ts reads ORBITAL_UI_BASE_URL for Slack deep links (SlackDeliveryOpts.uiBaseUrl) --
+    # previously no values.yaml field / Deployment env var set it, so anyone enabling Slack
+    # delivery via Helm got permanently link-less Slack messages. Set to the control room's
+    # externally reachable URL (e.g. an Ingress host) to enable deep links.
+    uiBaseUrl: ""
   webhook:
     url: ""
 

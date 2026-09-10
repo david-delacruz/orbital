@@ -9,6 +9,17 @@ interface OrbitStatus {
   findingSummary: string;
 }
 
+/** Mirrors packages/server's OrchestratorHealth shape (verdict-store.service.ts) sent over the
+ *  'orchestrator-health' SSE event. Distinct failure mode from `feedDegraded` below: this is
+ *  the PIPELINE itself going stale (the orchestrator container hasn't written anything in a
+ *  while), not the browser's own connection to the server. */
+interface OrchestratorHealth {
+  degraded: boolean;
+  lastEntryAt: string | null;
+  msSinceLastEntry: number | null;
+  scheduleIntervalMs: number;
+}
+
 /** This session's resolved scope decision: only the Workloads orbit is real through Phase 4
  *  (see `docs/screens/orbital-view-fields.md`). Every `orbit-status` payload -- the on-connect
  *  snapshot AND every live SSE event -- is filtered against this before it can reach the
@@ -39,6 +50,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
   const [orbitStatus, setOrbitStatus] = useState<OrbitStatus>(CLEAR_ORBIT_STATUS);
   const [loadStatus, setLoadStatus] = useState<LoadStatus>('loading');
   const [feedDegraded, setFeedDegraded] = useState(false);
+  const [orchestratorHealth, setOrchestratorHealth] = useState<OrchestratorHealth | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -77,6 +89,11 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
     source.addEventListener('verdict', (e) => {
       const verdict: Verdict = JSON.parse((e as MessageEvent).data);
       setVerdicts((prev) => [verdict, ...prev.filter((v) => v.id !== verdict.id)]);
+    });
+
+    source.addEventListener('orchestrator-health', (e) => {
+      const health: OrchestratorHealth = JSON.parse((e as MessageEvent).data);
+      setOrchestratorHealth(health);
     });
 
     source.addEventListener('error', () => {
@@ -121,6 +138,13 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
       {feedDegraded && (
         <p role="status" className="orbital-view__feed-degraded-banner">
           Live feed degraded — reconnecting…
+        </p>
+      )}
+      {orchestratorHealth?.degraded && (
+        <p role="alert" className="orbital-view__orchestrator-stale-banner">
+          {orchestratorHealth.lastEntryAt
+            ? `Orchestrator hasn't reported in ${formatRelativeTime(orchestratorHealth.lastEntryAt)} — investigate.`
+            : "Orchestrator hasn't reported yet — investigate."}
         </p>
       )}
       <div className="core">prod cluster</div>

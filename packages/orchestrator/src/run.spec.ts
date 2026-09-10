@@ -2,7 +2,7 @@ import { describe, test, expect, vi, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { JsonlAuditStore, ToolRegistry, type Verdict } from '@orbital/core';
+import { JsonlAuditStore, ToolRegistry, createRunObserver, type Verdict } from '@orbital/core';
 import { triggerRun } from './run.js';
 import { ContextGateHaltError } from './instrument-client.js';
 import { fakeLLMClient } from './test-helpers.js';
@@ -195,6 +195,49 @@ describe('triggerRun', () => {
     expect(typeof result.totalCostUsd).toBe('number');
     expect(result.totalCostUsd).toBeGreaterThanOrEqual(0);
     expect(result.prometheusPort).toBeGreaterThan(0); // a real bound ephemeral port, not the 0 we passed in
+  });
+
+  // ---------------------------------------------------------------------------
+  // REM-FIX MEDIUM (post-close holistic recheck, finding 4): triggerRun() used to call
+  // createRunObserver() fresh on EVERY invocation, binding a NEW Prometheus HTTP listener each
+  // time without ever closing the previous one. With a fixed port (ORBITAL_PROMETHEUS_PORT,
+  // the real Helm-deployed scheduler's config) every bind after the first silently fails
+  // (swallowed by PrometheusExporter's own .ready.catch()) -- a live, silent regression once
+  // Phase 4's continuous scheduler replaced Phase 3's one-shot integration-test usage. The fix:
+  // an externally-owned RunObserver (constructed once by the process entrypoint) must be
+  // reusable across multiple triggerRun() calls without rebinding.
+  // ---------------------------------------------------------------------------
+
+  test('reuses an externally-owned RunObserver across multiple triggerRun() calls instead of rebinding a fresh Prometheus listener each time', async () => {
+    const { store, filePath } = fakeStore();
+    filePathsToClean.push(filePath);
+    const runInvestigation = vi.fn(async (kind: string) => fakeVerdict(`VRD-${kind}`, kind));
+    const runObserver = createRunObserver({ port: 0 }); // ephemeral -- simulates main.ts's one-time construction
+    await runObserver.prometheus.ready;
+    const boundPort = runObserver.prometheus.port;
+
+    try {
+      const first = await triggerRun({
+        namespace: 'ns', store, registry: EMPTY_REGISTRY,
+        orbit: { kind: 'fake', investigationKinds: ['kind-a'], runInvestigation },
+        triageClient: FAKE_CLIENT, verdictClient: FAKE_CLIENT,
+        runObserver,
+      });
+      const second = await triggerRun({
+        namespace: 'ns', store, registry: EMPTY_REGISTRY,
+        orbit: { kind: 'fake', investigationKinds: ['kind-a'], runInvestigation },
+        triageClient: FAKE_CLIENT, verdictClient: FAKE_CLIENT,
+        runObserver,
+      });
+
+      // Same listener, same port, both times -- no second bind attempt (which would either
+      // leak a new listener on an ephemeral port or silently fail on a fixed one).
+      expect(first.prometheusPort).toBe(boundPort);
+      expect(second.prometheusPort).toBe(boundPort);
+      expect(runObserver.prometheus.degraded).toBe(false);
+    } finally {
+      await runObserver.prometheus.close();
+    }
   });
 
   test('appendVerdict throws for one kind\'s Inconclusive verdict: loop continues to the next kind, failure is recorded in runFailures, triggerRun does not reject', async () => {

@@ -1,6 +1,6 @@
 import {
   appendVerdict, BudgetGate, ContextGate, createRunObserver,
-  type AuditStore, type ToolRegistry, type Verdict,
+  type AuditStore, type RunObserver, type ToolRegistry, type Verdict,
 } from '@orbital/core';
 import type { LLMClient } from '@ai-craft/agent-llm';
 import type { InvestigationContext } from '@orbital/orbit-workloads';
@@ -33,6 +33,20 @@ export interface RunConfig {
   slack?: SlackDeliveryOpts;
   webhook?: WebhookDeliveryOpts;
   prometheusPort?: number;
+  /**
+   * REM-FIX MEDIUM (post-close holistic recheck, finding 4): the Prometheus HTTP listener
+   * must be owned once per PROCESS, not once per triggerRun() call. Construct with
+   * createRunObserver() ONCE in the process entrypoint (packages/orchestrator/src/main.ts)
+   * and pass the SAME instance into every triggerRun() call (directly, or via
+   * startScheduler()'s shared RunConfig) -- otherwise a long-running scheduler binds a fresh
+   * listener every tick, which either leaks one listener per tick (ephemeral prometheusPort)
+   * or silently fails every bind after the first (a fixed prometheusPort, the real
+   * Helm-deployed config), since PrometheusExporter's own bind-failure handling swallows the
+   * error into `.degraded`. When omitted, triggerRun() falls back to constructing its own via
+   * `prometheusPort` -- unchanged, pre-fix behavior for a single ad-hoc/test call that doesn't
+   * care about repeated invocations.
+   */
+  runObserver?: RunObserver;
   /** Injectable for tests; defaults to WORKLOADS_ORBIT + the real orbit-workloads dispatcher. */
   orbit?: OrbitLike;
 }
@@ -101,7 +115,11 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
   const nowFn = config.now ?? (() => new Date().toISOString());
   const orbit: OrbitLike = config.orbit ?? { ...WORKLOADS_ORBIT, runInvestigation: runWorkloadsInvestigation };
 
-  const runObserver = createRunObserver({ port: config.prometheusPort ?? 0 });
+  // REM-FIX MEDIUM (post-close holistic recheck, finding 4): reuse the caller-owned observer
+  // (see RunConfig.runObserver's doc comment) when provided, instead of always binding a fresh
+  // listener. Awaiting an already-resolved `.ready` (the common case once main.ts owns it)
+  // resolves immediately, so this stays correct either way.
+  const runObserver = config.runObserver ?? createRunObserver({ port: config.prometheusPort ?? 0 });
   await runObserver.prometheus.ready.catch(() => undefined); // degraded flag already handles bind failure; never throw here
 
   const budgetGate = new BudgetGate({ maxUsd: config.maxUsdPerRun ?? Infinity, model: config.verdictClient.model.id });

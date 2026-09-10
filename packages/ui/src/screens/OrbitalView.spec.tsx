@@ -150,6 +150,51 @@ describe('OrbitalView', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
+  // ---------------------------------------------------------------------------
+  // REM-FIX CRITICAL (post-close holistic recheck, finding 2): the UI previously had no way
+  // to learn the orchestrator itself had gone stale/dead -- distinct from the feed-degraded
+  // indicator above, which is about the browser's own SSE connection, not the pipeline behind
+  // it.
+  // ---------------------------------------------------------------------------
+
+  test('shows an orchestrator-stale banner when an orchestrator-health event reports degraded:true', async () => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    act(() => {
+      source.emit('orchestrator-health', {
+        degraded: true, lastEntryAt: '2026-09-09T00:00:00.000Z', msSinceLastEntry: 999_999, scheduleIntervalMs: 60_000,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/orchestrator hasn.t reported/i)).toBeDefined();
+    });
+    expect(screen.queryByText(/feed degraded/i)).toBeNull();
+  });
+
+  test('does not show the orchestrator-stale banner when an orchestrator-health event reports degraded:false', async () => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    act(() => {
+      source.emit('orchestrator-health', {
+        degraded: false, lastEntryAt: '2026-09-09T00:00:00.000Z', msSinceLastEntry: 1_000, scheduleIntervalMs: 60_000,
+      });
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText(/orchestrator hasn.t reported/i)).toBeNull();
+  });
+
   test('shows a feed-degraded indicator on a transient SSE error without moving to the full error state', async () => {
     vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
 

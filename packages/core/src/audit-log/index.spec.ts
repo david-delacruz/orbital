@@ -595,3 +595,82 @@ test('registered exit handler removes the lock file this instance created (best-
 
   expect(fs.existsSync(`${tmpFile}.lock`)).toBe(false);
 });
+
+// ---------------------------------------------------------------------------
+// REM-FIX CRITICAL (post-close holistic recheck, finding 1): a crash mid-write
+// (e.g. OOM-kill, real trigger since both containers run under
+// resources.limits.memory: 512Mi) can leave the JSONL file ending in a
+// newline-less trailing fragment. Appending directly onto that fragment used
+// to glue the next real entry onto it, producing ONE unparseable line that
+// read()/verifyChain() silently skip forever -- permanently destroying the
+// glued-on verdict, and reusing its intended seq for whatever gets appended
+// after it.
+// ---------------------------------------------------------------------------
+
+test('a torn (newline-less) trailing fragment does not glue onto the next real append -- the new entry lands on its own clean, parseable line', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  const first = await store.append(makeInput({ decision: 'allow' }));
+
+  // Simulate a crash mid-write: raw bytes appended with NO trailing newline,
+  // bypassing the store entirely (this is what a torn fs.appendFileSync looks
+  // like after an OOM-kill).
+  fs.appendFileSync(tmpFile, '{"seq":2,"partial-write-truncated-by-oom-kil');
+
+  const second = await store.append(makeInput({ decision: 'block' }));
+
+  // The new entry must be readable on its own -- not glued to the corrupt
+  // fragment into one unparseable line.
+  const entries: AuditEntry[] = [];
+  for await (const entry of store.read()) entries.push(entry);
+  expect(entries.map((e) => e.seq)).toContain(second.seq);
+  expect(entries.find((e) => e.seq === second.seq)?.decision).toBe('block');
+  expect(entries).toHaveLength(2); // first + second; the corrupt fragment is skipped, not counted
+  expect(entries[0].seq).toBe(first.seq);
+});
+
+test('verifyChain() reports corruptionDetected:true when a torn-write fragment is skipped, instead of silently claiming a fully verified chain', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  await store.append(makeInput({ decision: 'allow' }));
+  fs.appendFileSync(tmpFile, '{"seq":2,"partial-write-truncated-by-oom-kil');
+  await store.append(makeInput({ decision: 'block' }));
+
+  const result = await store.verifyChain();
+  expect(result.corruptionDetected).toBe(true);
+});
+
+test('verifyChain() reports corruptionDetected:false for an untampered, uncorrupted log', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  await store.append(makeInput({ decision: 'allow' }));
+  await store.append(makeInput({ decision: 'block' }));
+
+  const result = await store.verifyChain();
+  expect(result.valid).toBe(true);
+  expect(result.corruptionDetected).toBe(false);
+});
+
+// ---------------------------------------------------------------------------
+// REM-FIX MEDIUM (post-close holistic recheck, finding 5): a read-only
+// consumer (e.g. packages/server's VerdictStoreService, which never calls
+// append()) has no business holding the single-writer advisory lock -- every
+// orchestrator restart was hitting a permanently-true, non-actionable EEXIST
+// warning because the server's own read-only instance held the lock for the
+// pod's entire lifetime.
+// ---------------------------------------------------------------------------
+
+test('constructor with { readOnly: true } does not create an advisory lock file', () => {
+  new JsonlAuditStore(tmpFile, { readOnly: true });
+  expect(fs.existsSync(`${tmpFile}.lock`)).toBe(false);
+});
+
+test('a read-only instance does not block a real writer instance from acquiring the advisory lock', () => {
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  new JsonlAuditStore(tmpFile, { readOnly: true }); // read-only: never touches the lock
+  new JsonlAuditStore(tmpFile); // real writer: should acquire cleanly, no EEXIST warning
+
+  const lockWarns = warnSpy.mock.calls.filter(
+    (args) => typeof args[0] === 'string' && args[0].includes('advisory lock')
+  );
+  expect(lockWarns.length).toBe(0);
+  expect(fs.existsSync(`${tmpFile}.lock`)).toBe(true);
+  warnSpy.mockRestore();
+});

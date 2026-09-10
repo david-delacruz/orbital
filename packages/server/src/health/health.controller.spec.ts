@@ -3,21 +3,74 @@ import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { HealthController } from './health.controller.js';
+import { VerdictStoreService, type OrchestratorHealth } from '../verdict-store.service.js';
 
 describe('HealthController', () => {
   let app: INestApplication;
+  let fakeStore: {
+    getOrchestratorHealth: () => OrchestratorHealth;
+    getSkippedEntryCount: () => number;
+    getLastSkipAt: () => string | null;
+  };
 
   beforeEach(async () => {
+    fakeStore = {
+      getOrchestratorHealth: () => ({
+        degraded: false, lastEntryAt: '2026-09-10T00:00:00.000Z', msSinceLastEntry: 1000, scheduleIntervalMs: 60_000,
+      }),
+      getSkippedEntryCount: () => 0,
+      getLastSkipAt: () => null,
+    };
     const moduleRef = await Test.createTestingModule({
       controllers: [HealthController],
+      providers: [{ provide: VerdictStoreService, useValue: fakeStore }],
     }).compile();
     app = moduleRef.createNestApplication();
     await app.init();
   });
 
-  test('GET /health returns 200 with a trivial ok body once the app is up', async () => {
+  test('GET /health returns 200 with status ok once the app is up, even when the orchestrator is healthy', async () => {
     const res = await request(app.getHttpServer()).get('/health');
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ status: 'ok' });
+    expect(res.body.status).toBe('ok');
+  });
+
+  // ---------------------------------------------------------------------------
+  // REM-FIX CRITICAL (post-close holistic recheck, finding 2): HealthController previously
+  // returned an unconditional { status: 'ok' } with zero dependency on orchestrator health,
+  // so a crash-looping/stuck orchestrator never changed what the UI saw. /health must now
+  // surface a degraded signal (still 200 -- this is data for the UI, not a readiness
+  // gate; server itself is fine even when orchestrator is stale, see Drawbacks in the
+  // Phase 4 plan re: same-pod coupling).
+  // ---------------------------------------------------------------------------
+
+  test('GET /health surfaces orchestrator.degraded and the staleness detail from VerdictStoreService, still with a 200 status', async () => {
+    fakeStore.getOrchestratorHealth = () => ({
+      degraded: true, lastEntryAt: '2026-09-10T00:00:00.000Z', msSinceLastEntry: 999_999, scheduleIntervalMs: 60_000,
+    });
+
+    const res = await request(app.getHttpServer()).get('/health');
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('ok');
+    expect(res.body.orchestrator).toEqual({
+      degraded: true, lastEntryAt: '2026-09-10T00:00:00.000Z', msSinceLastEntry: 999_999,
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // REM-FIX MEDIUM (post-close holistic recheck, finding 7): getSkippedEntryCount()/
+  // getLastSkipAt() were built (P4.1/P4.3 REM-FIX) specifically so a future health endpoint
+  // could surface corrupt-line skips, but nothing called them outside their own spec.
+  // ---------------------------------------------------------------------------
+
+  test('GET /health surfaces evidenceLog.skippedEntryCount and lastSkipAt from VerdictStoreService', async () => {
+    fakeStore.getSkippedEntryCount = () => 3;
+    fakeStore.getLastSkipAt = () => '2026-09-10T00:05:00.000Z';
+
+    const res = await request(app.getHttpServer()).get('/health');
+    expect(res.status).toBe(200);
+    expect(res.body.evidenceLog).toEqual({
+      skippedEntryCount: 3, lastSkipAt: '2026-09-10T00:05:00.000Z',
+    });
   });
 });

@@ -1,9 +1,11 @@
-import { describe, test, expect, beforeEach, afterEach } from 'vitest';
+import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { JsonlAuditStore, appendVerdict, type Verdict } from '@orbital/core';
-import { VerdictStoreService, deriveOrbitStatus, type VerdictStoreEvent } from './verdict-store.service.js';
+import {
+  VerdictStoreService, deriveOrbitStatus, computeOrchestratorHealth, type VerdictStoreEvent,
+} from './verdict-store.service.js';
 
 function makeVerdict(overrides: Partial<Verdict> & { id: string }): Verdict {
   return {
@@ -199,5 +201,118 @@ describe('VerdictStoreService', () => {
 
     expect(store.getSkippedEntryCount()).toBe(2); // entries seq=3 and seq=4 were missing
     expect(store.getLastSkipAt()).not.toBeNull();
+  });
+
+  // ---------------------------------------------------------------------------
+  // REM-FIX MEDIUM (post-close holistic recheck, finding 5): VerdictStoreService only ever
+  // reads -- it must construct its underlying JsonlAuditStore in read-only mode so it never
+  // holds the single-writer advisory lock, permanently blocking every orchestrator restart's
+  // real writer instance with a non-actionable EEXIST warning for the server pod's entire
+  // lifetime.
+  // ---------------------------------------------------------------------------
+
+  test('constructs its underlying JsonlAuditStore read-only -- a real writer instance never sees an advisory-lock warning caused by this service', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await store.onModuleInit(); // constructs+uses the internal JsonlAuditStore
+
+    const writer = new JsonlAuditStore(auditLogPath); // the real single writer for this file
+
+    const lockWarns = warnSpy.mock.calls.filter(
+      (args) => typeof args[0] === 'string' && args[0].includes('advisory lock'),
+    );
+    expect(lockWarns.length).toBe(0);
+    expect(fs.existsSync(`${auditLogPath}.lock`)).toBe(true); // the writer still acquired it
+    void writer;
+    warnSpy.mockRestore();
+  });
+
+  // ---------------------------------------------------------------------------
+  // REM-FIX CRITICAL (post-close holistic recheck, finding 1): a torn-write fragment glued to
+  // the next real append is skipped by JsonlAuditStore.read() WITHOUT a seq jump (the new
+  // entry's seq reuses the lost entry's would-be seq) -- the pre-fix seq-gap-arithmetic
+  // detector (`entry.seq > lastSeq + 1`) misses this pattern entirely. The fix must surface it
+  // via JsonlAuditStore's own per-read skip signal instead.
+  // ---------------------------------------------------------------------------
+
+  test('getSkippedEntryCount() surfaces a non-zero skip when a torn-write fragment causes a corrupt line, even though the reused seq produces no seq gap', async () => {
+    const writer = new JsonlAuditStore(auditLogPath);
+    await appendVerdict(writer, makeVerdict({ id: 'VRD-1' }));
+    await store.onModuleInit();
+    expect(store.getSkippedEntryCount()).toBe(0);
+
+    // Simulate a crash mid-write: raw bytes with no trailing newline.
+    fs.appendFileSync(auditLogPath, '{"seq":2,"partial-write-truncated-by-oom-kil');
+    const second = await appendVerdict(writer, makeVerdict({ id: 'VRD-2' }));
+    // Confirms the premise this test exists to cover: the reused seq produces NO gap
+    // (2 is not > lastSeq(1) + 1).
+    expect(second.seq).toBe(2);
+
+    await new Promise((r) => setTimeout(r, 150)); // > 1 poll interval (50ms)
+
+    expect(store.getSkippedEntryCount()).toBeGreaterThan(0);
+    expect(store.getLastSkipAt()).not.toBeNull();
+  });
+});
+
+describe('computeOrchestratorHealth', () => {
+  test('not degraded when no entry has been seen yet (lastEntryAt is null)', () => {
+    expect(computeOrchestratorHealth(null, 60_000, 1_000)).toEqual({
+      degraded: false, lastEntryAt: null, msSinceLastEntry: null, scheduleIntervalMs: 60_000,
+    });
+  });
+
+  test('not degraded when the most recent entry is within the staleness threshold', () => {
+    const now = new Date('2026-09-09T00:05:00.000Z').getTime();
+    const lastEntryAt = '2026-09-09T00:04:00.000Z'; // 1 min ago, interval 1 min
+    const result = computeOrchestratorHealth(lastEntryAt, 60_000, now);
+    expect(result.degraded).toBe(false);
+  });
+
+  test('degraded once the most recent entry is older than the staleness threshold', () => {
+    const now = new Date('2026-09-09T00:10:00.000Z').getTime();
+    const lastEntryAt = '2026-09-09T00:00:00.000Z'; // 10 min ago, interval 1 min -> 10x
+    const result = computeOrchestratorHealth(lastEntryAt, 60_000, now);
+    expect(result.degraded).toBe(true);
+    expect(result.lastEntryAt).toBe(lastEntryAt);
+    expect(result.msSinceLastEntry).toBe(10 * 60_000);
+    expect(result.scheduleIntervalMs).toBe(60_000);
+  });
+});
+
+describe('VerdictStoreService.getOrchestratorHealth()', () => {
+  let auditLogPath: string;
+  let store: VerdictStoreService;
+
+  beforeEach(() => {
+    auditLogPath = path.join(os.tmpdir(), `orbital-verdict-store-health-test-${Date.now()}-${Math.random()}.jsonl`);
+    store = new VerdictStoreService(auditLogPath, 50);
+  });
+
+  afterEach(() => {
+    store.onModuleDestroy();
+    fs.rmSync(auditLogPath, { force: true });
+    fs.rmSync(`${auditLogPath}.lock`, { force: true });
+  });
+
+  test('reflects the most recently seen entry timestamp after a poll', async () => {
+    const writer = new JsonlAuditStore(auditLogPath);
+    await appendVerdict(writer, makeVerdict({ id: 'VRD-1', issuedAt: '2026-09-09T00:00:00.000Z' }));
+    await store.onModuleInit();
+
+    const health = store.getOrchestratorHealth(new Date('2026-09-09T00:00:30.000Z').getTime());
+    expect(health.lastEntryAt).toBe('2026-09-09T00:00:00.000Z');
+    expect(health.degraded).toBe(false);
+  });
+
+  test('emits an orchestrator-health event on every poll tick, independent of whether any new verdict arrived', async () => {
+    await store.onModuleInit();
+    const events: VerdictStoreEvent[] = [];
+    const unsubscribe = store.subscribe((e) => events.push(e));
+
+    await new Promise((r) => setTimeout(r, 150)); // > 1 poll interval (50ms), no new verdicts
+    unsubscribe();
+
+    const healthEvents = events.filter((e) => e.type === 'orchestrator-health');
+    expect(healthEvents.length).toBeGreaterThan(0);
   });
 });

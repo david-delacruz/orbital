@@ -50,6 +50,9 @@ spec:
             {{- if .Values.delivery.slack.webhookUrl }}
             - { name: ORBITAL_SLACK_WEBHOOK_URL, value: "{{ .Values.delivery.slack.webhookUrl }}" }
             {{- end }}
+            {{- if .Values.delivery.slack.uiBaseUrl }}
+            - { name: ORBITAL_UI_BASE_URL, value: "{{ .Values.delivery.slack.uiBaseUrl }}" }
+            {{- end }}
             {{- if .Values.delivery.webhook.url }}
             - { name: ORBITAL_WEBHOOK_URL, value: "{{ .Values.delivery.webhook.url }}" }
             {{- end }}
@@ -68,6 +71,17 @@ spec:
             initialDelaySeconds: 90
             periodSeconds: 30
             failureThreshold: 3
+          # REM-FIX CRITICAL (post-close holistic recheck, finding 2): this container previously
+          # had ONLY a livenessProbe -- Kubernetes computes pod-level Ready by ANDing across
+          # containers that HAVE a readinessProbe, so a container with none is treated as
+          # always-ready, and a crash-looping orchestrator never affected pod readiness. Mirrors
+          # the liveness probe's own heartbeat-freshness check (same file, same threshold).
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "find /tmp/orbital-heartbeat -mmin -3 | grep -q ."]
+            initialDelaySeconds: 90
+            periodSeconds: 30
+            failureThreshold: 3
         - name: server
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
@@ -76,6 +90,11 @@ spec:
             - { name: PORT, value: "{{ .Values.server.port }}" }
             - { name: ORBITAL_AUDIT_LOG_PATH, value: "/data/evidence.jsonl" }
             - { name: ORBITAL_UI_DIST_PATH, value: "/repo/packages/ui/dist" }
+            # REM-FIX CRITICAL (post-close holistic recheck, finding 2): server needs the same
+            # scheduling interval the orchestrator uses so HealthController/VerdictStoreService
+            # can compute staleness (>2.5x this interval since the evidence log's last entry)
+            # without guessing at a hardcoded default that might not match the real deployment.
+            - { name: ORBITAL_SCHEDULE_INTERVAL_MS, value: "{{ .Values.orchestrator.scheduleIntervalMs }}" }
           ports:
             - { containerPort: {{ .Values.server.port }} }
           volumeMounts:

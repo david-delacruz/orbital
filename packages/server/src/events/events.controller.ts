@@ -25,6 +25,11 @@ export class EventsController {
       const unsubscribe = this.store.subscribe((event) => {
         if (event.type === 'verdict') subscriber.next({ type: 'verdict', data: event.verdict });
         else if (event.type === 'orbit-status') subscriber.next({ type: 'orbit-status', data: event.status });
+        // REM-FIX CRITICAL (post-close holistic recheck, finding 2): relay orchestrator
+        // staleness to any connected UI client, distinct from the SSE-connection-only
+        // 'feed degraded' indicator OrbitalView already has (P4.6 REM-FIX) -- this is the
+        // pipeline itself going stale, not the browser's connection to the server.
+        else if (event.type === 'orchestrator-health') subscriber.next({ type: 'orchestrator-health', data: event.health });
         else {
           // REM-FIX HIGH: a non-ENOENT VerdictStore read error must close the
           // SSE connection via the Observable's error() path (Nest's SSE

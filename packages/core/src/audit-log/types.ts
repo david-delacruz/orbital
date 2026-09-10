@@ -27,7 +27,15 @@ export interface AuditRange {
 export interface AuditStore {
   append(entry: AuditEntryInput): Promise<AuditEntry>;
   read(range?: AuditRange): AsyncIterable<AuditEntry>;
-  verifyChain(): Promise<{ valid: boolean; brokenAt?: number }>;
+  /**
+   * REM-FIX CRITICAL (post-close holistic recheck): `corruptionDetected` distinguishes "valid
+   * chain, no corruption seen" from "corruption detected, cannot fully verify" -- a chain can
+   * be internally consistent among the entries it COULD read (`valid: true`) while a skipped,
+   * unparseable line (e.g. a torn write) means the chain is incomplete. Optional so existing
+   * AuditStore implementers/fakes (e.g. orbit-workloads' test-helpers.ts) remain valid without
+   * change.
+   */
+  verifyChain(): Promise<{ valid: boolean; brokenAt?: number; corruptionDetected?: boolean }>;
 }
 
 export interface SiemSink {

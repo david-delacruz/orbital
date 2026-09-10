@@ -1,5 +1,5 @@
-import { describe, test, expect, vi, afterEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import type { Verdict } from '@orbital/core';
 import { VerdictDetail } from './VerdictDetail.js';
 import * as apiClient from '../api-client.js';
@@ -17,7 +17,41 @@ const fixture: Verdict = {
   relatedVerdicts: [],
 };
 
+class MockEventSource {
+  static instances: MockEventSource[] = [];
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
+  readyState = MockEventSource.CONNECTING;
+  listeners = new Map<string, Array<(event: { data: string }) => void>>();
+
+  constructor(public url: string) {
+    MockEventSource.instances.push(this);
+  }
+
+  addEventListener(type: string, cb: (event: { data: string }) => void): void {
+    const existing = this.listeners.get(type) ?? [];
+    existing.push(cb);
+    this.listeners.set(type, existing);
+  }
+
+  close(): void {
+    this.readyState = MockEventSource.CLOSED;
+  }
+
+  emit(type: string, payload?: unknown): void {
+    for (const cb of this.listeners.get(type) ?? []) {
+      cb({ data: JSON.stringify(payload) });
+    }
+  }
+}
+
 describe('VerdictDetail', () => {
+  beforeEach(() => {
+    MockEventSource.instances = [];
+    vi.stubGlobal('EventSource', MockEventSource);
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -123,5 +157,59 @@ describe('VerdictDetail', () => {
 
     expect(screen.getByText(/no additional raw fields available/i)).toBeInTheDocument();
     expect(screen.queryByText('{}')).toBeNull();
+  });
+
+  // ---------------------------------------------------------------------------
+  // REM-FIX HIGH (post-close holistic recheck, finding 3): VerdictDetail fetched once on
+  // mount and never subscribed to live updates, unlike OrbitalView -- a user who opens a
+  // verdict and leaves it open never saw it update (status transitions, new evidence).
+  // ---------------------------------------------------------------------------
+
+  test('updates in place when a live SSE verdict event arrives for the currently-displayed id', async () => {
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(fixture);
+
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText('Open')).toBeInTheDocument());
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    const resolved: Verdict = { ...fixture, status: 'Resolved' };
+    act(() => {
+      source.emit('verdict', resolved);
+    });
+
+    await waitFor(() => expect(screen.getByText('Resolved')).toBeInTheDocument());
+    expect(screen.queryByText('Open')).toBeNull();
+  });
+
+  test('ignores a live SSE verdict event for a different id than the one currently displayed', async () => {
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(fixture);
+
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText('Open')).toBeInTheDocument());
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    const otherVerdict: Verdict = { ...fixture, id: 'VRD-9999', status: 'Resolved' };
+    act(() => {
+      source.emit('verdict', otherVerdict);
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText('Open')).toBeInTheDocument();
+  });
+
+  test('closes its SSE subscription on unmount', async () => {
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(fixture);
+
+    const { unmount } = render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+    expect(source.readyState).not.toBe(MockEventSource.CLOSED);
+
+    unmount();
+    expect(source.readyState).toBe(MockEventSource.CLOSED);
   });
 });

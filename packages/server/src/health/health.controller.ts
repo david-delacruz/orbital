@@ -1,12 +1,37 @@
 import { Controller, Get } from '@nestjs/common';
+import { VerdictStoreService } from '../verdict-store.service.js';
 
-/** Minimal liveness/readiness target for the Deployment's httpGet probes (P4.9 REM-FIX) —
- *  200 once Nest's router is serving, no dependency checks (VerdictStoreService reads a
- *  local file lazily per-request, so there's nothing further to probe at startup). */
+/** Liveness/readiness target for the Deployment's httpGet probes (P4.9 REM-FIX) — always 200
+ *  once Nest's router is serving (`server` itself has no dependency-availability question:
+ *  VerdictStoreService reads a local file lazily per-request). `orchestrator`/`evidenceLog`
+ *  are DATA fields for an operator/the UI's degraded banner, not a readiness gate -- a stale
+ *  orchestrator must not flip the whole pod's readiness (it shares this pod with `server` per
+ *  Durable Decision 3, and `server` itself is fine even when `orchestrator` is stuck; see the
+ *  Phase 4 plan's Drawbacks re: same-pod coupling).
+ *
+ *  REM-FIX CRITICAL/MEDIUM (post-close holistic recheck, findings 2 + 7): previously returned
+ *  an unconditional { status: 'ok' } with zero dependency on orchestrator health or evidence-
+ *  log corruption -- the UI showed the same "all clear" whether the pipeline was healthy or
+ *  had been dead for hours, and getSkippedEntryCount()/getLastSkipAt() (built specifically for
+ *  this) were never wired to anything. */
 @Controller('health')
 export class HealthController {
+  constructor(private readonly store: VerdictStoreService) {}
+
   @Get()
-  check(): { status: 'ok' } {
-    return { status: 'ok' };
+  check() {
+    const orchestratorHealth = this.store.getOrchestratorHealth();
+    return {
+      status: 'ok' as const,
+      orchestrator: {
+        degraded: orchestratorHealth.degraded,
+        lastEntryAt: orchestratorHealth.lastEntryAt,
+        msSinceLastEntry: orchestratorHealth.msSinceLastEntry,
+      },
+      evidenceLog: {
+        skippedEntryCount: this.store.getSkippedEntryCount(),
+        lastSkipAt: this.store.getLastSkipAt(),
+      },
+    };
   }
 }

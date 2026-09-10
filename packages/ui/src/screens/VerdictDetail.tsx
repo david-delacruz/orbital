@@ -29,8 +29,20 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
         if (!cancelled) setLoadStatus('error');
       });
 
+    // REM-FIX HIGH (post-close holistic recheck, finding 3): subscribe to the same live-update
+    // channel OrbitalView already uses -- a user who opens a verdict and leaves it open must
+    // see status transitions / new evidence without needing to navigate back and re-open it.
+    const source = new EventSource('/events');
+    source.addEventListener('verdict', (e) => {
+      const updated: Verdict = JSON.parse((e as MessageEvent).data);
+      if (updated.id !== id) return; // only the currently-displayed verdict is relevant here
+      setVerdict(updated);
+      setLoadStatus('ready');
+    });
+
     return () => {
       cancelled = true;
+      source.close();
     };
   }, [id]);
 

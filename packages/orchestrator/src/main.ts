@@ -1,5 +1,5 @@
 import { createOpenAI } from '@ai-craft/agent-llm';
-import { JsonlAuditStore } from '@orbital/core';
+import { JsonlAuditStore, createRunObserver } from '@orbital/core';
 import {
   createKubeClients, createTriageClient, createWorkloadsTrustedRegistry,
   createListPodsTool, createListDeploymentsTool, createListEventsTool,
@@ -51,10 +51,19 @@ async function main(): Promise<void> {
   const slackWebhookUrl = process.env.ORBITAL_SLACK_WEBHOOK_URL;
   const webhookUrl = process.env.ORBITAL_WEBHOOK_URL;
 
+  // REM-FIX MEDIUM (post-close holistic recheck, finding 4): construct the Prometheus HTTP
+  // listener ONCE for this process's entire lifetime and pass the SAME RunObserver into every
+  // triggerRun() call below (the initial one-off run AND every scheduled tick) -- see
+  // RunConfig.runObserver's doc comment (run.ts) for why binding a fresh listener per call is
+  // a live leak/silent-failure risk once the scheduler runs continuously.
+  const runObserver = createRunObserver({ port: optionalNumericEnv('ORBITAL_PROMETHEUS_PORT', 9090) });
+  await runObserver.prometheus.ready.catch((err) =>
+    console.error('[orchestrator] Prometheus /metrics listener failed to bind, exporter is degraded:', err),
+  );
+
   const runConfig = {
-    namespace, registry: buildRegistry(), triageClient, verdictClient, store,
+    namespace, registry: buildRegistry(), triageClient, verdictClient, store, runObserver,
     maxUsdPerRun: optionalNumericEnv('ORBITAL_MAX_USD_PER_RUN'),
-    prometheusPort: optionalNumericEnv('ORBITAL_PROMETHEUS_PORT', 9090),
     slack: slackWebhookUrl ? { webhookUrl: slackWebhookUrl, uiBaseUrl: process.env.ORBITAL_UI_BASE_URL } : undefined,
     webhook: webhookUrl ? { url: webhookUrl } : undefined,
   };
