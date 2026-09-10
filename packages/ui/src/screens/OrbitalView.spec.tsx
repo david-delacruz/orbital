@@ -242,6 +242,54 @@ describe('OrbitalView', () => {
     expect(screen.getByText('medium severity finding')).toBeDefined();
   });
 
+  // ---------------------------------------------------------------------------
+  // REM-FIX (live-QA bug): a real verdict title easily runs 50+ characters, but the
+  // Workloads orbit-node SVG <text> that renders findingSummary has no width constraint
+  // or wrap/clip behavior of its own -- it must be truncated before render or it bleeds
+  // past the canvas into the right-rail verdicts panel divider.
+  // ---------------------------------------------------------------------------
+
+  test('Regression: a long finding summary is truncated with an ellipsis instead of overflowing the orbit node', async () => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+    const longSummary = 'Unknown mining binary running in pod payments-api-7d9f in prod namespace';
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    act(() => {
+      source.emit('orbit-status', { orbitName: 'Workloads', status: 'has-finding', findingSummary: longSummary });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText(longSummary)).toBeNull();
+    });
+    const rendered = screen.getByText((content) => content.endsWith('…') && content.length < longSummary.length);
+    expect(rendered.textContent).not.toBeNull();
+    expect(rendered.textContent!.length).toBeLessThanOrEqual(30);
+    expect(longSummary.startsWith(rendered.textContent!.slice(0, -1))).toBe(true);
+  });
+
+  test('Variant: a short finding summary that already fits renders unchanged, with no spurious truncation', async () => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+    const shortSummary = '3 findings · 1 correlated';
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    act(() => {
+      source.emit('orbit-status', { orbitName: 'Workloads', status: 'has-finding', findingSummary: shortSummary });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(shortSummary)).toBeDefined();
+    });
+    expect(screen.queryByText(/…/)).toBeNull();
+  });
+
   test('Variant: the retry button on the server-unreachable state re-triggers the verdict fetch', async () => {
     const ready = makeVerdict({ id: 'VRD-1', status: 'Open', title: 'recovered finding' });
     const fetchSpy = vi

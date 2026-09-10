@@ -36,6 +36,20 @@ const UNBUILT_ORBITS = ['Identity', 'Network', 'Posture'] as const;
  *  Inconclusive verdicts are real data but not an open finding requiring attention here. */
 const OPEN_VERDICT_STATUSES = new Set(['Open', 'Investigating']);
 
+/** `orbitStatus.findingSummary` is server-derived from the top open verdict's title
+ *  (`deriveOrbitStatus()` in packages/server's verdict-store.service.ts) and is unbounded --
+ *  a real verdict title easily runs 50+ characters. The Workloads orbit-node SVG <text> that
+ *  renders it has no width constraint or wrap/clip behavior of its own (SVG <text> doesn't
+ *  wrap), so it must be truncated before render or it bleeds past the canvas edge into the
+ *  right-rail verdicts panel. The node sits at SVG-space translate(551 238) inside an 800x700
+ *  viewBox with the label starting at a further +38 x-offset (591), leaving ~209 SVG units to
+ *  the canvas's right edge; at ~6 units/char for 10px monospace, 30 chars comfortably fits. */
+const MAX_FINDING_SUMMARY_CHARS = 30;
+
+function truncate(text: string, maxChars: number): string {
+  return text.length > maxChars ? text.slice(0, maxChars - 1).trimEnd() + '…' : text;
+}
+
 const CLEAR_ORBIT_STATUS: OrbitStatus = {
   orbitName: WORKLOADS_ORBIT_NAME,
   status: 'clear',
@@ -429,7 +443,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
                 {orbitStatus.orbitName}
               </text>
               <text x="38" y="-8" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="10" fill={hasFinding ? '#ff8a5b' : '#5ee3a1'}>
-                {orbitStatus.findingSummary}
+                {truncate(orbitStatus.findingSummary, MAX_FINDING_SUMMARY_CHARS)}
               </text>
             </g>
 
