@@ -21,6 +21,11 @@ export class HealthController {
   @Get()
   check() {
     const orchestratorHealth = this.store.getOrchestratorHealth();
+    // REM-FIX MEDIUM (recheck of 44fcdb5, finding 5): surface
+    // VerdictStoreService.getChainIntegrity() (JsonlAuditStore.verifyChain(), previously never
+    // called by anything) alongside the pre-existing skip-count signal -- null until the first
+    // periodic chain check has run.
+    const chainIntegrity = this.store.getChainIntegrity();
     return {
       status: 'ok' as const,
       orchestrator: {
@@ -31,6 +36,9 @@ export class HealthController {
       evidenceLog: {
         skippedEntryCount: this.store.getSkippedEntryCount(),
         lastSkipAt: this.store.getLastSkipAt(),
+        chainValid: chainIntegrity?.valid ?? null,
+        chainCorruptionDetected: chainIntegrity?.corruptionDetected ?? null,
+        chainCheckedAt: chainIntegrity?.checkedAt ?? null,
       },
     };
   }

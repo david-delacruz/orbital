@@ -1,5 +1,8 @@
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
-import { JsonlAuditStore, parseVerdictFromEntry, type Verdict, type ReadStats } from '@orbital/core';
+import {
+  JsonlAuditStore, parseVerdictFromEntry, DEFAULT_INVESTIGATION_TIMEOUT_MS,
+  type Verdict, type ReadStats,
+} from '@orbital/core';
 
 export interface OrbitStatus {
   orbitName: string;
@@ -19,6 +22,18 @@ export interface OrchestratorHealth {
   scheduleIntervalMs: number;
 }
 
+/** REM-FIX MEDIUM (recheck of 44fcdb5, finding 5): result of the periodic
+ *  JsonlAuditStore.verifyChain() check -- distinct from getSkippedEntryCount()/getLastSkipAt()
+ *  (which only detect unparseable/corrupt lines): verifyChain() additionally re-derives and
+ *  compares each entry's hash + prevHash link, catching hash-chain tampering that a
+ *  syntactically-valid-but-altered line would not trip. */
+export interface ChainIntegrity {
+  valid: boolean;
+  corruptionDetected: boolean;
+  brokenAt?: number;
+  checkedAt: string;
+}
+
 export type VerdictStoreEvent =
   | { type: 'verdict'; verdict: Verdict }
   | { type: 'orbit-status'; status: OrbitStatus }
@@ -35,6 +50,21 @@ const UNRESOLVED_STATUSES = new Set(['Open', 'Investigating']);
  *  otherwise notice. */
 const STALENESS_MULTIPLIER = 2.5;
 
+/** REM-FIX MEDIUM (recheck of 44fcdb5): fixed buffer added on top of
+ *  DEFAULT_INVESTIGATION_TIMEOUT_MS when computing the staleness threshold's floor -- covers
+ *  ordinary poll-timing jitter (VerdictStoreService's own poll interval, clock skew) around the
+ *  moment an investigation's timeout actually fires, so the floor doesn't trip the instant a
+ *  timed-out investigation's own Inconclusive verdict is still in flight. */
+const INVESTIGATION_TIMEOUT_MARGIN_MS = 30_000;
+
+/** REM-FIX MEDIUM (recheck of 44fcdb5, finding 5): how often (in poll ticks) to run the full
+ *  JsonlAuditStore.verifyChain() chain-integrity check. verifyChain() re-reads and re-hashes
+ *  the ENTIRE evidence log (unlike poll()'s own incremental `fromSeq`-bounded read), so it must
+ *  not run on every tick -- that would make its cost grow unbounded with the log's size on a
+ *  continuously-running install. Checked on the very first poll (so a fresh install gets an
+ *  immediate signal) and every Nth tick after that. */
+const CHAIN_CHECK_INTERVAL_POLLS = 30;
+
 /** Pure — no I/O. Most recent (by issuedAt) unresolved verdict whose `timeline` touches
  *  `orbitName` wins; "no open findings" is the fixed clear-state summary text. */
 export function deriveOrbitStatus(verdicts: Verdict[], orbitName: string): OrbitStatus {
@@ -48,17 +78,29 @@ export function deriveOrbitStatus(verdicts: Verdict[], orbitName: string): Orbit
 
 /** Pure — no I/O. `lastEntryAt` is the evidence log's most recently observed entry timestamp
  *  (null when nothing has been seen yet, e.g. right after startup -- never reported as
- *  degraded, since "no data yet" is not the same signal as "was alive, then went stale"). */
+ *  degraded, since "no data yet" is not the same signal as "was alive, then went stale").
+ *
+ *  REM-FIX MEDIUM (recheck of 44fcdb5): the naive `scheduleIntervalMs * STALENESS_MULTIPLIER`
+ *  threshold was never reconciled against a single investigation's own wall-clock timeout
+ *  (`investigationTimeoutMs`, packages/orchestrator/src/run.ts's DEFAULT_INVESTIGATION_TIMEOUT_MS).
+ *  Below an ~48s ORBITAL_SCHEDULE_INTERVAL_MS, the naive threshold falls under that timeout,
+ *  so an entirely normal single run approaching it would false-positive the staleness banner.
+ *  The effective threshold is never lower than the investigation timeout plus a fixed margin. */
 export function computeOrchestratorHealth(
   lastEntryAt: string | null,
   scheduleIntervalMs: number,
   nowMs: number = Date.now(),
+  investigationTimeoutMs: number = DEFAULT_INVESTIGATION_TIMEOUT_MS,
 ): OrchestratorHealth {
   if (lastEntryAt === null) {
     return { degraded: false, lastEntryAt: null, msSinceLastEntry: null, scheduleIntervalMs };
   }
   const msSinceLastEntry = Math.max(0, nowMs - new Date(lastEntryAt).getTime());
-  const degraded = msSinceLastEntry > scheduleIntervalMs * STALENESS_MULTIPLIER;
+  const threshold = Math.max(
+    scheduleIntervalMs * STALENESS_MULTIPLIER,
+    investigationTimeoutMs + INVESTIGATION_TIMEOUT_MARGIN_MS,
+  );
+  const degraded = msSinceLastEntry > threshold;
   return { degraded, lastEntryAt, msSinceLastEntry, scheduleIntervalMs };
 }
 
@@ -93,6 +135,10 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
   // `server` can see about `orchestrator` beyond Kubernetes' own pod-level probes. Feeds
   // getOrchestratorHealth()/computeOrchestratorHealth().
   private lastEntryAt: string | null = null;
+  // REM-FIX MEDIUM (recheck of 44fcdb5, finding 5): last JsonlAuditStore.verifyChain() result
+  // (throttled — see CHAIN_CHECK_INTERVAL_POLLS). null until the first poll has run it.
+  private chainIntegrity: ChainIntegrity | null = null;
+  private pollCount = 0;
 
   constructor(
     auditLogPath: string = process.env.ORBITAL_AUDIT_LOG_PATH ?? '/data/evidence.jsonl',
@@ -172,6 +218,30 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
       // when nothing new arrived.
       const health = this.getOrchestratorHealth();
       for (const listener of this.listeners) listener({ type: 'orchestrator-health', health });
+
+      // REM-FIX MEDIUM (recheck of 44fcdb5, finding 5): run the full hash-chain integrity check
+      // on the first poll and every CHAIN_CHECK_INTERVAL_POLLS-th tick after that -- consolidates
+      // JsonlAuditStore.verifyChain() (previously wired to nothing) with the ReadStats-based
+      // skip detection above, giving a tamper-detection signal that skip counting alone cannot.
+      // Isolated in its own try/catch so a chain-check failure never taints the read-loop's own
+      // 'error' event path above.
+      this.pollCount++;
+      if (this.pollCount % CHAIN_CHECK_INTERVAL_POLLS === 1) {
+        try {
+          const chainResult = await this.store.verifyChain();
+          this.chainIntegrity = {
+            valid: chainResult.valid,
+            corruptionDetected: chainResult.corruptionDetected,
+            brokenAt: chainResult.brokenAt,
+            checkedAt: new Date().toISOString(),
+          };
+          if (!chainResult.valid) {
+            console.error(`[server] evidence-log chain verification failed at seq=${chainResult.brokenAt}`);
+          }
+        } catch (err) {
+          console.error('[server] verifyChain() check failed:', err);
+        }
+      }
     } catch (err) {
       // REM-FIX HIGH: a non-ENOENT read error (EACCES, I/O error, etc. —
       // JsonlAuditStore.read() already swallows ENOENT internally and never
@@ -223,5 +293,12 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
    *  has been observed yet. */
   getLastSkipAt(): string | null {
     return this.lastSkipAt;
+  }
+
+  /** REM-FIX MEDIUM (recheck of 44fcdb5, finding 5): most recent JsonlAuditStore.verifyChain()
+   *  result (throttled, see CHAIN_CHECK_INTERVAL_POLLS), or null before the first poll has run
+   *  it. */
+  getChainIntegrity(): ChainIntegrity | null {
+    return this.chainIntegrity;
   }
 }

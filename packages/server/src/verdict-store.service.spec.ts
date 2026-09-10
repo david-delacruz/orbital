@@ -2,7 +2,7 @@ import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { JsonlAuditStore, appendVerdict, type Verdict } from '@orbital/core';
+import { JsonlAuditStore, appendVerdict, DEFAULT_INVESTIGATION_TIMEOUT_MS, type Verdict } from '@orbital/core';
 import {
   VerdictStoreService, deriveOrbitStatus, computeOrchestratorHealth, type VerdictStoreEvent,
 } from './verdict-store.service.js';
@@ -252,6 +252,40 @@ describe('VerdictStoreService', () => {
     expect(store.getSkippedEntryCount()).toBeGreaterThan(0);
     expect(store.getLastSkipAt()).not.toBeNull();
   });
+
+  // ---------------------------------------------------------------------------
+  // REM-FIX MEDIUM (recheck of 44fcdb5, finding 5): JsonlAuditStore.verifyChain() had zero
+  // production callers -- correctly implemented and unit-tested in packages/core, but nothing
+  // in packages/server or packages/orchestrator ever called it. It checks hash-chain integrity
+  // (tamper/corruption detection), a signal getSkippedEntryCount()/getLastSkipAt() (which only
+  // detect unparseable lines) do not provide.
+  // ---------------------------------------------------------------------------
+
+  test('getChainIntegrity() is null before the first poll runs verifyChain()', () => {
+    expect(store.getChainIntegrity()).toBeNull();
+  });
+
+  test('runs verifyChain() on the first poll and reports a valid, uncorrupted chain', async () => {
+    const writer = new JsonlAuditStore(auditLogPath);
+    await appendVerdict(writer, makeVerdict({ id: 'VRD-1' }));
+    await store.onModuleInit();
+
+    const integrity = store.getChainIntegrity();
+    expect(integrity?.valid).toBe(true);
+    expect(integrity?.corruptionDetected).toBe(false);
+    expect(integrity?.checkedAt).not.toBeNull();
+  });
+
+  test('reports corruptionDetected via getChainIntegrity() when a torn-write fragment was skipped, consolidating the same signal getSkippedEntryCount() already exposes', async () => {
+    const writer = new JsonlAuditStore(auditLogPath);
+    await appendVerdict(writer, makeVerdict({ id: 'VRD-1' }));
+    fs.appendFileSync(auditLogPath, '{"seq":2,"partial-write-truncated-by-oom-kil');
+    await appendVerdict(writer, makeVerdict({ id: 'VRD-2' }));
+
+    await store.onModuleInit();
+
+    expect(store.getChainIntegrity()?.corruptionDetected).toBe(true);
+  });
 });
 
 describe('computeOrchestratorHealth', () => {
@@ -276,6 +310,41 @@ describe('computeOrchestratorHealth', () => {
     expect(result.lastEntryAt).toBe(lastEntryAt);
     expect(result.msSinceLastEntry).toBe(10 * 60_000);
     expect(result.scheduleIntervalMs).toBe(60_000);
+  });
+
+  // ---------------------------------------------------------------------------
+  // REM-FIX MEDIUM (recheck of 44fcdb5): STALENESS_MULTIPLIER=2.5 was never reconciled
+  // against DEFAULT_INVESTIGATION_TIMEOUT_MS (120_000ms, packages/orchestrator/src/run.ts). A
+  // short ORBITAL_SCHEDULE_INTERVAL_MS (below ~48s) made 2.5x that interval fall below a
+  // single investigation's own timeout, so the staleness banner could false-positive during a
+  // normal, still-in-progress single run.
+  // ---------------------------------------------------------------------------
+
+  test('is NOT degraded during a normal single investigation run even with a short schedule interval, where a naive 2.5x-of-interval threshold would false-positive', () => {
+    // scheduleIntervalMs=10_000 -> naive 2.5x threshold is 25_000ms, well under a single
+    // investigation's own DEFAULT_INVESTIGATION_TIMEOUT_MS (120_000ms) -- an investigation
+    // still legitimately running at 100s must not be reported as orchestrator-degraded.
+    const lastEntryAt = new Date(0).toISOString();
+    const now = 100_000; // 100s since the last entry -- inside a normal investigation's own timeout
+    const result = computeOrchestratorHealth(lastEntryAt, 10_000, now);
+    expect(result.degraded).toBe(false);
+  });
+
+  test('is degraded once elapsed time exceeds the investigation-timeout floor, even with a short schedule interval', () => {
+    const lastEntryAt = new Date(0).toISOString();
+    const now = DEFAULT_INVESTIGATION_TIMEOUT_MS + 60_000; // well past timeout + any reasonable margin
+    const result = computeOrchestratorHealth(lastEntryAt, 10_000, now);
+    expect(result.degraded).toBe(true);
+  });
+
+  test('the investigation-timeout floor never lowers the threshold below the naive multiplier result for a normal-sized interval', () => {
+    // scheduleIntervalMs=60_000 (the project default) -> naive 2.5x threshold is 150_000ms,
+    // already above DEFAULT_INVESTIGATION_TIMEOUT_MS + any reasonable margin -- this case must
+    // behave exactly as before the fix.
+    const lastEntryAt = new Date(0).toISOString();
+    const now = 140_000; // inside the naive 150_000ms threshold
+    const result = computeOrchestratorHealth(lastEntryAt, 60_000, now);
+    expect(result.degraded).toBe(false);
   });
 });
 

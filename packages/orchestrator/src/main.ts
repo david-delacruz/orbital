@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { createOpenAI } from '@ai-craft/agent-llm';
 import { JsonlAuditStore, createRunObserver } from '@orbital/core';
 import {
@@ -5,8 +6,14 @@ import {
   createListPodsTool, createListDeploymentsTool, createListEventsTool,
   createReadPodLogsTool, createListRoleBindingsTool, createListClusterRoleBindingsTool,
 } from '@orbital/orbit-workloads';
-import { triggerRun, startScheduler } from './index.js';
+// Imported directly from their source modules (not via './index.js') so unit tests can
+// vi.spyOn(runModule, 'triggerRun') / vi.spyOn(schedulerModule, 'startScheduler') and have the
+// spy actually observed by the code below -- re-export bindings through a barrel file are not
+// reliably interceptable the same way (see scheduler.spec.ts for the same direct-import pattern).
+import { triggerRun, type RunConfig } from './run.js';
+import { startScheduler, type SchedulerHandle } from './scheduler.js';
 import { loadPolicyArtifact, optionalNumericEnv } from './load-config.js';
+import { touchHeartbeat, DEFAULT_HEARTBEAT_PATH } from './heartbeat.js';
 
 function requiredEnv(name: string): string {
   const value = process.env[name];
@@ -70,13 +77,7 @@ async function main(): Promise<void> {
 
   const intervalMs = optionalNumericEnv('ORBITAL_SCHEDULE_INTERVAL_MS', 60_000);
   console.log(`[orchestrator] starting scheduler: namespace=${namespace} intervalMs=${intervalMs}`);
-  // Fire the initial run first and let it fully settle before starting the interval timer
-  // (rather than starting both independently) — otherwise a misconfigured tiny
-  // ORBITAL_SCHEDULE_INTERVAL_MS could let the first scheduled tick race the initial manual
-  // run. Sequencing them removes the race for any interval value, including a misconfigured
-  // one, without needing a separate minimum-value guard.
-  await triggerRun(runConfig).catch((err) => console.error('[orchestrator] initial run failed:', err));
-  const handle = startScheduler(intervalMs, runConfig);
+  const handle = await runInitialAndSchedule(intervalMs, runConfig);
 
   const shutdown = (signal: string): void => {
     console.log(`[orchestrator] received ${signal}, stopping scheduler`);
@@ -87,7 +88,47 @@ async function main(): Promise<void> {
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
-main().catch((err) => {
-  console.error('[orchestrator] fatal startup error:', err);
-  process.exit(1);
-});
+/**
+ * Touches the heartbeat once, BEFORE awaiting the initial (possibly slow) triggerRun() call,
+ * then starts the interval scheduler once that initial run settles. Extracted as its own
+ * exported function so this exact ordering has a direct unit test -- main()'s own top-level
+ * side effects (real kube/model clients, required env vars) make it untestable in isolation.
+ *
+ * REM-FIX CRITICAL (regression introduced by 44fcdb5's readinessProbe fix): startScheduler()
+ * already touches the heartbeat once on its own start (see scheduler.ts), but main() previously
+ * called startScheduler() only AFTER this function's `await triggerRun(runConfig)` line
+ * resolved -- so the heartbeat file did not exist yet for the ENTIRE duration of that initial,
+ * unscheduled run. `orchestrator` and `server` run as two containers in ONE Pod, and Kubernetes
+ * ANDs container readiness to compute Pod readiness: a missing heartbeat file failed the
+ * orchestrator container's readinessProbe, which took the whole Pod (server/UI/API included)
+ * out of the Service's endpoints for as long as that first run took -- realistic on a large
+ * cluster with many pods to scan, well past the probe's initialDelaySeconds+failureThreshold*
+ * periodSeconds window. Touching the heartbeat here, before the await, gives the probe a fresh
+ * file to check while the first run is still in flight.
+ *
+ * This does NOT reintroduce the original P4.5 race (the reason startScheduler() is called
+ * after, not before, the initial triggerRun() -- to avoid double-running an investigation
+ * against a too-short interval): startScheduler()'s own interval timer is still only started
+ * after this function's `await triggerRun(...)` settles, unchanged from before. Touching a
+ * heartbeat file has no interaction with when triggerRun() itself gets invoked.
+ */
+export async function runInitialAndSchedule(
+  intervalMs: number,
+  runConfig: RunConfig,
+  heartbeatPath: string = process.env.ORBITAL_HEARTBEAT_PATH ?? DEFAULT_HEARTBEAT_PATH,
+): Promise<SchedulerHandle> {
+  touchHeartbeat(heartbeatPath);
+  await triggerRun(runConfig).catch((err) => console.error('[orchestrator] initial run failed:', err));
+  return startScheduler(intervalMs, runConfig, heartbeatPath);
+}
+
+// ESM equivalent of the CommonJS `require.main === module` guard: only auto-run main() when
+// this file is the process's actual entrypoint (`node dist/main.js`), not when it's imported
+// (e.g. by main.spec.ts) -- importing it must never trigger a real startup attempt/process.exit.
+const isMainModule = process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.argv[1];
+if (isMainModule) {
+  main().catch((err) => {
+    console.error('[orchestrator] fatal startup error:', err);
+    process.exit(1);
+  });
+}

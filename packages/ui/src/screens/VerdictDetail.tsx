@@ -11,12 +11,18 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
 
   useEffect(() => {
     let cancelled = false;
+    // REM-FIX HIGH (recheck of 44fcdb5's own SSE-subscription fix): the initial fetch and the
+    // SSE subscription both start in this same effect with no ordering guarantee between them.
+    // If a 'verdict' SSE event for this id arrives BEFORE fetchVerdictById() resolves, the SSE
+    // handler already sets the fresher state -- the fetch's own `.then`/`.catch` must then skip
+    // applying its (now-stale) result instead of unconditionally overwriting it.
+    let sseDeliveredUpdate = false;
     setLoadStatus('loading');
     setVerdict(undefined);
 
     fetchVerdictById(id)
       .then((v) => {
-        if (cancelled) return;
+        if (cancelled || sseDeliveredUpdate) return;
         if (!v) {
           setLoadStatus('error');
           return;
@@ -26,7 +32,7 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
       })
       .catch((err) => {
         console.error('failed to load verdict', err);
-        if (!cancelled) setLoadStatus('error');
+        if (!cancelled && !sseDeliveredUpdate) setLoadStatus('error');
       });
 
     // REM-FIX HIGH (post-close holistic recheck, finding 3): subscribe to the same live-update
@@ -36,6 +42,7 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
     source.addEventListener('verdict', (e) => {
       const updated: Verdict = JSON.parse((e as MessageEvent).data);
       if (updated.id !== id) return; // only the currently-displayed verdict is relevant here
+      sseDeliveredUpdate = true;
       setVerdict(updated);
       setLoadStatus('ready');
     });

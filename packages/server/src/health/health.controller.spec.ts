@@ -3,7 +3,7 @@ import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { HealthController } from './health.controller.js';
-import { VerdictStoreService, type OrchestratorHealth } from '../verdict-store.service.js';
+import { VerdictStoreService, type OrchestratorHealth, type ChainIntegrity } from '../verdict-store.service.js';
 
 describe('HealthController', () => {
   let app: INestApplication;
@@ -11,6 +11,7 @@ describe('HealthController', () => {
     getOrchestratorHealth: () => OrchestratorHealth;
     getSkippedEntryCount: () => number;
     getLastSkipAt: () => string | null;
+    getChainIntegrity: () => ChainIntegrity | null;
   };
 
   beforeEach(async () => {
@@ -20,6 +21,7 @@ describe('HealthController', () => {
       }),
       getSkippedEntryCount: () => 0,
       getLastSkipAt: () => null,
+      getChainIntegrity: () => null,
     };
     const moduleRef = await Test.createTestingModule({
       controllers: [HealthController],
@@ -71,6 +73,26 @@ describe('HealthController', () => {
     expect(res.status).toBe(200);
     expect(res.body.evidenceLog).toEqual({
       skippedEntryCount: 3, lastSkipAt: '2026-09-10T00:05:00.000Z',
+      chainValid: null, chainCorruptionDetected: null, chainCheckedAt: null,
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // REM-FIX MEDIUM (recheck of 44fcdb5, finding 5): VerdictStoreService.getChainIntegrity()
+  // (JsonlAuditStore.verifyChain(), consolidated with the existing ReadStats-based skip
+  // detection above) was previously never called by anything in packages/server.
+  // ---------------------------------------------------------------------------
+
+  test('GET /health surfaces evidenceLog.chainValid/chainCorruptionDetected/chainCheckedAt from VerdictStoreService.getChainIntegrity()', async () => {
+    fakeStore.getChainIntegrity = () => ({
+      valid: false, corruptionDetected: true, brokenAt: 7, checkedAt: '2026-09-10T00:06:00.000Z',
+    });
+
+    const res = await request(app.getHttpServer()).get('/health');
+    expect(res.status).toBe(200);
+    expect(res.body.evidenceLog).toEqual({
+      skippedEntryCount: 0, lastSkipAt: null,
+      chainValid: false, chainCorruptionDetected: true, chainCheckedAt: '2026-09-10T00:06:00.000Z',
     });
   });
 });

@@ -1,5 +1,5 @@
 import {
-  appendVerdict, BudgetGate, ContextGate, createRunObserver,
+  appendVerdict, BudgetGate, ContextGate, createRunObserver, DEFAULT_INVESTIGATION_TIMEOUT_MS,
   type AuditStore, type RunObserver, type ToolRegistry, type Verdict,
 } from '@orbital/core';
 import type { LLMClient } from '@ai-craft/agent-llm';
@@ -10,8 +10,6 @@ import { dedupBySubject, type RunEntry } from './correlation.js';
 import { deliverToSlack, type SlackDeliveryOpts } from './delivery/slack.js';
 import { deliverToWebhook, type WebhookDeliveryOpts } from './delivery/webhook.js';
 import { WORKLOADS_ORBIT } from './orbit-registry.js';
-
-const DEFAULT_INVESTIGATION_TIMEOUT_MS = 120_000;
 
 export class TimeoutError extends Error {}
 

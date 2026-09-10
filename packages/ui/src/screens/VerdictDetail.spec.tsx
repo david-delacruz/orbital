@@ -201,6 +201,42 @@ describe('VerdictDetail', () => {
     expect(screen.getByText('Open')).toBeInTheDocument();
   });
 
+  // ---------------------------------------------------------------------------
+  // REM-FIX HIGH (recheck of 44fcdb5's own SSE-subscription fix): the initial fetch and the
+  // SSE subscription are started in the same effect with no ordering guard between them -- if
+  // a 'verdict' SSE event for the currently-viewed id arrives BEFORE the initial
+  // fetchVerdictById() promise resolves, the fetch's `.then` must not stomp the fresher
+  // SSE-delivered state when it resolves afterward.
+  // ---------------------------------------------------------------------------
+
+  test('does not let a slower-resolving initial fetch overwrite a verdict already delivered via SSE', async () => {
+    let resolveFetch!: (v: Verdict) => void;
+    const deferredFetch = new Promise<Verdict>((resolve) => {
+      resolveFetch = resolve;
+    });
+    vi.spyOn(apiClient, 'fetchVerdictById').mockReturnValue(deferredFetch);
+
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    const resolved: Verdict = { ...fixture, status: 'Resolved' };
+    act(() => {
+      source.emit('verdict', resolved);
+    });
+    await waitFor(() => expect(screen.getByText('Resolved')).toBeInTheDocument());
+
+    // The initial fetch, started before the SSE event arrived, now resolves with stale data.
+    await act(async () => {
+      resolveFetch(fixture); // fixture.status === 'Open'
+      await deferredFetch;
+    });
+
+    expect(screen.getByText('Resolved')).toBeInTheDocument();
+    expect(screen.queryByText('Open')).toBeNull();
+  });
+
   test('closes its SSE subscription on unmount', async () => {
     vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(fixture);
 
