@@ -6,3 +6,5 @@ coverage/
 .env
 .env.local
 .craftflow/
+.claude/
+packages/core/scratch_hunt_tmp/
