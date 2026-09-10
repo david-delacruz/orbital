@@ -7,38 +7,78 @@ export interface StubServerHandle {
 }
 
 /**
+ * A candidate id matches a rule when its `present` key's quoted name appears in the
+ * requesting investigation's own clusterData JSON, AND (if `absent` is set) that other key's
+ * quoted name does NOT appear. The `absent` clause exists only for entries whose `present` key
+ * is no longer exclusive to that one incident once a newer incident's investigation fetches a
+ * superset of the same tools — see cluster-admin-sa's entry below for the concrete case.
+ */
+interface KeyRule {
+  present: string;
+  absent?: string;
+}
+
+/**
  * Maps each incident id to the clusterData top-level key ONLY that incident's investigation
  * ever fetches — a direct consequence of the fixed, hardcoded tool-call sequence per
  * investigation type (Durable Decisions; P2.8/P2.9's own tool-call-sequence table). `null`
- * marks investigatePrivilegedPodAppeared (tool set: list_pods, list_events only), which has
- * no key unique to it — selected by elimination when no other candidate's key is present.
+ * marks investigatePrivilegedPodAppeared (tool set: list_pods, list_events only) and
+ * investigateCrossNamespaceRoleBinding (tool set: list_role_bindings only, and the only
+ * incident whose orbital.dev/incident-id label is ever attached to a RoleBinding rather than a
+ * Pod/Service/NetworkPolicy — see cross-namespace-role-binding.yaml), neither of which has a
+ * key unique to it — both are only ever candidates alone (selectIncidentId's
+ * `candidates.length <= 1` short-circuit), so the `null`/elimination path is never actually
+ * exercised for them today, but is kept explicit rather than left as a silent map miss.
  */
-const DISAMBIGUATING_KEY: Record<string, string | null> = {
+const DISAMBIGUATING_KEY: Record<string, string | KeyRule | null> = {
   'crash-loop-new-image': 'deployments',
   'unusual-egress': 'logs',
-  'cluster-admin-sa': 'clusterRoleBindings',
+  // 'clusterRoleBindings' alone stopped being unique to this incident once
+  // investigateExcessivePermissionBinding (packages/orbit-identity/src/investigations/
+  // excessive-permission-binding.ts) started also calling list_cluster_role_bindings — its
+  // clusterData is a strict superset of this investigation's own {pods, roleBindings,
+  // clusterRoleBindings}. Reproduced on a live kind cluster: cluster-admin-sa's canned
+  // response was served for excessive-permission-binding's own request. 'roles' is fetched
+  // ONLY by investigateExcessivePermissionBinding (via list_roles), so requiring its absence
+  // keeps this entry exclusive to cluster-admin-sa's own request.
+  'cluster-admin-sa': { present: 'clusterRoleBindings', absent: 'roles' },
   'privileged-pod-appeared': null,
+  'cross-namespace-role-binding': null,
+  'unrestricted-egress-networkpolicy': 'networkPolicies',
+  'externally-exposed-service': 'services',
+  // Only investigateExcessivePermissionBinding calls list_roles; no other planted incident's
+  // investigation ever produces a top-level 'roles' key (verified against every investigation
+  // in packages/orbit-workloads, packages/orbit-network, and packages/orbit-identity).
+  'excessive-permission-binding': 'roles',
 };
 
+function keyRuleMatches(rule: string | KeyRule | null, content: string): boolean {
+  if (rule == null) return false;
+  const presentKey = typeof rule === 'string' ? rule : rule.present;
+  if (!content.includes(`"${presentKey}"`)) return false;
+  const absentKey = typeof rule === 'string' ? undefined : rule.absent;
+  if (absentKey != null && content.includes(`"${absentKey}"`)) return false;
+  return true;
+}
+
 /**
- * All 4 incident manifests (P2.11) plant a real `orbital.dev/incident-id: <id>` label on
- * their subject object; it is read like any other label by list_pods's already-built
- * response mapping (P2.2 — `labels: pod.metadata?.labels ?? {}`) and reaches this stub via
- * buildTriagePrompt's JSON.stringify(clusterData) (P2.6), which is the last message's
- * content this function inspects. But because all 4 incidents share one `orbital-evals`
- * namespace, list_pods — called by EVERY investigation — returns every planted pod, so every
- * incident id's label can appear in the same request. `candidates` narrows to ids whose
- * label is present at all; when more than one matches (the normal case here), `DISAMBIGUATING_KEY`
- * breaks the tie using the top-level clusterData key unique to the requesting investigation's
- * own fixed tool-call list (see above) — a structural fact, not a guess.
+ * All 8 incident manifests (P2.11, plus the network/identity orbit incidents added later)
+ * plant a real `orbital.dev/incident-id: <id>` label on their subject object; it is read like
+ * any other label by list_pods's already-built response mapping (P2.2 — `labels:
+ * pod.metadata?.labels ?? {}`) and reaches this stub via buildTriagePrompt's
+ * JSON.stringify(clusterData) (P2.6), which is the last message's content this function
+ * inspects. But because all 8 incidents share one `orbital-evals` namespace, any tool call
+ * that lists a namespace-wide resource (list_pods, list_role_bindings, etc.) returns every
+ * planted object of that kind, so more than one incident id's label can appear in the same
+ * request. `candidates` narrows to ids whose label is present at all; when more than one
+ * matches (the normal case here), `DISAMBIGUATING_KEY` breaks the tie using the top-level
+ * clusterData key (optionally requiring another key's absence) unique to the requesting
+ * investigation's own fixed tool-call list (see above) — a structural fact, not a guess.
  */
 function selectIncidentId(lastContent: string, responseIds: string[]): string | undefined {
   const candidates = responseIds.filter((id) => lastContent.includes(id));
   if (candidates.length <= 1) return candidates[0];
-  const withKey = candidates.find((id) => {
-    const key = DISAMBIGUATING_KEY[id];
-    return key != null && lastContent.includes(`"${key}"`);
-  });
+  const withKey = candidates.find((id) => keyRuleMatches(DISAMBIGUATING_KEY[id], lastContent));
   if (withKey) return withKey;
   return candidates.find((id) => DISAMBIGUATING_KEY[id] === null);
 }

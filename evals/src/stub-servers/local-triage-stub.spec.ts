@@ -7,6 +7,8 @@ import { startLocalTriageStub } from './local-triage-stub.js';
 // only; it is never required to equal the pod's real (possibly generated) name anymore.
 const CRASH_LOOP_RESPONSE = { incidentDetected: true, subject: { namespace: 'orbital-evals', pod: 'checkout', incidentId: 'crash-loop-new-image' }, summary: 'checkout is in CrashLoopBackOff after a new image was pulled.', supportingEvidenceIds: ['E1'], confidence: 0.9 };
 const PRIVILEGED_RESPONSE = { incidentDetected: true, subject: { namespace: 'orbital-evals', pod: 'debug-tools', incidentId: 'privileged-pod-appeared' }, summary: 'debug-tools is running as a privileged pod.', supportingEvidenceIds: ['E1'], confidence: 0.9 };
+const CLUSTER_ADMIN_RESPONSE = { incidentDetected: true, subject: { namespace: 'orbital-evals', serviceAccount: 'suspicious-sa', incidentId: 'cluster-admin-sa' }, summary: 'suspicious-sa is bound to cluster-admin.', supportingEvidenceIds: ['E1'], confidence: 0.93 };
+const EXCESSIVE_PERMISSION_RESPONSE = { incidentDetected: true, subject: { namespace: 'orbital-evals', serviceAccount: 'overbroad-role-sa', incidentId: 'excessive-permission-binding' }, summary: 'overbroad-role-sa is bound to a wildcard everything-role.', supportingEvidenceIds: ['E1'], confidence: 0.92 };
 
 describe('local triage stub server', () => {
   let close: (() => Promise<void>) | undefined;
@@ -68,6 +70,49 @@ describe('local triage stub server', () => {
     const body = await res.json();
     const parsedContent = JSON.parse(body.choices[0].message.content);
     expect(parsedContent.summary).toContain('privileged');
+  });
+
+  test('does not let cluster-admin-sa steal excessive-permission-binding\'s canned response when both investigations\' clusterData share a top-level "clusterRoleBindings" key and every incident\'s pod label coexists in the shared orbital-evals namespace', async () => {
+    // Reproduces the real bug found on a live kind cluster: investigateExcessivePermissionBinding
+    // (packages/orbit-identity/src/investigations/excessive-permission-binding.ts) calls
+    // list_pods, list_role_bindings, list_cluster_role_bindings, list_roles, and
+    // list_cluster_roles — so its clusterData top-level keys are a SUPERSET of
+    // investigateServiceAccountClusterAdmin's own {pods, roleBindings, clusterRoleBindings}.
+    // cluster-admin-sa's DISAMBIGUATING_KEY ('clusterRoleBindings') is therefore ALSO present
+    // in excessive-permission-binding's own request, and — because cluster-admin-sa is
+    // registered before excessive-permission-binding — a naive "first candidate with a
+    // matching key wins" selection incorrectly serves cluster-admin-sa's canned response here.
+    const stub = await startLocalTriageStub({
+      'cluster-admin-sa': CLUSTER_ADMIN_RESPONSE,
+      'excessive-permission-binding': EXCESSIVE_PERMISSION_RESPONSE,
+    });
+    close = stub.close;
+
+    // Shaped like investigateExcessivePermissionBinding's real clusterData: every incident's
+    // pod (including cluster-admin-sa's over-privileged pod) is visible via list_pods because
+    // all incidents share one namespace on the live cluster, plus this investigation's own
+    // list_role_bindings/list_cluster_role_bindings/list_roles/list_cluster_roles results.
+    const clusterData = {
+      pods: {
+        pods: [
+          { name: 'over-privileged', labels: { app: 'over-privileged', 'orbital.dev/incident-id': 'cluster-admin-sa' } },
+          { name: 'overbroad-role-user', labels: { app: 'overbroad-role-user', 'orbital.dev/incident-id': 'excessive-permission-binding' } },
+        ],
+      },
+      roleBindings: { roleBindings: [{ name: 'overbroad-role-binding' }] },
+      clusterRoleBindings: { clusterRoleBindings: [{ name: 'suspicious-sa-cluster-admin' }] },
+      roles: { roles: [{ name: 'everything-role', rules: [{ apiGroups: ['*'], resources: ['*'], verbs: ['*'] }] }] },
+      clusterRoles: { clusterRoles: [] },
+    };
+    const res = await fetch(`${stub.url}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'stub-model', messages: [{ role: 'system', content: 'preamble' }, { role: 'user', content: JSON.stringify(clusterData) }] }),
+    });
+    const body = await res.json();
+    const parsedContent = JSON.parse(body.choices[0].message.content);
+    expect(parsedContent.summary).toContain('everything-role');
+    expect(parsedContent.subject.incidentId).toBe('excessive-permission-binding');
   });
 
   test('binds to an explicit port when opts.port is provided (needed for the in-cluster stub Deployment, which must listen on a fixed, known port)', async () => {
