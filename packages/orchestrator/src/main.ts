@@ -16,6 +16,7 @@ import { loadPolicyArtifact, optionalNumericEnv } from './load-config.js';
 import { touchHeartbeat, DEFAULT_HEARTBEAT_PATH } from './heartbeat.js';
 
 const DAY_MS = 1000 * 60 * 60 * 24;
+const HOUR_MS = 1000 * 60 * 60;
 
 function requiredEnv(name: string): string {
   const value = process.env[name];
@@ -82,6 +83,11 @@ async function main(): Promise<void> {
   const retention = {
     auditLogPath: process.env.ORBITAL_AUDIT_LOG_PATH ?? '/data/evidence.jsonl',
     maxAgeMs: retentionMaxAgeDays * DAY_MS,
+    // Retention granularity is days; there is no need to re-sweep the live evidence log + every
+    // archived segment on every scheduler tick (default 60s) once retention is actually enabled.
+    // Defaults to 1 hour, matching P5.4 REM-FIX MEDIUM's suggested ceiling; only meaningful when
+    // maxAgeMs > 0 (runRetentionSweep() no-ops entirely when retention is disabled).
+    minSweepIntervalMs: optionalNumericEnv('ORBITAL_RETENTION_MIN_SWEEP_INTERVAL_MS', HOUR_MS),
   };
   console.log(`[orchestrator] starting scheduler: namespace=${namespace} intervalMs=${intervalMs} retentionMaxAgeDays=${retentionMaxAgeDays || 'disabled'}`);
   const handle = await runInitialAndSchedule(intervalMs, runConfig, undefined, retention);

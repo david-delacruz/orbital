@@ -1,9 +1,19 @@
 import { pruneExpiredSegments } from '@orbital/core';
+import { RunSession } from '@ai-craft/agent-observer';
 import { triggerRun, type RunConfig } from './run.js';
 import { touchHeartbeat, DEFAULT_HEARTBEAT_PATH } from './heartbeat.js';
 
 export interface SchedulerHandle { stop: () => void; }
-export interface RetentionConfig { auditLogPath: string; maxAgeMs: number; }
+export interface RetentionConfig {
+  auditLogPath: string;
+  maxAgeMs: number;
+  /** Minimum wall-clock ms between actual sweep executions (rotateIfExpired + pruneExpiredSegments),
+   *  independent of the scheduler's own `intervalMs`. Retention granularity is measured in days, so
+   *  sweeping on every tick (default 60s) does unnecessary synchronous full-file I/O against the live
+   *  evidence log and every archived segment. Defaults to 0 (no throttle) so existing callers/tests
+   *  that rely on a sweep firing every tick keep working unchanged -- opt in via config. */
+  minSweepIntervalMs?: number;
+}
 
 const DEFAULT_RETENTION: RetentionConfig = {
   auditLogPath: process.env.ORBITAL_AUDIT_LOG_PATH ?? '/data/evidence.jsonl',
@@ -13,9 +23,21 @@ const DEFAULT_RETENTION: RetentionConfig = {
 /** Isolated in its own try/catch, called before triggerRun() each tick so any rotation that
  *  fires lands before this tick's own appendVerdict() calls. Never awaited by the interval
  *  callback itself (matches triggerRun()'s existing fire-and-forget style) -- a slow retention
- *  sweep must not delay the tick's own investigation work. */
-async function runRetentionSweep(config: RunConfig, retention: RetentionConfig): Promise<void> {
+ *  sweep must not delay the tick's own investigation work.
+ *
+ *  `sweepState` is closure-scoped per startScheduler() call (see its construction site below) --
+ *  never module-level -- so throttling state never leaks across separate startScheduler()
+ *  invocations (e.g. across tests). */
+async function runRetentionSweep(
+  config: RunConfig,
+  retention: RetentionConfig,
+  sweepState: { lastSweepAt: number },
+): Promise<void> {
   if (retention.maxAgeMs <= 0) return;
+  const minSweepIntervalMs = retention.minSweepIntervalMs ?? 0;
+  const now = Date.now();
+  if (minSweepIntervalMs > 0 && now - sweepState.lastSweepAt < minSweepIntervalMs) return;
+  sweepState.lastSweepAt = now;
   try {
     // config.store: AuditStore — rotateIfExpired is optional on that interface (P5.1), so this
     // type-checks directly with no cast needed once P5.1 lands.
@@ -23,6 +45,14 @@ async function runRetentionSweep(config: RunConfig, retention: RetentionConfig):
     pruneExpiredSegments(retention.auditLogPath, retention.maxAgeMs);
   } catch (err) {
     console.error('[orchestrator] retention sweep failed:', err);
+    // Prometheus visibility: reuses the exact instrumentation pattern already established in
+    // run.ts (RunSession.error() -> EventBus.publish() -> PrometheusExporter's onEvent(), which
+    // increments agent_observer_errors_total + agent_observer_events_total{event_type="error"}) --
+    // no new metrics API. config.runObserver is optional (not every caller/test wires one), so
+    // this is guarded and must never itself throw.
+    if (config.runObserver) {
+      new RunSession(config.runObserver.bus, 'orchestrator', null, { runId: 'retention-sweep' }).error(err);
+    }
   }
 }
 
@@ -42,9 +72,12 @@ export function startScheduler(
   retention: RetentionConfig = DEFAULT_RETENTION,
 ): SchedulerHandle {
   touchHeartbeat(heartbeatPath);
+  const sweepState = { lastSweepAt: 0 };
   const timer = setInterval(() => {
     touchHeartbeat(heartbeatPath);
-    void runRetentionSweep(config, retention);
+    void runRetentionSweep(config, retention, sweepState).catch((err) => {
+      console.error('[orchestrator] retention sweep failed:', err);
+    });
     triggerRun(config).catch((err) => {
       console.error('[orchestrator] scheduled run failed:', err);
     });

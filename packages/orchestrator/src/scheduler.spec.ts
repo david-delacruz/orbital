@@ -2,9 +2,10 @@ import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { EventBus, type Sink } from '@ai-craft/agent-observer';
 import * as runModule from './run.js';
 import * as heartbeatModule from './heartbeat.js';
-import { startScheduler } from './scheduler.js';
+import { startScheduler, type RetentionConfig } from './scheduler.js';
 
 describe('startScheduler', () => {
   beforeEach(() => {
@@ -85,6 +86,31 @@ describe('startScheduler', () => {
     stop();
   });
 
+  test('a synchronous throw before runRetentionSweep\'s own try block does not escape as an unhandled promise rejection', async () => {
+    vi.spyOn(runModule, 'triggerRun').mockResolvedValue({
+      runId: 'r', delivered: [], inconclusive: [], totalCostUsd: 0, prometheusPort: 0, deliveryFailures: [],
+    });
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let unhandled: unknown;
+    const onUnhandledRejection = (reason: unknown): void => { unhandled = reason; };
+    process.on('unhandledRejection', onUnhandledRejection);
+
+    // A retention config whose maxAgeMs getter throws synchronously -- this fires before
+    // runRetentionSweep's own try block even executes.
+    const throwingRetention = {
+      auditLogPath: '/tmp/does-not-matter.jsonl',
+      get maxAgeMs(): number { throw new Error('boom-sync-before-try'); },
+    } as unknown as RetentionConfig;
+
+    const { stop } = startScheduler(1000, {} as never, '/fake/heartbeat', throwingRetention);
+    await vi.advanceTimersByTimeAsync(1000);
+    stop();
+    process.off('unhandledRejection', onUnhandledRejection);
+
+    expect(unhandled).toBeUndefined();
+    expect(consoleSpy).toHaveBeenCalledWith('[orchestrator] retention sweep failed:', expect.any(Error));
+  });
+
   test('a rejected rotateIfExpired() does not throw out of the interval callback', async () => {
     vi.spyOn(runModule, 'triggerRun').mockResolvedValue({
       runId: 'r', delivered: [], inconclusive: [], totalCostUsd: 0, prometheusPort: 0, deliveryFailures: [],
@@ -96,6 +122,108 @@ describe('startScheduler', () => {
     });
     await vi.advanceTimersByTimeAsync(1000);
     expect(consoleSpy).toHaveBeenCalled();
+    stop();
+  });
+
+  test('publishes an error event on config.runObserver.bus (Prometheus visibility) when the retention sweep fails', async () => {
+    vi.spyOn(runModule, 'triggerRun').mockResolvedValue({
+      runId: 'r', delivered: [], inconclusive: [], totalCostUsd: 0, prometheusPort: 0, deliveryFailures: [],
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const bus = new EventBus();
+    const fakeSink: Sink = { onEvent: vi.fn() };
+    bus.register(fakeSink);
+    const fakeConfig = {
+      store: { rotateIfExpired: vi.fn().mockRejectedValue(new Error('disk error')) },
+      runObserver: { bus, session: {} as never, prometheus: {} as never },
+    } as never;
+
+    const { stop } = startScheduler(1000, fakeConfig, '/fake/heartbeat', {
+      auditLogPath: path.join(os.tmpdir(), 'orbital-scheduler-retention-metrics-test.jsonl'), maxAgeMs: 1,
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    stop();
+
+    expect(fakeSink.onEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ event_type: 'error', error: expect.objectContaining({ message: 'disk error' }) }),
+    );
+  });
+
+  test('does not throw when config.runObserver is undefined and the retention sweep fails', async () => {
+    vi.spyOn(runModule, 'triggerRun').mockResolvedValue({
+      runId: 'r', delivered: [], inconclusive: [], totalCostUsd: 0, prometheusPort: 0, deliveryFailures: [],
+    });
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fakeConfig = { store: { rotateIfExpired: vi.fn().mockRejectedValue(new Error('disk error')) } } as never; // no runObserver
+    const { stop } = startScheduler(1000, fakeConfig, '/fake/heartbeat', {
+      auditLogPath: path.join(os.tmpdir(), 'orbital-scheduler-retention-no-observer-test.jsonl'), maxAgeMs: 1,
+    });
+    await vi.advanceTimersByTimeAsync(1000); // must not reject / throw
+    stop();
+    expect(consoleSpy).toHaveBeenCalled();
+  });
+
+  test('throttles the actual sweep to at most once per minSweepIntervalMs, independent of the (shorter) tick interval', async () => {
+    vi.spyOn(runModule, 'triggerRun').mockResolvedValue({
+      runId: 'r', delivered: [], inconclusive: [], totalCostUsd: 0, prometheusPort: 0, deliveryFailures: [],
+    });
+    const rotateSpy = vi.fn().mockResolvedValue({ rotated: false });
+    const fakeConfig = { store: { rotateIfExpired: rotateSpy } } as never;
+
+    // 1000ms ticks, but sweeps throttled to at most once per 5000ms.
+    const { stop } = startScheduler(1000, fakeConfig, '/fake/heartbeat', {
+      auditLogPath: path.join(os.tmpdir(), 'orbital-scheduler-retention-throttle-test.jsonl'),
+      maxAgeMs: 1000 * 60 * 60 * 24 * 90,
+      minSweepIntervalMs: 5000,
+    });
+
+    await vi.advanceTimersByTimeAsync(3000); // 3 ticks: t=1000,2000,3000 -- only the first should actually sweep
+    expect(rotateSpy).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(3000); // t=6000 -- now >=5000ms since the first sweep, should sweep again
+    expect(rotateSpy).toHaveBeenCalledTimes(2);
+
+    stop();
+  });
+
+  test('does not leak lastSweepAt state across separate startScheduler() invocations', async () => {
+    vi.spyOn(runModule, 'triggerRun').mockResolvedValue({
+      runId: 'r', delivered: [], inconclusive: [], totalCostUsd: 0, prometheusPort: 0, deliveryFailures: [],
+    });
+    const retention: RetentionConfig = {
+      auditLogPath: path.join(os.tmpdir(), 'orbital-scheduler-retention-no-leak-test.jsonl'),
+      maxAgeMs: 1000 * 60 * 60 * 24 * 90,
+      minSweepIntervalMs: 5000,
+    };
+
+    const rotateSpyA = vi.fn().mockResolvedValue({ rotated: false });
+    const { stop: stopA } = startScheduler(1000, { store: { rotateIfExpired: rotateSpyA } } as never, '/fake/heartbeat', retention);
+    await vi.advanceTimersByTimeAsync(1000); // first instance sweeps once
+    expect(rotateSpyA).toHaveBeenCalledTimes(1);
+    stopA();
+
+    // A brand-new startScheduler() call, immediately after (no real time has passed), must sweep
+    // on its own first tick -- it must not inherit instance A's lastSweepAt.
+    const rotateSpyB = vi.fn().mockResolvedValue({ rotated: false });
+    const { stop: stopB } = startScheduler(1000, { store: { rotateIfExpired: rotateSpyB } } as never, '/fake/heartbeat', retention);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(rotateSpyB).toHaveBeenCalledTimes(1);
+    stopB();
+  });
+
+  test('defaults minSweepIntervalMs to 0 (no throttle) when omitted, preserving existing per-tick sweep behavior', async () => {
+    vi.spyOn(runModule, 'triggerRun').mockResolvedValue({
+      runId: 'r', delivered: [], inconclusive: [], totalCostUsd: 0, prometheusPort: 0, deliveryFailures: [],
+    });
+    const rotateSpy = vi.fn().mockResolvedValue({ rotated: false });
+    const fakeConfig = { store: { rotateIfExpired: rotateSpy } } as never;
+
+    const { stop } = startScheduler(1000, fakeConfig, '/fake/heartbeat', {
+      auditLogPath: path.join(os.tmpdir(), 'orbital-scheduler-retention-no-throttle-test.jsonl'),
+      maxAgeMs: 1000 * 60 * 60 * 24 * 90, // no minSweepIntervalMs field
+    });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(rotateSpy).toHaveBeenCalledTimes(3);
     stop();
   });
 });
