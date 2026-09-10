@@ -15,6 +15,16 @@ import { JsonlAuditStore } from './jsonl-store';
 import { AuditLogger } from './logger';
 import { exportEvidence } from './evidence';
 
+// REM-FIX MEDIUM: re-export 'fs' through a plain spread object so vi.spyOn can redefine
+// individual methods (e.g. renameSync) for failure-injection tests below. Node's ESM builtin
+// module namespace object is non-configurable, so `vi.spyOn(fs, 'renameSync')` fails with
+// "Cannot redefine property" without this. Behavior is unchanged for every other test in this
+// file -- every property is the real implementation unless a specific test overrides it.
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  return { ...actual };
+});
+
 // ---------------------------------------------------------------------------
 // Test setup
 // ---------------------------------------------------------------------------
@@ -746,4 +756,40 @@ test('rotateIfExpired() never interleaves with a concurrently-queued append() (m
   const verify = await liveStore.verifyChain();
   expect(verify.valid).toBe(true);
   if (rotateResult.rotatedTo) fs.rmSync(rotateResult.rotatedTo, { force: true }); // extra file
+});
+
+test('rotateIfExpired() warns (does not silently no-op) when every line in a non-empty live file is corrupt/unparseable', async () => {
+  // No store.append() here on purpose — write raw, fully-corrupt content directly so EVERY
+  // line fails JSON.parse. Without the fix, oldestTimestamp stays undefined and the function
+  // returns { rotated: false } silently -- indistinguishable from the legitimate "nothing
+  // needs rotating yet" case.
+  fs.writeFileSync(tmpFile, 'not valid json\nalso not valid json\n', 'utf8');
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const store = new JsonlAuditStore(tmpFile, { readOnly: true });
+    const result = await store.rotateIfExpired(1000 * 60 * 60 * 24 * 90);
+    expect(result).toEqual({ rotated: false });
+    const rotateWarns = warnSpy.mock.calls.filter(
+      (args) => typeof args[0] === 'string' && args[0].includes('rotateIfExpired')
+    );
+    expect(rotateWarns.length).toBe(1);
+  } finally {
+    warnSpy.mockRestore();
+  }
+});
+
+test('rotateIfExpired() rejects (does not silently swallow) when fs.renameSync throws', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  const old = new Date(Date.now() - 1000 * 60 * 60 * 24 * 100).toISOString();
+  await store.append(makeInput({ timestamp: old }));
+  const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+    throw new Error('EACCES: permission denied');
+  });
+  try {
+    await expect(
+      store.rotateIfExpired(1000 * 60 * 60 * 24 * 90)
+    ).rejects.toThrow('EACCES: permission denied');
+  } finally {
+    renameSpy.mockRestore();
+  }
 });

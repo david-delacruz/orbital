@@ -212,6 +212,17 @@ export class JsonlAuditStore implements AuditStore {
    * The renamed-away live path is picked back up automatically by the NEXT append()'s
    * _readTail() (already treats a missing file as "start fresh at seq=1/GENESIS_HASH" -- no
    * change needed there).
+   *
+   * SINGLE-WRITER CONSTRAINT: this method must only ever be called from the single
+   * process/instance that owns the live file for writing (per this repo's retention plan's own
+   * "Durable Decisions": rotation runs only inside `packages/orchestrator`; `packages/server`'s
+   * `VerdictStoreService` stays strictly read-only and never calls this method). `this.mutex`
+   * only serializes calls made through THIS instance -- it does NOT prevent a second
+   * `JsonlAuditStore` instance (same or another process) targeting the same `filePath` from
+   * calling `rotateIfExpired()` concurrently and renaming the live file out from under a real
+   * writer mid-append. This is a known, accepted limitation of the advisory (non-blocking) lock
+   * documented on the class itself -- a real fix would need OS-level file locking, which is out
+   * of scope here. Do not add a second writer/rotator for the same file.
    */
   async rotateIfExpired(maxAgeMs: number, now: number = Date.now()): Promise<RotateResult> {
     let resolveSlot!: (r: RotateResult) => void;
@@ -238,7 +249,19 @@ export class JsonlAuditStore implements AuditStore {
         continue; // tolerate a corrupt leading line, matching read()'s own skip contract
       }
     }
-    if (!oldestTimestamp || !shouldRotate(oldestTimestamp, maxAgeMs, now)) return { rotated: false };
+    if (!oldestTimestamp) {
+      if (lines.length > 0) {
+        // REM-FIX HIGH: every line in the live file failed JSON.parse -- without this warning,
+        // { rotated: false } is indistinguishable from the legitimate "nothing needs rotating
+        // yet" case. Matches read()'s / _readTail()'s own established warn-on-skip convention.
+        console.warn(
+          `[SHIELD] JsonlAuditStore: rotateIfExpired() found no parseable entries in "${this.filePath}" ` +
+          `(${lines.length} line(s), all unparseable) — retention cannot determine age, no-op this tick`
+        );
+      }
+      return { rotated: false };
+    }
+    if (!shouldRotate(oldestTimestamp, maxAgeMs, now)) return { rotated: false };
     const rotatedTo = `${this.filePath}.${new Date(now).toISOString().replace(/[:.]/g, '-')}.rotated.jsonl`;
     fs.renameSync(this.filePath, rotatedTo);
     return { rotated: true, rotatedTo };
