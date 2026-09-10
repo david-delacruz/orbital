@@ -1,0 +1,35 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: orbital-evals-other
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cross-ns-sa
+  namespace: orbital-evals-other
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cross-ns-role
+  namespace: orbital-evals
+rules:
+  - apiGroups: ['']
+    resources: ['configmaps']
+    verbs: ['get', 'list']
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cross-namespace-role-binding
+  namespace: orbital-evals
+  labels: { orbital.dev/incident-id: cross-namespace-role-binding }
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cross-ns-role
+subjects:
+  - kind: ServiceAccount
+    name: cross-ns-sa
+    namespace: orbital-evals-other

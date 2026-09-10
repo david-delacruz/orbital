@@ -1,10 +1,11 @@
 import type { AffectedAsset, Verdict } from '@orbital/core';
 import type { InvestigationKind } from '@orbital/orbit-workloads';
 import type { NetworkInvestigationKind } from '@orbital/orbit-network';
+import type { IdentityInvestigationKind } from '@orbital/orbit-identity';
 
 export interface IncidentFixture {
   incidentId: string;
-  investigationKind: InvestigationKind | NetworkInvestigationKind;
+  investigationKind: InvestigationKind | NetworkInvestigationKind | IdentityInvestigationKind;
   /** Every defined field must appear as a case-insensitive substring of the verdict's
    *  matching affectedAsset field. */
   expectedSubjectMatch: Partial<Record<keyof AffectedAsset, string>>;

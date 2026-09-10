@@ -1,5 +1,6 @@
 import type { TriageFinding } from '@orbital/orbit-workloads';
 import type { TriageFinding as NetworkTriageFinding } from '@orbital/orbit-network';
+import type { TriageFinding as IdentityTriageFinding } from '@orbital/orbit-identity';
 import type { VerdictNarrative } from '../stub-servers/byo-verdict-stub.js';
 
 /**
@@ -78,6 +79,39 @@ export const NETWORK_TRIAGE_STUB_RESPONSES: Record<string, NetworkTriageFinding>
   },
 };
 
+/**
+ * Split from LOCAL_TRIAGE_STUB_RESPONSES/NETWORK_TRIAGE_STUB_RESPONSES for the same reason as
+ * the Network orbit's own split (this orbit's `subject` shape — `serviceAccount`/`roleName`/
+ * `roleKind`/`roleBindingName` — differs from both prior orbits'). `serve.ts` merges all three
+ * maps into one object before passing to `startLocalTriageStub()`.
+ */
+export const IDENTITY_TRIAGE_STUB_RESPONSES: Record<string, IdentityTriageFinding> = {
+  'excessive-permission-binding': {
+    incidentDetected: true,
+    subject: {
+      namespace: 'orbital-evals',
+      serviceAccount: 'overbroad-role-sa',
+      roleName: 'everything-role',
+      roleKind: 'Role',
+      incidentId: 'excessive-permission-binding',
+    },
+    summary: 'ServiceAccount overbroad-role-sa is bound to everything-role, which grants a wildcard (*/*/*) permission.',
+    supportingEvidenceIds: ['E1'],
+    confidence: 0.92,
+  },
+  'cross-namespace-role-binding': {
+    incidentDetected: true,
+    subject: {
+      namespace: 'orbital-evals',
+      roleBindingName: 'cross-namespace-role-binding',
+      incidentId: 'cross-namespace-role-binding',
+    },
+    summary: 'RoleBinding cross-namespace-role-binding grants access to cross-ns-sa, a ServiceAccount from a different namespace (cross-namespace subject).',
+    supportingEvidenceIds: ['E1'],
+    confidence: 0.87,
+  },
+};
+
 export const BYO_VERDICT_STUB_RESPONSES: Record<string, VerdictNarrative> = {
   'crash-loop-new-image': {
     whatHappened: 'checkout entered CrashLoopBackOff shortly after image busybox:1.36 was pulled, replacing busybox:1.35.',
@@ -126,5 +160,21 @@ export const BYO_VERDICT_STUB_RESPONSES: Record<string, VerdictNarrative> = {
     confidenceRationale: 'spec.type is NodePort, which opens a port on every cluster node.',
     checked: [],
     recommendation: { action: 'Switch to ClusterIP or restrict via an Ingress/NetworkPolicy.', suggestedManifests: [], blastRadius: 'externally-exposed-service Service only.', reversibility: 'reversible' },
+  },
+  'excessive-permission-binding': {
+    whatHappened: 'ServiceAccount overbroad-role-sa is bound to everything-role, which grants a wildcard permission across all API groups, resources, and verbs.',
+    title: 'Excessive permission binding',
+    severity: 'CRITICAL',
+    confidenceRationale: 'everything-role\'s only rule is apiGroups:["*"], resources:["*"], verbs:["*"], and overbroad-role-binding binds it to overbroad-role-sa.',
+    checked: [],
+    recommendation: { action: 'Replace everything-role with a least-privilege Role scoped to the resources overbroad-role-sa actually needs.', suggestedManifests: [], blastRadius: 'orbital-evals namespace (wildcard grant).', reversibility: 'reversible' },
+  },
+  'cross-namespace-role-binding': {
+    whatHappened: 'RoleBinding cross-namespace-role-binding in orbital-evals grants access to cross-ns-sa, a ServiceAccount defined in a different (cross-namespace) namespace, orbital-evals-other.',
+    title: 'Cross-namespace RoleBinding subject',
+    severity: 'MEDIUM',
+    confidenceRationale: 'cross-namespace-role-binding\'s subject namespace (orbital-evals-other) differs from the RoleBinding\'s own namespace (orbital-evals).',
+    checked: [],
+    recommendation: { action: 'Confirm cross-ns-sa legitimately needs access from orbital-evals-other, or scope the RoleBinding to a same-namespace subject.', suggestedManifests: [], blastRadius: 'orbital-evals namespace, accessible from orbital-evals-other.', reversibility: 'reversible' },
   },
 };

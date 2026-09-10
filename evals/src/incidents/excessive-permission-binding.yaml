@@ -1,0 +1,43 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: overbroad-role-sa
+  namespace: orbital-evals
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: everything-role
+  namespace: orbital-evals
+rules:
+  - apiGroups: ['*']
+    resources: ['*']
+    verbs: ['*']
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: overbroad-role-binding
+  namespace: orbital-evals
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: everything-role
+subjects:
+  - kind: ServiceAccount
+    name: overbroad-role-sa
+    namespace: orbital-evals
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: overbroad-role-user
+  namespace: orbital-evals
+  labels: { app: overbroad-role-user, orbital.dev/incident-id: excessive-permission-binding }
+spec:
+  serviceAccountName: overbroad-role-sa
+  restartPolicy: Never
+  containers:
+    - name: overbroad-role-user
+      image: busybox:1.36
+      command: ["sh", "-c", "sleep 3600"]

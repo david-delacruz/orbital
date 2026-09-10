@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src",
     "test": "vitest run",
-    "exit-gate:network": "vitest run --config vitest.integration.config.ts -t \"Network orbit\""
+    "exit-gate:network": "vitest run --config vitest.integration.config.ts -t \"Network orbit\"",
+    "exit-gate:identity": "vitest run --config vitest.integration.config.ts -t \"Identity orbit\""
   },
   "dependencies": {
     "@ai-craft/agent-llm": "0.1.1",
@@ -19,6 +20,7 @@
     "@orbital/core": "workspace:*",
     "@orbital/orbit-workloads": "workspace:*",
     "@orbital/orbit-network": "workspace:*",
+    "@orbital/orbit-identity": "workspace:*",
     "@orbital/orchestrator": "workspace:*",
     "zod": "^4.5.4"
   },

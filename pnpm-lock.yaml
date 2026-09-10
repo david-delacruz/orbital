@@ -56,6 +56,9 @@ importers:
       '@orbital/core':
         specifier: workspace:*
         version: link:../packages/core
+      '@orbital/orbit-identity':
+        specifier: workspace:*
+        version: link:../packages/orbit-identity
       '@orbital/orbit-network':
         specifier: workspace:*
         version: link:../packages/orbit-network
