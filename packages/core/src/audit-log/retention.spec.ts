@@ -187,6 +187,26 @@ describe('pruneExpiredSegments', () => {
     }
   });
 
+  test('never throws on a segment with one valid old entry plus one entry whose timestamp is valid JSON but not a valid date (NaN-poisoned) — treated as partial corruption, not deleted', () => {
+    const now = Date.now();
+    const seg = `${filePath}.nan-timestamp.rotated.jsonl`;
+    const oldValid = JSON.stringify({ seq: 1, hash: 'h', prevHash: 'p', timestamp: new Date(now - 100 * DAY_MS).toISOString(), actor: 'a', tool: 't', args: {}, decision: 'log' });
+    const badTimestamp = JSON.stringify({ seq: 2, hash: 'h2', prevHash: 'h', timestamp: 'garbage', actor: 'a', tool: 't', args: {}, decision: 'log' });
+    fs.writeFileSync(seg, oldValid + '\n' + badTimestamp + '\n');
+    segmentPaths.push(seg);
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(() => pruneExpiredSegments(filePath, 90 * DAY_MS, now)).not.toThrow();
+      const result = pruneExpiredSegments(filePath, 90 * DAY_MS, now);
+      expect(result.segmentsDeleted).toEqual([]);
+      expect(fs.existsSync(seg)).toBe(true);
+      expect(warnSpy).toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   test('fs.readFileSync failure (non-ENOENT) on one segment is warned and skipped, not thrown — sweep continues to other segments', () => {
     const now = Date.now();
     const unreadableSeg = `${filePath}.unreadable.rotated.jsonl`;

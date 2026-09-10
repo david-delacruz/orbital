@@ -805,6 +805,40 @@ test('rotateIfExpired() uses the TRUE oldest timestamp across ALL entries, not t
   fs.rmSync(result.rotatedTo!, { force: true });
 });
 
+test('rotateIfExpired() never throws when one entry has a valid old timestamp and another has a syntactically-valid-but-semantically-invalid timestamp (NaN-poisoned)', async () => {
+  // Raw JSONL (not via store.append(), which always writes a real ISO timestamp) so we can
+  // reproduce a valid-JSON-but-invalid-Date `timestamp` value directly, matching the exact
+  // shape of the bug: {"timestamp":"garbage",...} is valid JSON but new Date(...).getTime() is
+  // NaN. Without the fix, Math.max(...) over entries including this one returns NaN, and
+  // new Date(NaN).toISOString() throws uncaught, crashing the whole rotateIfExpired() call.
+  // The NaN-producing entry is written FIRST so it is the first line _doRotateIfExpired()'s
+  // min-tracking loop encounters -- reproducing the real poisoning bug: once
+  // `oldestTimestampMs` is initialized to NaN, `NaN < x` is always false in JS, so no later
+  // valid entry can ever overwrite it (a valid entry arriving first would never reproduce this,
+  // since a defined `oldestTimestampMs` correctly rejects a later NaN via `ts < oldestTimestampMs`).
+  const oldValid = new Date(Date.now() - 1000 * 60 * 60 * 24 * 100).toISOString(); // 100 days ago
+  const line1 = JSON.stringify({
+    seq: 1, hash: 'h1', prevHash: GENESIS_HASH, timestamp: 'garbage',
+    actor: 'test-agent', tool: 'read_file', args: {}, decision: 'allow',
+  });
+  const line2 = JSON.stringify({
+    seq: 2, hash: 'h2', prevHash: 'h1', timestamp: oldValid,
+    actor: 'test-agent', tool: 'read_file', args: {}, decision: 'allow',
+  });
+  fs.writeFileSync(tmpFile, line1 + '\n' + line2 + '\n', 'utf8');
+
+  const store = new JsonlAuditStore(tmpFile);
+  // Calling rotateIfExpired() directly (not wrapped) -- if it throws/rejects, this test fails
+  // with that error, which is exactly the regression this test guards against.
+  const result = await store.rotateIfExpired(1000 * 60 * 60 * 24 * 90); // 90-day threshold
+
+  // The valid old entry (100 days old) still exceeds the 90-day threshold on its own, using
+  // only the true minimum among VALID entries -- the NaN entry must not poison that minimum.
+  expect(result.rotated).toBe(true);
+  expect(fs.existsSync(tmpFile)).toBe(false);
+  fs.rmSync(result.rotatedTo!, { force: true });
+});
+
 test('rotateIfExpired() rejects (does not silently swallow) when fs.renameSync throws', async () => {
   const store = new JsonlAuditStore(tmpFile);
   const old = new Date(Date.now() - 1000 * 60 * 60 * 24 * 100).toISOString();

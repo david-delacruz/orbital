@@ -39,7 +39,19 @@ function readEntriesSync(filePath: string): ReadEntriesResult {
   for (const line of content.split('\n')) {
     if (!line.trim()) continue;
     try {
-      entries.push(JSON.parse(line) as AuditEntry);
+      const parsed = JSON.parse(line) as AuditEntry;
+      // REM-FIX CRITICAL: a syntactically-valid-but-semantically-invalid timestamp (valid JSON,
+      // e.g. {"timestamp":"garbage",...}) still parses fine here but produces NaN from
+      // `new Date(parsed.timestamp).getTime()`. Pushing it into `entries` would later poison
+      // `Math.max(...entries.map(...))` to NaN (Math.max with any NaN input always returns NaN),
+      // and `new Date(NaN).toISOString()` throws -- uncaught, crashing the whole sweep. Treat it
+      // exactly like a JSON.parse failure: count it toward skippedCount (reusing the
+      // already-wired `skippedCount > 0` partial-corruption guard below), do NOT push it.
+      if (Number.isNaN(new Date(parsed.timestamp).getTime())) {
+        skippedCount++;
+        continue;
+      }
+      entries.push(parsed);
     } catch {
       // Tolerated at the parse level (same skip-corrupt-lines contract as
       // JsonlAuditStore.read()), but counted -- a segment with ANY unparseable line (whether

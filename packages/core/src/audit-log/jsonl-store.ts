@@ -250,6 +250,14 @@ export class JsonlAuditStore implements AuditStore {
     for (const line of lines) {
       try {
         const ts = new Date((JSON.parse(line) as AuditEntry).timestamp).getTime();
+        // REM-FIX CRITICAL: a syntactically-valid-but-semantically-invalid timestamp (valid
+        // JSON, e.g. {"timestamp":"garbage",...}) parses fine but produces NaN here. Without
+        // this guard, once `oldestTimestampMs` is initialized to NaN, `NaN < x` is always false
+        // in JS, so no later valid entry can ever overwrite it -- poisoning the min-tracking
+        // loop permanently and making `new Date(NaN).toISOString()` below throw. Skip it exactly
+        // like a JSON.parse failure -- it still counts toward the "every line unparseable"
+        // warning below (via `lines.length > 0` when no entry ever sets `oldestTimestampMs`).
+        if (Number.isNaN(ts)) continue;
         if (oldestTimestampMs === undefined || ts < oldestTimestampMs) oldestTimestampMs = ts;
       } catch {
         continue; // tolerate a corrupt line anywhere in the file, matching read()'s own skip contract
