@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
-import { orbitsInvolved, type Verdict } from '@orbital/core';
+// orbitsInvolved is a real value import; pull it from the browser-safe '@orbital/core/verdict'
+// subpath instead of the package root -- the root barrel transitively re-exports
+// prometheus-sink.ts (node:http) and audit-log (fs), which Vite cannot load client-side.
+import { orbitsInvolved, type Verdict } from '@orbital/core/verdict';
 import { fetchVerdictById } from '../api-client.js';
 import { formatRelativeTime } from '../format-relative-time.js';
 
