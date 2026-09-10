@@ -33,6 +33,12 @@ interface RoleSummary {
  * falls back to `{}` in evidence, but the unresolved lookup is now visible to an operator
  * rather than producing a silent evidence-log inconsistency (a verdict narrative naming a
  * specific role while the permanent evidence shows `{}`).
+ *
+ * When `roleKind` is ABSENT and `roleName` resolves to a genuine name collision (a Role AND a
+ * ClusterRole both matching), the combined-scan fallback still defaults to the Role (roles
+ * ordered first, matching the pre-existing behavior), but now also logs a warning — the model
+ * not reporting `roleKind` doesn't make the collision safe to resolve silently, it just moves
+ * the ambiguity from "resolved wrong" to "resolved via an unannounced default that may be wrong."
  */
 function resolveMatchedRole(
   subject: { roleName?: string; roleKind?: 'Role' | 'ClusterRole' },
@@ -41,11 +47,24 @@ function resolveMatchedRole(
 ): RoleSummary | undefined {
   if (!subject.roleName) return undefined;
 
-  const candidates =
-    subject.roleKind === 'ClusterRole' ? clusterRoles :
-    subject.roleKind === 'Role' ? roles :
-    [...roles, ...clusterRoles];
-  const match = candidates.find((r) => r.name === subject.roleName);
+  let match: RoleSummary | undefined;
+  if (subject.roleKind === 'ClusterRole') {
+    match = clusterRoles.find((r) => r.name === subject.roleName);
+  } else if (subject.roleKind === 'Role') {
+    match = roles.find((r) => r.name === subject.roleName);
+  } else {
+    const roleMatch = roles.find((r) => r.name === subject.roleName);
+    const clusterRoleMatch = clusterRoles.find((r) => r.name === subject.roleName);
+    if (roleMatch && clusterRoleMatch) {
+      console.warn(
+        `[investigateExcessivePermissionBinding] roleName "${subject.roleName}" matches both a ` +
+          'Role and a ClusterRole, and roleKind was not reported by the triage model; the ' +
+          'ambiguity cannot be resolved from the model response alone. Defaulting to the Role ' +
+          '(evidence.rawFields.matchedRole) — this may be wrong.',
+      );
+    }
+    match = roleMatch ?? clusterRoleMatch;
+  }
 
   if (!match) {
     console.warn(

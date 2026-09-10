@@ -313,6 +313,50 @@ describe('investigateExcessivePermissionBinding', () => {
     }
   });
 
+  test('(j) a Role and a ClusterRole sharing the same name with roleKind OMITTED logs an ambiguity warning and still resolves to the combined-scan default (Role first), unchanged', async () => {
+    const calls: string[] = [];
+    const registry = new ToolRegistry([
+      jsonTool('list_pods', { pods: [{ name: 'over-privileged', serviceAccountName: 'suspicious-sa' }] }, calls),
+      jsonTool('list_role_bindings', { roleBindings: [{ name: 'rb1', namespace: 'orbital-evals', labels: {}, roleRef: { kind: 'Role', name: 'shared-name' }, subjects: [{ kind: 'ServiceAccount', name: 'suspicious-sa', namespace: 'orbital-evals' }] }] }, calls),
+      jsonTool('list_cluster_role_bindings', { clusterRoleBindings: [] }, calls),
+      // Name collision: a namespaced Role and a cluster-scoped ClusterRole both named
+      // "shared-name" — the model omits roleKind, so the code cannot disambiguate and
+      // must warn that the resolution is ambiguous.
+      jsonTool('list_roles', { roles: [{ name: 'shared-name', namespace: 'orbital-evals', labels: {}, rules: [{ apiGroups: [''], resources: ['configmaps'], verbs: ['get'] }] }] }, calls),
+      jsonTool('list_cluster_roles', { clusterRoles: [{ name: 'shared-name', labels: {}, rules: [{ apiGroups: [''], resources: ['*'], verbs: ['get'] }] }] }, calls),
+    ]);
+    const triageResponse = {
+      incidentDetected: true,
+      // roleKind is deliberately OMITTED — the model did not report it.
+      subject: { namespace: 'orbital-evals', pod: 'over-privileged', serviceAccount: 'suspicious-sa', roleName: 'shared-name' },
+      summary: 'ServiceAccount suspicious-sa is reportedly bound to shared-name.',
+      supportingEvidenceIds: ['E1'],
+      confidence: 0.9,
+    };
+    const store = fakeAuditStore();
+    const ctx = { registry, namespace: 'orbital-evals', triageClient: scriptedClient({ triage: triageResponse }), verdictClient: scriptedClient({ verdict: FLAGGED_VERDICT_RESPONSE }), store, now: () => '2026-09-10T12:00:00.000Z' };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    try {
+      const verdict = await investigateExcessivePermissionBinding(ctx);
+
+      expect(VerdictSchema.parse(verdict)).toBeTruthy();
+      // Behavior unchanged: still defaults to the Role's (narrow) rule set, roles-first.
+      expect(verdict.evidence[0].rawFields).toMatchObject({
+        matchedRole: { name: 'shared-name', rules: [{ apiGroups: [''], resources: ['configmaps'], verbs: ['get'] }] },
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const warning = warnSpy.mock.calls[0]?.[0] as string;
+      expect(warning).toContain('shared-name');
+      expect(warning).toContain('Role');
+      expect(warning).toContain('ClusterRole');
+      expect(warning).toContain('roleKind');
+      expect(store.append).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   test('throws a clear, attributable error when list_roles fails, instead of crashing or silently writing a bad verdict', async () => {
     const calls: string[] = [];
     const registry = new ToolRegistry([
