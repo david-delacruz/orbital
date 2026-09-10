@@ -13,6 +13,15 @@ export const TriageFindingSchema = z.object({
     pod: z.string().optional(),
     serviceAccount: z.string().optional(),
     roleName: z.string().optional(),
+    /**
+     * Disambiguates excessive-permission-binding's Role/ClusterRole lookup when a namespaced
+     * Role and a cluster-scoped ClusterRole share the same `roleName` string — the model
+     * already sees `roleRef.kind` in the raw clusterData it is given (list_role_bindings'/
+     * list_cluster_role_bindings' mapped `roleRef.kind` field) and is expected to report it
+     * back here so the investigation can branch its lookup instead of guessing via a
+     * combined-array scan. Optional: falls back to a combined-list scan when absent.
+     */
+    roleKind: z.enum(['Role', 'ClusterRole']).optional(),
     roleBindingName: z.string().optional(),
     /**
      * Eval-harness-only correlation key (mirrors orbit-network's/orbit-workloads' own

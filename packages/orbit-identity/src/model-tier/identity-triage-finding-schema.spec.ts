@@ -29,6 +29,34 @@ describe('TriageFindingSchema (identity orbit)', () => {
     expect(TriageFindingSchema.parse(valid)).toEqual(valid);
   });
 
+  test('parses a valid triage finding that includes subject.roleKind (disambiguates a Role/ClusterRole name collision)', () => {
+    const valid = {
+      incidentDetected: true,
+      subject: {
+        namespace: 'orbital-evals',
+        pod: 'over-privileged-7d9',
+        serviceAccount: 'suspicious-sa',
+        roleName: 'shared-name',
+        roleKind: 'ClusterRole',
+      },
+      summary: 'ServiceAccount suspicious-sa is bound to the ClusterRole named shared-name.',
+      supportingEvidenceIds: ['E1'],
+      confidence: 0.9,
+    };
+    expect(TriageFindingSchema.parse(valid)).toEqual(valid);
+  });
+
+  test('rejects subject.roleKind values other than "Role" or "ClusterRole"', () => {
+    const invalid = {
+      incidentDetected: true,
+      subject: { namespace: 'orbital-evals', roleName: 'x', roleKind: 'Deployment' },
+      summary: 's',
+      supportingEvidenceIds: [],
+      confidence: 0.5,
+    };
+    expect(() => TriageFindingSchema.parse(invalid)).toThrow();
+  });
+
   test('rejects a finding missing subject.namespace', () => {
     const invalid = { incidentDetected: true, subject: {}, summary: 's', supportingEvidenceIds: [], confidence: 0.5 };
     expect(() => TriageFindingSchema.parse(invalid)).toThrow();

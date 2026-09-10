@@ -1,4 +1,4 @@
-import { describe, test, expect } from 'vitest';
+import { describe, test, expect, vi } from 'vitest';
 import { ToolRegistry, VerdictSchema } from '@orbital/core';
 import { investigateExcessivePermissionBinding } from './excessive-permission-binding.js';
 import { fakeAuditStore, jsonTool, errorJsonTool, scriptedClient } from './test-helpers.js';
@@ -245,6 +245,72 @@ describe('investigateExcessivePermissionBinding', () => {
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
     expect(verdict.evidence[0].rawFields).toMatchObject({ matchedRole: {} });
     expect(store.append).toHaveBeenCalledTimes(1);
+  });
+
+  test('(h) a Role and a ClusterRole sharing the same name are disambiguated via subject.roleKind — a namespaced-order-first combined scan would silently pick the wrong (Role) object', async () => {
+    const calls: string[] = [];
+    const registry = new ToolRegistry([
+      jsonTool('list_pods', { pods: [{ name: 'over-privileged', serviceAccountName: 'suspicious-sa' }] }, calls),
+      jsonTool('list_role_bindings', { roleBindings: [] }, calls),
+      jsonTool('list_cluster_role_bindings', { clusterRoleBindings: [{ name: 'crb1', labels: {}, roleRef: { kind: 'ClusterRole', name: 'shared-name' }, subjects: [{ kind: 'ServiceAccount', name: 'suspicious-sa', namespace: 'orbital-evals' }] }] }, calls),
+      // Name collision: a namespaced Role and a cluster-scoped ClusterRole both named
+      // "shared-name" — the Role is narrow (no wildcard), the ClusterRole is wildcard-granting.
+      // A combined-array .find() with roles-before-clusterRoles ordering would wrongly resolve
+      // the narrow Role and miss the real wildcard grant.
+      jsonTool('list_roles', { roles: [{ name: 'shared-name', namespace: 'orbital-evals', labels: {}, rules: [{ apiGroups: [''], resources: ['configmaps'], verbs: ['get'] }] }] }, calls),
+      jsonTool('list_cluster_roles', { clusterRoles: [{ name: 'shared-name', labels: {}, rules: [{ apiGroups: [''], resources: ['*'], verbs: ['get'] }] }] }, calls),
+    ]);
+    const triageResponse = {
+      incidentDetected: true,
+      subject: { namespace: 'orbital-evals', pod: 'over-privileged', serviceAccount: 'suspicious-sa', roleName: 'shared-name', roleKind: 'ClusterRole' },
+      summary: 'ServiceAccount suspicious-sa is bound via a ClusterRoleBinding to the ClusterRole named shared-name, which grants resources: [*].',
+      supportingEvidenceIds: ['E1'],
+      confidence: 0.9,
+    };
+    const store = fakeAuditStore();
+    const ctx = { registry, namespace: 'orbital-evals', triageClient: scriptedClient({ triage: triageResponse }), verdictClient: scriptedClient({ verdict: FLAGGED_VERDICT_RESPONSE }), store, now: () => '2026-09-10T12:00:00.000Z' };
+
+    const verdict = await investigateExcessivePermissionBinding(ctx);
+
+    expect(VerdictSchema.parse(verdict)).toBeTruthy();
+    // Must resolve the ClusterRole's wildcard rule set, not the Role's narrow rule set.
+    expect(verdict.evidence[0].rawFields).toMatchObject({
+      matchedRole: { name: 'shared-name', rules: [{ apiGroups: [''], resources: ['*'], verbs: ['get'] }] },
+    });
+    expect(store.append).toHaveBeenCalledTimes(1);
+  });
+
+  test('(i) triage.subject.roleName set but resolving to neither roles nor clusterRoles logs a warning and evidence.rawFields.matchedRole stays {} (not a silent substitution)', async () => {
+    const calls: string[] = [];
+    const registry = new ToolRegistry([
+      jsonTool('list_pods', { pods: [{ name: 'over-privileged', serviceAccountName: 'suspicious-sa' }] }, calls),
+      jsonTool('list_role_bindings', { roleBindings: [] }, calls),
+      jsonTool('list_cluster_role_bindings', { clusterRoleBindings: [] }, calls),
+      jsonTool('list_roles', { roles: [] }, calls),
+      jsonTool('list_cluster_roles', { clusterRoles: [] }, calls),
+    ]);
+    const triageResponse = {
+      incidentDetected: true,
+      subject: { namespace: 'orbital-evals', pod: 'over-privileged', serviceAccount: 'suspicious-sa', roleName: 'does-not-exist' },
+      summary: 'ServiceAccount suspicious-sa is reportedly bound to does-not-exist.',
+      supportingEvidenceIds: ['E1'],
+      confidence: 0.9,
+    };
+    const store = fakeAuditStore();
+    const ctx = { registry, namespace: 'orbital-evals', triageClient: scriptedClient({ triage: triageResponse }), verdictClient: scriptedClient({ verdict: FLAGGED_VERDICT_RESPONSE }), store, now: () => '2026-09-10T12:00:00.000Z' };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    try {
+      const verdict = await investigateExcessivePermissionBinding(ctx);
+
+      expect(VerdictSchema.parse(verdict)).toBeTruthy();
+      expect(verdict.evidence[0].rawFields).toMatchObject({ matchedRole: {} });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0]?.[0]).toContain('does-not-exist');
+      expect(store.append).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   test('throws a clear, attributable error when list_roles fails, instead of crashing or silently writing a bad verdict', async () => {

@@ -1,4 +1,4 @@
-import { describe, test, expect } from 'vitest';
+import { describe, test, expect, vi } from 'vitest';
 import { ToolRegistry, VerdictSchema } from '@orbital/core';
 import { investigateCrossNamespaceRoleBinding } from './cross-namespace-role-binding.js';
 import { fakeAuditStore, jsonTool, errorJsonTool, scriptedClient } from './test-helpers.js';
@@ -163,7 +163,7 @@ describe('investigateCrossNamespaceRoleBinding', () => {
     expect(store.append).toHaveBeenCalledTimes(1);
   });
 
-  test('evidence.rawFields.roleBindings is [] (never the full list) when triage.subject.incidentId is unset — the real, non-eval case', async () => {
+  test('evidence.rawFields.roleBindings resolves via triage.subject.roleBindingName (the real, model-populated field) — the real, non-eval case; incidentId is never populated by a real model and is not required', async () => {
     const calls: string[] = [];
     const registry = new ToolRegistry([
       jsonTool('list_role_bindings', {
@@ -172,6 +172,7 @@ describe('investigateCrossNamespaceRoleBinding', () => {
     ]);
     const triageResponse = {
       incidentDetected: true,
+      // No subject.incidentId — mirrors a real, non-eval triage response.
       subject: { namespace: 'kube-system', roleBindingName: 'rb1' },
       summary: 'RoleBinding rb1 has a cross-namespace ServiceAccount subject.',
       supportingEvidenceIds: ['E1'],
@@ -182,8 +183,44 @@ describe('investigateCrossNamespaceRoleBinding', () => {
 
     const verdict = await investigateCrossNamespaceRoleBinding(ctx);
 
-    expect(verdict.evidence[0].rawFields).toEqual({ roleBindings: [] });
+    expect(verdict.evidence[0].rawFields).toEqual({
+      roleBindings: [{
+        name: 'rb1', namespace: 'orbital-evals', labels: {},
+        roleRef: { kind: 'Role', name: 'viewer' },
+        subjects: [{ kind: 'ServiceAccount', name: 'sa1', namespace: 'kube-system' }],
+      }],
+    });
     expect(store.append).toHaveBeenCalledTimes(1);
+  });
+
+  test('evidence.rawFields.roleBindings is [] and a warning is logged when triage.subject.roleBindingName is set but resolves to no actual RoleBinding', async () => {
+    const calls: string[] = [];
+    const registry = new ToolRegistry([
+      jsonTool('list_role_bindings', {
+        roleBindings: [{ name: 'rb1', namespace: 'orbital-evals', labels: {}, roleRef: { kind: 'Role', name: 'viewer' }, subjects: [{ kind: 'ServiceAccount', name: 'sa1', namespace: 'kube-system' }] }],
+      }, calls),
+    ]);
+    const triageResponse = {
+      incidentDetected: true,
+      subject: { namespace: 'kube-system', roleBindingName: 'does-not-exist' },
+      summary: 'RoleBinding does-not-exist has a cross-namespace ServiceAccount subject.',
+      supportingEvidenceIds: ['E1'],
+      confidence: 0.9,
+    };
+    const store = fakeAuditStore();
+    const ctx = { registry, namespace: 'orbital-evals', triageClient: scriptedClient({ triage: triageResponse }), verdictClient: scriptedClient({ verdict: FLAGGED_VERDICT_RESPONSE }), store, now: () => '2026-09-10T12:00:00.000Z' };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    try {
+      const verdict = await investigateCrossNamespaceRoleBinding(ctx);
+
+      expect(verdict.evidence[0].rawFields).toEqual({ roleBindings: [] });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0]?.[0]).toContain('does-not-exist');
+      expect(store.append).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   test('throws a clear, attributable error when list_role_bindings fails, instead of crashing or silently writing a bad verdict', async () => {

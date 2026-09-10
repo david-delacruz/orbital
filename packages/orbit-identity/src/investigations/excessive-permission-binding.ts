@@ -20,6 +20,44 @@ interface RoleSummary {
 }
 
 /**
+ * Resolves the Role or ClusterRole named by `subject.roleName`. A namespaced Role and a
+ * cluster-scoped ClusterRole are distinct Kubernetes API resources that can legally share the
+ * same string name, so a combined-array scan (roles before clusterRoles) can silently resolve
+ * to the WRONG object when a name collision exists — this branches on `subject.roleKind`
+ * (reported by the triage model from the raw `roleRef.kind` it was shown) whenever present,
+ * falling back to a combined-list scan only when the model didn't report it (e.g. an older
+ * response shape, or genuine model omission).
+ *
+ * When `roleName` is set but resolves to nothing, logs a warning (mirrors find-subject-pod.ts's
+ * own console.warn convention) instead of silently returning `undefined` — the caller still
+ * falls back to `{}` in evidence, but the unresolved lookup is now visible to an operator
+ * rather than producing a silent evidence-log inconsistency (a verdict narrative naming a
+ * specific role while the permanent evidence shows `{}`).
+ */
+function resolveMatchedRole(
+  subject: { roleName?: string; roleKind?: 'Role' | 'ClusterRole' },
+  roles: RoleSummary[],
+  clusterRoles: RoleSummary[],
+): RoleSummary | undefined {
+  if (!subject.roleName) return undefined;
+
+  const candidates =
+    subject.roleKind === 'ClusterRole' ? clusterRoles :
+    subject.roleKind === 'Role' ? roles :
+    [...roles, ...clusterRoles];
+  const match = candidates.find((r) => r.name === subject.roleName);
+
+  if (!match) {
+    console.warn(
+      `[investigateExcessivePermissionBinding] roleName "${subject.roleName}"` +
+        `${subject.roleKind ? ` (roleKind: ${subject.roleKind})` : ''} did not resolve to any ` +
+        'Role or ClusterRole; evidence.rawFields.matchedRole will be {}.',
+    );
+  }
+  return match;
+}
+
+/**
  * Fixed, hardcoded tool-call sequence — depends only on ctx.namespace, never on any
  * previously-fetched tool output. The actual "is this a wildcard grant" judgment is made by
  * the triage model from the raw list_pods/list_role_bindings/list_cluster_role_bindings/
@@ -47,12 +85,7 @@ export async function investigateExcessivePermissionBinding(ctx: InvestigationCo
 
   const now = (ctx.now ?? (() => new Date().toISOString()))();
   const subjectPod = findSubjectPod(pods.pods, triage.subject);
-  // Combined name-lookup across roles + clusterRoles: a RoleBinding referencing a ClusterRole
-  // by roleRef.kind resolves correctly here because the ClusterRole's name only ever appears
-  // in the clusterRoles list, not the (namespaced) roles list — no separate kind-branch needed.
-  const matchedRole = triage.subject.roleName
-    ? [...roles.roles, ...clusterRoles.clusterRoles].find((r) => r.name === triage.subject.roleName)
-    : undefined;
+  const matchedRole = resolveMatchedRole(triage.subject, roles.roles, clusterRoles.clusterRoles);
 
   const evidence = [{
     id: 'E1',

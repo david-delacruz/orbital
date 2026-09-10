@@ -33,9 +33,25 @@ export async function investigateCrossNamespaceRoleBinding(ctx: InvestigationCon
   const now = (ctx.now ?? (() => new Date().toISOString()))();
   // Evidence-minimization rule (mirrors orbit-network's own NetworkPolicy/Service precedent):
   // filter down to the one matching RoleBinding, never dump the full namespace-wide list.
-  const matchingBindings = triage.subject.incidentId
-    ? roleBindings.filter((rb) => rb.labels?.['orbital.dev/incident-id'] === triage.subject.incidentId)
+  // Keyed off subject.roleBindingName — the real, model-populated field (a real model is never
+  // prompted to populate subject.incidentId, which is eval-harness-only; see
+  // identity-triage-finding-schema.ts's own doc comment). Eval fixtures create RoleBindings
+  // with deterministic, known names the triage model can observe and report back, so this one
+  // filter is correct for both production and eval.
+  const matchingBindings = triage.subject.roleBindingName
+    ? roleBindings.filter((rb) => rb.name === triage.subject.roleBindingName)
     : [];
+  if (triage.subject.roleBindingName && matchingBindings.length === 0) {
+    // Fail-safe, not fail-closed (mirrors find-subject-pod.ts's own console.warn convention):
+    // keep assembling the verdict with empty evidence rather than throwing, but surface the
+    // unresolved lookup so an operator can see the evidence-log inconsistency (the verdict
+    // narrative can still name a specific RoleBinding while the permanent evidence shows []).
+    console.warn(
+      `[investigateCrossNamespaceRoleBinding] roleBindingName "${triage.subject.roleBindingName}" ` +
+        'did not resolve to any RoleBinding in list_role_bindings\' result; ' +
+        'evidence.rawFields.roleBindings will be [].',
+    );
+  }
 
   const evidence = [{
     id: 'E1',
