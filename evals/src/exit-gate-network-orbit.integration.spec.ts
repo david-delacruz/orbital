@@ -2,6 +2,7 @@ import { describe, test, expect, afterAll } from 'vitest';
 import { execSync } from 'node:child_process';
 import { UNRESTRICTED_EGRESS_NETWORKPOLICY_FIXTURE } from './fixtures/unrestricted-egress-networkpolicy.fixture.js';
 import { EXTERNALLY_EXPOSED_SERVICE_FIXTURE } from './fixtures/externally-exposed-service.fixture.js';
+import { BYO_VERDICT_STUB_RESPONSES } from './fixtures/stub-responses.js';
 
 // Unlike exit-gate-phase4.integration.spec.ts, no command below references a repo-relative
 // path (no `kubectl apply -f evals/...`, no `helm lint charts/...`), so no REPO_ROOT/cwd
@@ -29,7 +30,7 @@ function portForwardServer(): { url: string; stop: () => void } {
  * failures by returning an empty array instead of throwing — mirrors
  * exit-gate-phase4.integration.spec.ts's own pollVerdicts().
  */
-async function pollVerdicts(baseUrl: string): Promise<Array<{ title: string }>> {
+async function pollVerdicts(baseUrl: string): Promise<Array<{ title: string; whatHappened: string }>> {
   try {
     const res = await fetch(`${baseUrl}/api/verdicts`);
     if (!res.ok) return [];
@@ -40,11 +41,23 @@ async function pollVerdicts(baseUrl: string): Promise<Array<{ title: string }>> 
   }
 }
 
+/**
+ * Required keywords must ALL appear (case-insensitive) in `verdict.whatHappened` — matches this
+ * project's own established `IncidentFixture.expectedWhatHappenedKeywords` convention
+ * (`evals/src/scorer.ts`), not `verdict.title`. `title` text is deliberately short/human-facing
+ * (e.g. `BYO_VERDICT_STUB_RESPONSES['externally-exposed-service'].title` is just "Externally
+ * exposed Service" — no "NodePort" substring at all) while the narrative detail keywords this
+ * exit gate needs to confirm ("nodeport") only ever land in `whatHappened`.
+ */
+function verdictMatchesKeywords(verdict: { whatHappened: string }, keywords: string[]): boolean {
+  return keywords.every((kw) => verdict.whatHappened.toLowerCase().includes(kw.toLowerCase()));
+}
+
 async function waitForVerdictMatching(baseUrl: string, keywords: string[], timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const verdicts = await pollVerdicts(baseUrl);
-    const found = verdicts.some((v) => keywords.every((kw) => v.title.toLowerCase().includes(kw.toLowerCase())));
+    const found = verdicts.some((v) => verdictMatchesKeywords(v, keywords));
     if (found) return true;
     await new Promise((r) => setTimeout(r, 3000));
   }
@@ -119,5 +132,26 @@ describe('Network orbit exit gate — real kind cluster', () => {
         expect(line.includes(verb)).toBe(false);
       }
     }
+  });
+});
+
+// Sibling describe block, deliberately outside the cluster-requiring describe above (no
+// afterAll, no kind/kubectl dependency) — proves REM-FIX #5 finding 2's exact bug/fix using the
+// real stub fixture data, runnable without a live cluster:
+// `pnpm --filter evals exec vitest run --config vitest.integration.config.ts -t "keyword matching"`.
+describe('Network orbit exit gate — keyword matching regression (no cluster required)', () => {
+  test('externally-exposed-service stub verdict matches the required "nodeport" keyword via whatHappened, not title', () => {
+    const stub = BYO_VERDICT_STUB_RESPONSES['externally-exposed-service'];
+    // The bug this proves fixed: stub.title === 'Externally exposed Service' contains no
+    // "NodePort" substring at all — only stub.whatHappened does. Matching against `title` (the
+    // pre-fix behavior) would make this assertion fail deterministically even though the real
+    // product verdict is correct.
+    expect(stub.title.toLowerCase().includes('nodeport')).toBe(false);
+    expect(verdictMatchesKeywords(stub, ['nodeport'])).toBe(true);
+  });
+
+  test('unrestricted-egress-networkpolicy stub verdict still matches its keywords via whatHappened', () => {
+    const stub = BYO_VERDICT_STUB_RESPONSES['unrestricted-egress-networkpolicy'];
+    expect(verdictMatchesKeywords(stub, ['egress', 'networkpolicy'])).toBe(true);
   });
 });

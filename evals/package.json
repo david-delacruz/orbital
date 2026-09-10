@@ -10,7 +10,8 @@
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src",
-    "test": "vitest run"
+    "test": "vitest run",
+    "exit-gate:network": "vitest run --config vitest.integration.config.ts -t \"Network orbit\""
   },
   "dependencies": {
     "@ai-craft/agent-llm": "0.1.1",
