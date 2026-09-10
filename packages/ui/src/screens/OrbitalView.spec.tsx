@@ -1,5 +1,5 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, act } from '@testing-library/react';
+import { render, screen, waitFor, act, fireEvent } from '@testing-library/react';
 import type { Verdict, VerdictStatus } from '@orbital/core';
 import { OrbitalView } from './OrbitalView.js';
 import * as apiClient from '../api-client.js';
@@ -68,13 +68,13 @@ describe('OrbitalView', () => {
     vi.restoreAllMocks();
   });
 
-  test('renders a live-data-unavailable banner when the initial fetchVerdicts() call rejects, not the default clear state', async () => {
+  test('renders a server-unreachable state when the initial fetchVerdicts() call rejects, not the default clear state', async () => {
     vi.spyOn(apiClient, 'fetchVerdicts').mockRejectedValue(new Error('network down'));
 
     render(<OrbitalView onSelectVerdict={() => {}} />);
 
     await waitFor(() => {
-      expect(screen.getByText(/live data unavailable/i)).toBeDefined();
+      expect(screen.getByText(/orbital server unreachable/i)).toBeDefined();
     });
     expect(screen.queryByText('no open findings')).toBeNull();
   });
@@ -211,5 +211,53 @@ describe('OrbitalView', () => {
       expect(screen.getByText(/feed degraded/i)).toBeDefined();
     });
     expect(screen.queryByText(/live data unavailable/i)).toBeNull();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Real-design rebuild: the right-rail severity filter chips (All/High/Medium)
+  // now perform real client-side filtering of the rendered verdict list, not
+  // decorative styling.
+  // ---------------------------------------------------------------------------
+
+  test('Regression: severity filter chips narrow the rendered verdict list to the selected severity', async () => {
+    const high = makeVerdict({ id: 'VRD-1', status: 'Open', severity: 'HIGH', title: 'high severity finding' });
+    const medium = makeVerdict({ id: 'VRD-2', status: 'Open', severity: 'MEDIUM', title: 'medium severity finding' });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([high, medium]);
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(screen.getByText('high severity finding')).toBeDefined());
+    expect(screen.getByText('medium severity finding')).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'High' }));
+    expect(screen.getByText('high severity finding')).toBeDefined();
+    expect(screen.queryByText('medium severity finding')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Medium' }));
+    expect(screen.queryByText('high severity finding')).toBeNull();
+    expect(screen.getByText('medium severity finding')).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+    expect(screen.getByText('high severity finding')).toBeDefined();
+    expect(screen.getByText('medium severity finding')).toBeDefined();
+  });
+
+  test('Variant: the retry button on the server-unreachable state re-triggers the verdict fetch', async () => {
+    const ready = makeVerdict({ id: 'VRD-1', status: 'Open', title: 'recovered finding' });
+    const fetchSpy = vi
+      .spyOn(apiClient, 'fetchVerdicts')
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce([ready]);
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(screen.getByText(/orbital server unreachable/i)).toBeDefined());
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByText('recovered finding')).toBeDefined());
+    expect(screen.queryByText(/orbital server unreachable/i)).toBeNull();
   });
 });

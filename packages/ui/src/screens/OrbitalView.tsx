@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import type { Verdict } from '@orbital/core';
+import type { Verdict, Severity } from '@orbital/core';
 import { fetchVerdicts } from '../api-client.js';
 import { formatRelativeTime } from '../format-relative-time.js';
+import './orbital-view.css';
 
 interface OrbitStatus {
   orbitName: string;
@@ -27,6 +28,10 @@ interface OrchestratorHealth {
  *  `packages/orchestrator/src/run.ts`'s budget-exhausted path) must never mislabel this node. */
 const WORKLOADS_ORBIT_NAME = 'Workloads';
 
+/** The 3 orbits the design shows as permanently dim/dashed nodes -- not built in v1. Purely
+ *  decorative labels, matching docs/screens/design-canvas-export/Main.dc.html verbatim. */
+const UNBUILT_ORBITS = ['Identity', 'Network', 'Posture'] as const;
+
 /** "current findings" for this panel means unresolved verdicts only -- Resolved/Dismissed/
  *  Inconclusive verdicts are real data but not an open finding requiring attention here. */
 const OPEN_VERDICT_STATUSES = new Set(['Open', 'Investigating']);
@@ -38,6 +43,7 @@ const CLEAR_ORBIT_STATUS: OrbitStatus = {
 };
 
 type LoadStatus = 'loading' | 'ready' | 'error';
+type SeverityFilter = 'all' | 'high' | 'medium';
 
 function countBySeverity(verdicts: Verdict[]): Array<[string, number]> {
   const counts = new Map<string, number>();
@@ -45,12 +51,35 @@ function countBySeverity(verdicts: Verdict[]): Array<[string, number]> {
   return [...counts.entries()];
 }
 
+function matchesSeverityFilter(v: Verdict, filter: SeverityFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'high') return v.severity === 'HIGH';
+  return v.severity === 'MEDIUM';
+}
+
+/** Visual accent per severity -- matches the `--ob-accent-*` tokens in theme.css. */
+function severityAccent(severity: Severity): 'orange' | 'amber' | 'green' | 'blue' {
+  if (severity === 'CRITICAL' || severity === 'HIGH') return 'orange';
+  if (severity === 'MEDIUM') return 'amber';
+  return 'blue';
+}
+
+const orbitIcon = (
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#8fd3ff" strokeWidth="1.5">
+    <circle cx="12" cy="12" r="3.2" />
+    <ellipse cx="12" cy="12" rx="10" ry="4.2" transform="rotate(-25 12 12)" />
+    <circle cx="20.4" cy="8.3" r="1.3" fill="#8fd3ff" stroke="none" />
+  </svg>
+);
+
 export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string) => void }) {
   const [verdicts, setVerdicts] = useState<Verdict[]>([]);
   const [orbitStatus, setOrbitStatus] = useState<OrbitStatus>(CLEAR_ORBIT_STATUS);
   const [loadStatus, setLoadStatus] = useState<LoadStatus>('loading');
   const [feedDegraded, setFeedDegraded] = useState(false);
   const [orchestratorHealth, setOrchestratorHealth] = useState<OrchestratorHealth | null>(null);
+  const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all');
+  const [retryToken, setRetryToken] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -111,14 +140,159 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
       cancelled = true;
       source.close();
     };
-  }, []);
+    // retryToken is a deliberate re-run trigger: clicking Retry closes the stale SSE
+    // connection and re-establishes both the fetch and the subscription from scratch.
+  }, [retryToken]);
+
+  const retry = () => {
+    setLoadStatus('loading');
+    setRetryToken((t) => t + 1);
+  };
+
+  const openVerdicts = verdicts.filter((v) => OPEN_VERDICT_STATUSES.has(v.status));
+  const hasFinding = orbitStatus.status === 'has-finding';
+
+  const topBar = (
+    <div className="ov-topbar">
+      <div className="ov-topbar__brand">
+        {orbitIcon}
+        <span className="ov-topbar__wordmark">ORBITAL</span>
+        <span className="ov-topbar__version mono">v1</span>
+      </div>
+      <div className="ov-topbar__cluster mono" title="v1 watches a single cluster">
+        <span className="ov-topbar__cluster-name">prod-eu-west</span>
+        <span className="ov-topbar__cluster-meta">· AKS · 24 nodes · 312 pods</span>
+      </div>
+      {renderStatusIndicator()}
+      <div className="ov-topbar__spacer" />
+      {loadStatus === 'ready' && (
+        <div className="ov-topbar__counters mono">
+          <span className="ov-topbar__verdict-count">{openVerdicts.length}</span> open verdicts
+        </div>
+      )}
+      <div className="ov-topbar__nav-icons">
+        <span className="ov-topbar__icon-btn" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#7f8ba0" strokeWidth="1.6">
+            <path d="M4 6h16M4 12h16M4 18h10" />
+          </svg>
+        </span>
+        <span className="ov-topbar__icon-btn" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#7f8ba0" strokeWidth="1.6">
+            <circle cx="12" cy="8" r="4" />
+            <path d="M4 21c0-4 3.6-7 8-7s8 3 8 7" />
+          </svg>
+        </span>
+      </div>
+    </div>
+  );
+
+  function renderStatusIndicator() {
+    if (loadStatus === 'loading') {
+      return <div className="ov-topbar__status ov-topbar__status--loading skel" />;
+    }
+    if (loadStatus === 'error') {
+      return (
+        <div className="ov-topbar__status ov-topbar__status--error">
+          <span className="ov-status-dot ov-status-dot--error" />
+          No connection to the Orbital server
+        </div>
+      );
+    }
+    if (orchestratorHealth?.degraded) {
+      return (
+        <div className="ov-topbar__status ov-topbar__status--stale">
+          <span className="ov-status-dot ov-status-dot--amber blink" />
+          Orchestrator stale
+          {orchestratorHealth.lastEntryAt
+            ? ` · last report ${formatRelativeTime(orchestratorHealth.lastEntryAt)}`
+            : ''}
+        </div>
+      );
+    }
+    if (feedDegraded) {
+      return (
+        <div className="ov-topbar__status ov-topbar__status--reconnect">
+          <span className="ov-status-dot ov-status-dot--amber blink" />
+          Feed reconnecting
+        </div>
+      );
+    }
+    return (
+      <div className="ov-topbar__status ov-topbar__status--live">
+        <span className="ov-status-dot ov-status-dot--green blink" />
+        Shield active · 1 orbit watching
+      </div>
+    );
+  }
+
+  const sideNav = (
+    <div className="ov-sidenav">
+      <div className="ov-sidenav__icon ov-sidenav__icon--active" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#8fd3ff" strokeWidth="1.6">
+          <circle cx="12" cy="12" r="2.5" />
+          <circle cx="12" cy="12" r="9" strokeDasharray="3 3" />
+        </svg>
+      </div>
+      <div className="ov-sidenav__icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5b6578" strokeWidth="1.6">
+          <path d="M4 5h16v14H4z" />
+          <path d="M8 10h8M8 14h5" />
+        </svg>
+      </div>
+      <div className="ov-sidenav__icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5b6578" strokeWidth="1.6">
+          <path d="M4 19V9M10 19V5M16 19v-8M22 19H2" />
+        </svg>
+      </div>
+      <div className="ov-sidenav__icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5b6578" strokeWidth="1.6">
+          <path d="M6 3h9l5 5v13H6z" />
+          <path d="M14 3v6h6" />
+        </svg>
+      </div>
+      <div className="ov-sidenav__spacer" />
+      <div className="ov-sidenav__icon ov-sidenav__icon--settings" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5b6578" strokeWidth="1.6">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1" />
+        </svg>
+      </div>
+    </div>
+  );
 
   if (loadStatus === 'error') {
     return (
       <div className="orbital-view orbital-view--error">
-        <p role="alert" className="orbital-view__error-banner">
-          Live data unavailable — unable to reach the orbital server.
-        </p>
+        {topBar}
+        <div className="ov-body">
+          {sideNav}
+          <div className="ov-canvas ov-canvas--error">
+            <svg className="drift" width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#ff8a5b" strokeWidth="1.4">
+              <circle cx="12" cy="12" r="3.2" />
+              <ellipse cx="12" cy="12" rx="10" ry="4.2" transform="rotate(-25 12 12)" strokeDasharray="3 4" />
+              <path d="M3 21L21 3" />
+            </svg>
+            <p role="alert" className="orbital-view__error-banner ov-canvas__error-title">
+              Orbital server unreachable
+            </p>
+            <p className="ov-canvas__error-detail">
+              Orbits are read-only and keep observing the cluster; nothing has stopped, but no
+              findings can be shown until the connection returns.
+            </p>
+            <button className="ov-btn ov-btn--primary" onClick={retry}>
+              Retry
+            </button>
+          </div>
+          <div className="ov-rail ov-rail--error">
+            <div className="ov-rail__header">
+              <span className="ov-rail__title">VERDICTS</span>
+              <span className="ov-pill ov-pill--orange mono">unavailable</span>
+            </div>
+            <p className="ov-rail__error-note">
+              The verdict list could not be loaded from the Orbital server.
+            </p>
+          </div>
+        </div>
       </div>
     );
   }
@@ -126,55 +300,359 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
   if (loadStatus === 'loading') {
     return (
       <div className="orbital-view orbital-view--loading">
-        <p>Loading…</p>
+        {topBar}
+        <div className="ov-body">
+          {sideNav}
+          <div className="ov-canvas ov-canvas--loading">
+            <svg viewBox="0 0 800 700" width="100%" height="100%" className="ov-canvas__svg">
+              <ellipse cx="400" cy="350" rx="150" ry="150" fill="none" stroke="#141b2b" strokeWidth="1" />
+              <ellipse cx="400" cy="350" rx="205" ry="205" fill="none" stroke="#141b2b" strokeWidth="1" strokeDasharray="2 6" />
+              <ellipse cx="400" cy="350" rx="260" ry="260" fill="none" stroke="#141b2b" strokeWidth="1" />
+              <ellipse cx="400" cy="350" rx="315" ry="315" fill="none" stroke="#141b2b" strokeWidth="1" strokeDasharray="2 6" />
+              <circle className="skel" cx="400" cy="350" r="112" fill="#0b1020" stroke="#1a2130" strokeWidth="1" />
+              <g className="sweep">
+                <line x1="400" y1="350" x2="400" y2="35" stroke="#8fd3ff" strokeWidth="1" opacity="0.5" />
+              </g>
+            </svg>
+            <p>Loading cluster state…</p>
+          </div>
+          <div className="ov-rail ov-rail--loading">
+            <div className="ov-rail__header">
+              <span className="ov-rail__title">VERDICTS</span>
+              <div className="skel ov-rail__skel-pill" />
+            </div>
+          </div>
+        </div>
       </div>
     );
   }
 
-  const openVerdicts = verdicts.filter((v) => OPEN_VERDICT_STATUSES.has(v.status));
+  const filteredOpenVerdicts = openVerdicts.filter((v) => matchesSeverityFilter(v, severityFilter));
+  const [expandedVerdict, ...collapsedVerdicts] = filteredOpenVerdicts;
 
   return (
     <div className="orbital-view">
+      {topBar}
       {feedDegraded && (
-        <p role="status" className="orbital-view__feed-degraded-banner">
+        <p role="status" className="orbital-view__feed-degraded-banner ov-banner ov-banner--amber">
           Live feed degraded — reconnecting…
         </p>
       )}
       {orchestratorHealth?.degraded && (
-        <p role="alert" className="orbital-view__orchestrator-stale-banner">
+        <p role="alert" className="orbital-view__orchestrator-stale-banner ov-banner ov-banner--amber">
           {orchestratorHealth.lastEntryAt
             ? `Orchestrator hasn't reported in ${formatRelativeTime(orchestratorHealth.lastEntryAt)} — investigate.`
             : "Orchestrator hasn't reported yet — investigate."}
         </p>
       )}
-      <div className="orbital-view__orbit-column">
-        <div className="core">prod cluster</div>
-        <div className={`orbit-node orbit-node--${orbitStatus.status}`}>
-          <span className="orbit-node__name">{WORKLOADS_ORBIT_NAME}</span>
-          <span className="orbit-node__summary">{orbitStatus.findingSummary}</span>
+      <div className="ov-body">
+        {sideNav}
+        <div className="ov-canvas">
+          <svg viewBox="0 0 800 700" width="100%" height="100%" className="ov-canvas__svg">
+            <defs>
+              <radialGradient id="ov-core" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stopColor="#1c2a45" />
+                <stop offset="100%" stopColor="#0b1020" />
+              </radialGradient>
+              <filter id="ov-glow">
+                <feGaussianBlur stdDeviation="3" result="b" />
+                <feMerge>
+                  <feMergeNode in="b" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+            </defs>
+
+            <g className="ring1">
+              <ellipse cx="400" cy="350" rx="150" ry="150" fill="none" stroke="#223049" strokeWidth="1" />
+            </g>
+            <g className="ring2">
+              <ellipse cx="400" cy="350" rx="205" ry="205" fill="none" stroke="#223049" strokeWidth="1" strokeDasharray="2 6" />
+            </g>
+            <g className="ring3">
+              <ellipse cx="400" cy="350" rx="260" ry="260" fill="none" stroke="#223049" strokeWidth="1" />
+            </g>
+            <g className="ring4">
+              <ellipse cx="400" cy="350" rx="315" ry="315" fill="none" stroke="#223049" strokeWidth="1" strokeDasharray="2 6" />
+            </g>
+
+            {/* Core */}
+            <circle cx="400" cy="350" r="112" fill="url(#ov-core)" stroke="#2a3a5c" strokeWidth="1" />
+            <g fill="#2f4066">
+              <rect x="352" y="302" width="18" height="18" rx="3" />
+              <rect x="376" y="302" width="18" height="18" rx="3" />
+              <rect x="400" y="302" width="18" height="18" rx="3" />
+              <rect x="424" y="302" width="18" height="18" rx="3" />
+              <rect x="352" y="326" width="18" height="18" rx="3" />
+              <rect x="376" y="326" width="18" height="18" rx="3" />
+              <rect x="400" y="326" width="18" height="18" rx="3" />
+              <rect x="352" y="350" width="18" height="18" rx="3" />
+              <rect x="376" y="350" width="18" height="18" rx="3" />
+              <rect x="400" y="350" width="18" height="18" rx="3" />
+              <rect x="424" y="350" width="18" height="18" rx="3" />
+              <rect x="352" y="374" width="18" height="18" rx="3" />
+              <rect x="376" y="374" width="18" height="18" rx="3" />
+              <rect x="400" y="374" width="18" height="18" rx="3" />
+              <rect x="424" y="374" width="18" height="18" rx="3" />
+            </g>
+            {hasFinding && (
+              <g>
+                <line className="flow" x1="430" y1="322" x2="551" y2="238" stroke="#ff8a5b" strokeWidth="1.2" opacity="0.9" />
+                <rect x="424" y="326" width="18" height="18" rx="3" fill="#ff8a5b" filter="url(#ov-glow)" className="blink" />
+              </g>
+            )}
+            <text x="400" y="418" textAnchor="middle" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="11" fill="#7f8ba0">
+              prod-eu-west
+            </text>
+
+            {/* Workloads orbit: the one real orbit in v1. Clickable only when there's a real
+                top verdict to navigate to -- role/cursor/handler all agree on that, independent
+                of the has-finding/clear visual variant (orbitStatus can lag the verdict list). */}
+            <g
+              transform="translate(551 238)"
+              onClick={expandedVerdict ? () => onSelectVerdict(expandedVerdict.id) : undefined}
+              className={
+                (hasFinding ? 'ov-orbit-node ov-orbit-node--finding' : 'ov-orbit-node ov-orbit-node--clear') +
+                (expandedVerdict ? ' ov-orbit-node--clickable' : '')
+              }
+              role={expandedVerdict ? 'button' : undefined}
+              aria-label={expandedVerdict ? `Open the top ${orbitStatus.orbitName} verdict` : undefined}
+            >
+              <circle r="44" fill="transparent" />
+              {hasFinding && <circle className="halo" r="26" fill="none" stroke="#ff8a5b" strokeWidth="1" />}
+              <circle r="26" fill="#0e1424" stroke={hasFinding ? '#ff8a5b' : '#5ee3a1'} strokeWidth="1.5" />
+              <svg x="-11" y="-11" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke={hasFinding ? '#ff8a5b' : '#5ee3a1'} strokeWidth="1.7">
+                <path d="M4 7l8-4 8 4v10l-8 4-8-4z" />
+                <path d="M4 7l8 4 8-4M12 11v10" />
+              </svg>
+              <text x="38" y="-24" fontFamily="Space Grotesk, Arial, sans-serif" fontSize="14" fontWeight="500" fill="#eef2f8">
+                {orbitStatus.orbitName}
+              </text>
+              <text x="38" y="-8" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="10" fill={hasFinding ? '#ff8a5b' : '#5ee3a1'}>
+                {orbitStatus.findingSummary}
+              </text>
+            </g>
+
+            {/* Unbuilt orbits */}
+            <g transform="translate(246 200)" className="ov-orbit-node ov-orbit-node--unbuilt">
+              <circle r="22" fill="#080b12" stroke="#243049" strokeWidth="1" strokeDasharray="3 4" />
+              <svg x="-10" y="-10" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#3b4a66" strokeWidth="1.6">
+                <circle cx="12" cy="8" r="4" />
+                <path d="M4 21c0-4 3.6-7 8-7s8 3 8 7" />
+              </svg>
+              <text x="-34" y="-24" textAnchor="end" fontFamily="Space Grotesk, Arial, sans-serif" fontSize="13" fill="#9fb3c8">
+                {UNBUILT_ORBITS[0]}
+              </text>
+              <text x="-34" y="-9" textAnchor="end" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="10" fill="#7f8ba0">
+                not built · after v1
+              </text>
+            </g>
+            <g transform="translate(400 560)" className="ov-orbit-node ov-orbit-node--unbuilt">
+              <circle r="22" fill="#080b12" stroke="#243049" strokeWidth="1" strokeDasharray="3 4" />
+              <svg x="-10" y="-10" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#3b4a66" strokeWidth="1.6">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" />
+              </svg>
+              <text x="34" y="0" fontFamily="Space Grotesk, Arial, sans-serif" fontSize="13" fill="#9fb3c8">
+                {UNBUILT_ORBITS[1]}
+              </text>
+              <text x="34" y="15" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="10" fill="#7f8ba0">
+                not built · after v1
+              </text>
+            </g>
+            <g transform="translate(608 505)" className="ov-orbit-node ov-orbit-node--unbuilt">
+              <circle r="22" fill="#080b12" stroke="#243049" strokeWidth="1" strokeDasharray="3 4" />
+              <svg x="-10" y="-10" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#3b4a66" strokeWidth="1.6">
+                <path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" />
+                <path d="M9 12l2 2 4-4" />
+              </svg>
+              <text x="34" y="0" fontFamily="Space Grotesk, Arial, sans-serif" fontSize="13" fill="#9fb3c8">
+                {UNBUILT_ORBITS[2]}
+              </text>
+              <text x="34" y="15" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="10" fill="#7f8ba0">
+                not built · after v1
+              </text>
+            </g>
+
+            {/* Orchestrator badge */}
+            {orchestratorHealth?.degraded ? (
+              <g transform="translate(150 610)" className="ov-orch-badge ov-orch-badge--stale">
+                <rect x="0" y="0" width="240" height="46" rx="6" fill="#1c1608" stroke="#3a2f14" />
+                <circle cx="20" cy="23" r="5" fill="#e8c96a" className="blink" />
+                <text x="36" y="20" fontFamily="Space Grotesk, Arial, sans-serif" fontSize="12" fontWeight="500" fill="#f7ecc9">
+                  Orchestrator stale
+                </text>
+                <text x="36" y="35" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="10" fill="#a89464">
+                  {orchestratorHealth.lastEntryAt
+                    ? `no report in ${formatRelativeTime(orchestratorHealth.lastEntryAt)} · investigate`
+                    : 'no report yet · investigate'}
+                </text>
+              </g>
+            ) : hasFinding ? (
+              <g transform="translate(150 610)" className="ov-orch-badge ov-orch-badge--live">
+                <rect x="0" y="0" width="240" height="46" rx="6" fill="#0e1424" stroke="#222b3d" />
+                <circle cx="20" cy="23" r="5" fill="#8fd3ff" filter="url(#ov-glow)" className="blink" />
+                <text x="36" y="20" fontFamily="Space Grotesk, Arial, sans-serif" fontSize="12" fontWeight="500" fill="#eef2f8">
+                  Orchestrator
+                </text>
+                <text x="36" y="35" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="10" fill="#7f8ba0">
+                  correlating {openVerdicts.length} finding{openVerdicts.length === 1 ? '' : 's'}
+                </text>
+              </g>
+            ) : (
+              <g transform="translate(150 610)" className="ov-orch-badge ov-orch-badge--idle">
+                <rect x="0" y="0" width="240" height="46" rx="6" fill="#0e1424" stroke="#222b3d" />
+                <circle cx="20" cy="23" r="5" fill="#5ee3a1" />
+                <text x="36" y="20" fontFamily="Space Grotesk, Arial, sans-serif" fontSize="12" fontWeight="500" fill="#eef2f8">
+                  Orchestrator
+                </text>
+                <text x="36" y="35" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="10" fill="#7f8ba0">
+                  idle · nothing to correlate
+                </text>
+              </g>
+            )}
+          </svg>
         </div>
-      </div>
-      <div className="verdicts-panel">
-        <div className="verdicts-panel__header">
-          {openVerdicts.length === 0
-            ? 'no open findings'
-            : countBySeverity(openVerdicts)
-                .map(([severity, count]) => `${count} ${severity.toLowerCase()}`)
-                .join(', ')}
+
+        <div className="ov-rail">
+          {openVerdicts.length === 0 ? (
+            <div className="verdicts-panel verdicts-panel--empty">
+              <div className="ov-rail__header">
+                <span className="ov-rail__title">VERDICTS</span>
+                <span className="ov-pill ov-pill--green mono">0 open</span>
+              </div>
+              <div className="ov-empty-state rise">
+                <svg className="drift" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#5ee3a1" strokeWidth="1.3">
+                  <path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" />
+                  <path d="M9 12l2 2 4-4" />
+                </svg>
+                <div className="ov-empty-state__headline">Nothing needs your attention</div>
+                <div className="verdicts-panel__header ov-empty-state__body">no open findings</div>
+                <div className="ov-empty-state__coverage-note mono">
+                  Identity, Network and Posture are not built yet — a clean Workloads result does
+                  not mean the cluster is clean.
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="verdicts-panel">
+              <div className="ov-rail__header">
+                <span className="ov-rail__title">VERDICTS</span>
+                {countBySeverity(openVerdicts).map(([severity, count]) => (
+                  <span key={severity} className={`ov-pill mono ov-pill--${severityAccent(severity as Severity)}`}>
+                    {count} {severity.toLowerCase()}
+                  </span>
+                ))}
+              </div>
+              <div className="ov-rail__filters">
+                <button
+                  className={severityFilter === 'all' ? 'ov-chip ov-chip--active' : 'ov-chip'}
+                  onClick={() => setSeverityFilter('all')}
+                >
+                  All
+                </button>
+                <button
+                  className={severityFilter === 'high' ? 'ov-chip ov-chip--active' : 'ov-chip'}
+                  onClick={() => setSeverityFilter('high')}
+                >
+                  High
+                </button>
+                <button
+                  className={severityFilter === 'medium' ? 'ov-chip ov-chip--active' : 'ov-chip'}
+                  onClick={() => setSeverityFilter('medium')}
+                >
+                  Medium
+                </button>
+              </div>
+
+              <div className="verdicts-panel__list">
+                {filteredOpenVerdicts.length === 0 && (
+                  <p className="ov-rail__no-filter-matches">No {severityFilter} findings right now.</p>
+                )}
+                {expandedVerdict && (
+                  <article className="verdict-card verdict-card--expanded rise">
+                    <div className="verdict-card__meta-row">
+                      <span className="verdict-card__severity-dot blink" data-severity={expandedVerdict.severity.toLowerCase()} />
+                      <span className="verdict-card__severity mono" data-severity={expandedVerdict.severity.toLowerCase()}>
+                        {expandedVerdict.severity} · confidence {expandedVerdict.confidence}
+                      </span>
+                      <span className="verdict-card__issued-at mono">
+                        {expandedVerdict.id} · {formatRelativeTime(expandedVerdict.issuedAt)}
+                      </span>
+                    </div>
+                    <div className="verdict-card__title">{expandedVerdict.title}</div>
+
+                    <div className="verdict-card__section-label">TIMELINE</div>
+                    <div className="verdict-card__timeline mono">
+                      {expandedVerdict.timeline.map((t, i) => (
+                        <div key={i} className="verdict-card__timeline-row">
+                          <span className="verdict-card__timeline-time">{t.time}</span>
+                          <span>
+                            <span className="verdict-card__timeline-orbit">{t.orbit}</span> · {t.summary}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    {expandedVerdict.checked.length > 0 && (
+                      <>
+                        <div className="verdict-card__section-label">CHECKED AND RULED OUT</div>
+                        <div className="verdict-card__checked">
+                          {expandedVerdict.checked.map((c, i) => (
+                            <span key={i}>
+                              {c.claim} — {c.reason}
+                              {i < expandedVerdict.checked.length - 1 ? '. ' : ''}
+                            </span>
+                          ))}
+                        </div>
+                      </>
+                    )}
+
+                    <div className="verdict-card__section-label">RECOMMENDATION</div>
+                    <div className="verdict-card__recommendation">{expandedVerdict.recommendation.action}</div>
+                    <div className="verdict-card__badges">
+                      <span
+                        className={`ov-badge mono ov-badge--reversibility-${expandedVerdict.recommendation.reversibility}`}
+                      >
+                        {expandedVerdict.recommendation.reversibility.replace(/_/g, ' ')}
+                      </span>
+                      {expandedVerdict.recommendation.suggestedManifests.length > 0 && (
+                        <span className="ov-badge mono ov-badge--outline">
+                          {expandedVerdict.recommendation.suggestedManifests.length} manifest
+                          {expandedVerdict.recommendation.suggestedManifests.length === 1 ? '' : 's'} attached
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      className="ov-btn ov-btn--primary verdict-card__open-btn"
+                      onClick={() => onSelectVerdict(expandedVerdict.id)}
+                    >
+                      Open verdict
+                    </button>
+                  </article>
+                )}
+
+                {collapsedVerdicts.map((v) => (
+                  <button
+                    key={v.id}
+                    className="verdict-card verdict-card--collapsed"
+                    onClick={() => onSelectVerdict(v.id)}
+                  >
+                    <span className="verdict-card__severity-dot" data-severity={v.severity.toLowerCase()} />
+                    <span className="verdict-card__collapsed-body">
+                      <span className="verdict-card__title">{v.title}</span>
+                      <span className="verdict-card__collapsed-meta mono">
+                        {v.id} · {v.timeline[0]?.orbit ?? WORKLOADS_ORBIT_NAME} · {v.severity} ·{' '}
+                        {formatRelativeTime(v.issuedAt)}
+                      </span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
-        {openVerdicts.map((v, i) => (
-          <button
-            key={v.id}
-            className={i === 0 ? 'verdict-card verdict-card--expanded' : 'verdict-card'}
-            onClick={() => onSelectVerdict(v.id)}
-          >
-            <span className="verdict-card__severity" data-severity={v.severity.toLowerCase()}>{v.severity}</span>
-            <span className="verdict-card__title">{v.title}</span>
-            <span className="verdict-card__status">{v.status}</span>
-            <span className="verdict-card__confidence">confidence {v.confidence}</span>
-            <span className="verdict-card__issued-at">{formatRelativeTime(v.issuedAt)}</span>
-          </button>
-        ))}
       </div>
     </div>
   );
