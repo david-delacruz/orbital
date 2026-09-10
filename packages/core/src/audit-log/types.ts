@@ -36,6 +36,15 @@ export interface AuditStore {
    * change.
    */
   verifyChain(): Promise<{ valid: boolean; brokenAt?: number; corruptionDetected?: boolean }>;
+  /**
+   * Time-based retention: renames the live file wholesale to a frozen, timestamped archive
+   * segment once its OLDEST surviving entry is older than maxAgeMs, so the next append() starts
+   * a brand-new chain at GENESIS_HASH — never edits any entry's hash/prevHash in place (see
+   * jsonl-store.ts's JsonlAuditStore.rotateIfExpired doc comment for the full rationale).
+   * Optional so existing AuditStore implementers/fakes (matching verifyChain()'s own precedent)
+   * remain valid without change; a fake that omits it is simply never rotated.
+   */
+  rotateIfExpired?(maxAgeMs: number, now?: number): Promise<{ rotated: boolean; rotatedTo?: string }>;
 }
 
 export interface SiemSink {

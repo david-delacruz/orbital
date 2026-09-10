@@ -674,3 +674,76 @@ test('a read-only instance does not block a real writer instance from acquiring 
   expect(fs.existsSync(`${tmpFile}.lock`)).toBe(true);
   warnSpy.mockRestore();
 });
+
+// --- rotateIfExpired() -------------------------------------------------------
+// Reuses this file's own existing `tmpFile` (module-level `let`, reset per test by the
+// existing beforeEach/afterEach above) and `makeInput()` helper — both already defined at the
+// top of this file, unchanged. Tests below that create an EXTRA file beyond `tmpFile` itself
+// (a rotated archive segment) remove it explicitly in their own body.
+
+test('rotateIfExpired() no-ops when the oldest entry is younger than maxAgeMs', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  await store.append(makeInput({ timestamp: new Date().toISOString() }));
+  const result = await store.rotateIfExpired(1000 * 60 * 60 * 24 * 90); // 90 days
+  expect(result).toEqual({ rotated: false });
+  expect(fs.existsSync(tmpFile)).toBe(true);
+});
+
+test('rotateIfExpired() renames the live file once the oldest entry exceeds maxAgeMs, and the archived segment still verifies', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  const old = new Date(Date.now() - 1000 * 60 * 60 * 24 * 100).toISOString(); // 100 days ago
+  await store.append(makeInput({ timestamp: old }));
+  await store.append(makeInput({ timestamp: new Date().toISOString() }));
+
+  const result = await store.rotateIfExpired(1000 * 60 * 60 * 24 * 90); // 90-day threshold
+  expect(result.rotated).toBe(true);
+  expect(result.rotatedTo).toBeDefined();
+  expect(fs.existsSync(tmpFile)).toBe(false); // live path renamed away
+
+  try {
+    const archived = new JsonlAuditStore(result.rotatedTo!, { readOnly: true });
+    const verify = await archived.verifyChain();
+    expect(verify).toEqual({ valid: true, corruptionDetected: false }); // unchanged chain, still valid
+  } finally {
+    fs.rmSync(result.rotatedTo!, { force: true }); // extra file beyond tmpFile — not covered by the shared afterEach
+  }
+});
+
+test('rotateIfExpired() then append() starts a brand-new chain at seq=1/GENESIS_HASH', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  const old = new Date(Date.now() - 1000 * 60 * 60 * 24 * 100).toISOString();
+  await store.append(makeInput({ timestamp: old }));
+  const rotateResult = await store.rotateIfExpired(1000 * 60 * 60 * 24 * 90);
+
+  const entry = await store.append(makeInput({ timestamp: new Date().toISOString() }));
+  expect(entry.seq).toBe(1);
+  expect(entry.prevHash).toBe(GENESIS_HASH);
+  fs.rmSync(rotateResult.rotatedTo!, { force: true });
+});
+
+test('rotateIfExpired() is a no-op when maxAgeMs<=0 (retention disabled)', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  await store.append(makeInput({ timestamp: new Date(0).toISOString() })); // 1970 — always "expired"
+  const result = await store.rotateIfExpired(0);
+  expect(result).toEqual({ rotated: false });
+});
+
+test('rotateIfExpired() never interleaves with a concurrently-queued append() (mutex-serialized)', async () => {
+  const store = new JsonlAuditStore(tmpFile);
+  const old = new Date(Date.now() - 1000 * 60 * 60 * 24 * 100).toISOString();
+  await store.append(makeInput({ timestamp: old }));
+  // Fire both concurrently — the mutex must serialize them, never corrupt the result. JS
+  // evaluates both call expressions synchronously left-to-right before Promise.all does
+  // anything async, so rotateIfExpired()'s mutex slot is always enqueued strictly before this
+  // append()'s — deterministic: rotation happens, then the append lands in the freshly-emptied
+  // (recreated) file.
+  const [rotateResult] = await Promise.all([
+    store.rotateIfExpired(1000 * 60 * 60 * 24 * 90),
+    store.append(makeInput({ timestamp: new Date().toISOString() })),
+  ]);
+  expect(rotateResult.rotated).toBe(true);
+  const liveStore = new JsonlAuditStore(tmpFile, { readOnly: true });
+  const verify = await liveStore.verifyChain();
+  expect(verify.valid).toBe(true);
+  if (rotateResult.rotatedTo) fs.rmSync(rotateResult.rotatedTo, { force: true }); // extra file
+});

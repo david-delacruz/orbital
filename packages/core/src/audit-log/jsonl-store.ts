@@ -48,6 +48,14 @@ function registerLockCleanupHandlers(): void {
   });
 }
 
+export interface RotateResult { rotated: boolean; rotatedTo?: string; }
+
+/** Pure — no I/O. See rotateIfExpired()'s own doc comment for the full chain-safety rationale. */
+export function shouldRotate(oldestEntryTimestamp: string, maxAgeMs: number, nowMs: number): boolean {
+  if (maxAgeMs <= 0) return false;
+  return nowMs - new Date(oldestEntryTimestamp).getTime() > maxAgeMs;
+}
+
 export interface JsonlAuditStoreOptions {
   /**
    * SHIELD_AUDIT_HMAC_KEY — required for regulated contexts (PCI-DSS / FFIEC).
@@ -193,6 +201,47 @@ export class JsonlAuditStore implements AuditStore {
       .catch(() => undefined);
 
     return result;
+  }
+
+  /**
+   * Time-based retention rotation. Chained through the SAME `this.mutex` promise chain as
+   * append() (see the class's own mutex doc comment) so a rotation can never race an in-flight
+   * _doAppend() on this instance -- JavaScript's single-threaded execution plus the mutex's
+   * FIFO .then() ordering guarantees strict serialization, never interleaving. Never edits any
+   * existing entry's bytes: only a whole-file fs.renameSync() when triggered, otherwise a no-op.
+   * The renamed-away live path is picked back up automatically by the NEXT append()'s
+   * _readTail() (already treats a missing file as "start fresh at seq=1/GENESIS_HASH" -- no
+   * change needed there).
+   */
+  async rotateIfExpired(maxAgeMs: number, now: number = Date.now()): Promise<RotateResult> {
+    let resolveSlot!: (r: RotateResult) => void;
+    let rejectSlot!: (err: unknown) => void;
+    const result = new Promise<RotateResult>((res, rej) => { resolveSlot = res; rejectSlot = rej; });
+    this.mutex = this.mutex
+      .then(() => this._doRotateIfExpired(maxAgeMs, now))
+      .then(resolveSlot, rejectSlot)
+      .catch(() => undefined);
+    return result;
+  }
+
+  private _doRotateIfExpired(maxAgeMs: number, now: number): RotateResult {
+    if (maxAgeMs <= 0) return { rotated: false };
+    if (!fs.existsSync(this.filePath)) return { rotated: false };
+    const content = fs.readFileSync(this.filePath, 'utf8');
+    const lines = content.split('\n').filter((l) => l.trim());
+    let oldestTimestamp: string | undefined;
+    for (const line of lines) {
+      try {
+        oldestTimestamp = (JSON.parse(line) as AuditEntry).timestamp;
+        break; // first parseable line is the oldest surviving entry
+      } catch {
+        continue; // tolerate a corrupt leading line, matching read()'s own skip contract
+      }
+    }
+    if (!oldestTimestamp || !shouldRotate(oldestTimestamp, maxAgeMs, now)) return { rotated: false };
+    const rotatedTo = `${this.filePath}.${new Date(now).toISOString().replace(/[:.]/g, '-')}.rotated.jsonl`;
+    fs.renameSync(this.filePath, rotatedTo);
+    return { rotated: true, rotatedTo };
   }
 
   private _safeSerializeArgs(args: Record<string, unknown>): Record<string, unknown> {
