@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap">
+  <style>
+    body { margin: 0; background: #07090e; font-family: 'Space Grotesk', 'Helvetica Neue', Arial, sans-serif; color: #d6dbe6; }
+    a { color: #8fd3ff; } a:hover { color: #c2e7ff; }
+    .mono { font-family: 'IBM Plex Mono', 'Menlo', 'Consolas', monospace; }
+    @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    @keyframes spinr { from { transform: rotate(0deg); } to { transform: rotate(-360deg); } }
+    @keyframes pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+    @keyframes halo { 0% { r: 26; opacity: 0.5; } 100% { r: 44; opacity: 0; } }
+    @keyframes dash { to { stroke-dashoffset: -70; } }
+    @keyframes shimmer { 0% { opacity: 0.25; } 50% { opacity: 0.6; } 100% { opacity: 0.25; } }
+    @keyframes sweep { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    @keyframes fadeUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes popIn { from { opacity: 0; transform: translateY(6px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+    @keyframes drift { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+    .ring1 { transform-origin: 400px 350px; animation: spin 140s linear infinite; }
+    .ring2 { transform-origin: 400px 350px; animation: spinr 200s linear infinite; }
+    .ring3 { transform-origin: 400px 350px; animation: spin 260s linear infinite; }
+    .ring4 { transform-origin: 400px 350px; animation: spinr 320s linear infinite; }
+    .blink { animation: pulse 2.4s ease-in-out infinite; }
+    .halo { animation: halo 3s ease-out infinite; }
+    .flow { stroke-dasharray: 3 4; animation: dash 3.5s linear infinite; }
+    .skel { animation: shimmer 1.6s ease-in-out infinite; }
+    .sweep { transform-origin: 400px 350px; animation: sweep 2.4s linear infinite; }
+    .rise { animation: fadeUp 0.45s cubic-bezier(0.2,0.7,0.2,1) both; }
+    .rise2 { animation: fadeUp 0.45s cubic-bezier(0.2,0.7,0.2,1) 0.08s both; }
+    .rise3 { animation: fadeUp 0.45s cubic-bezier(0.2,0.7,0.2,1) 0.16s both; }
+    .pop { animation: popIn 0.18s cubic-bezier(0.2,0.7,0.2,1) both; }
+    .drift { animation: drift 7s ease-in-out infinite; }
+  </style>
+</helmet>
+
+<div style="width: 1440px; display: flex; flex-direction: column; background: #05070b;">
+
+  <div style="display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 24px; border-bottom: 1px solid #121826; background: #04060a;">
+    <span class="mono" style="font-size: 10px; letter-spacing: 0.18em; color: #465061;">STATE</span>
+    <div style="display: flex; gap: 6px;">
+      <span onClick="{{ setLive }}" style="{{ tabLive }}" style-hover="background: #141b2b; color: #eef2f8;">Live</span>
+      <span onClick="{{ setReconnect }}" style="{{ tabReconnect }}" style-hover="background: #141b2b; color: #eef2f8;">Reconnecting</span>
+      <span onClick="{{ setStale }}" style="{{ tabStale }}" style-hover="background: #141b2b; color: #eef2f8;">Orchestrator stale</span>
+      <span onClick="{{ setEmpty }}" style="{{ tabEmpty }}" style-hover="background: #141b2b; color: #eef2f8;">Clean cluster</span>
+      <span onClick="{{ setLoading }}" style="{{ tabLoading }}" style-hover="background: #141b2b; color: #eef2f8;">Loading</span>
+      <span onClick="{{ setError }}" style="{{ tabError }}" style-hover="background: #141b2b; color: #eef2f8;">Server unreachable</span>
+    </div>
+    <div style="flex-grow: 1;"></div>
+    <span class="mono" style="font-size: 10px; color: #465061;">ORBITAL · SCREEN 1 · ORBITAL VIEW · 1440×900</span>
+  </div>
+
+<div onClick="{{ closeMenus }}" style="width: 1440px; height: 900px; display: flex; flex-direction: column; background: radial-gradient(1200px 700px at 42% 55%, #0d1220 0%, #07090e 60%); overflow: hidden; position: relative;">
+
+  <!-- Top bar -->
+  <div style="display: flex; align-items: center; gap: 24px; padding: 0 24px; height: 56px; border-bottom: 1px solid #1a2130; background: rgba(7,9,14,0.7); flex-shrink: 0; position: relative; z-index: 30;">
+    <div style="display: flex; align-items: center; gap: 10px;">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#8fd3ff" stroke-width="1.5" style="transition: transform 0.4s ease;" style-hover="transform: rotate(25deg);"><circle cx="12" cy="12" r="3.2"></circle><ellipse cx="12" cy="12" rx="10" ry="4.2" transform="rotate(-25 12 12)"></ellipse><circle cx="20.4" cy="8.3" r="1.3" fill="#8fd3ff" stroke="none"></circle></svg>
+      <span style="font-weight: 600; letter-spacing: 0.18em; font-size: 14px; color: #eef2f8;">ORBITAL</span>
+      <span class="mono" style="font-size: 10px; padding: 1px 6px; border-radius: 4px; border: 1px solid #222b3d; color: #5b6578;">v1</span>
+    </div>
+
+    <div style="position: relative;">
+      <div onClick="{{ toggleCluster }}" style="display: flex; align-items: center; gap: 8px; padding: 6px 12px; border: 1px solid #222b3d; border-radius: 6px; font-size: 13px; color: #c3cad8; cursor: pointer; transition: border-color 0.15s ease, background 0.15s ease;" style-hover="border-color: #33405c; background: #101623;">
+        <span class="mono" style="color: #8fd3ff;">prod-eu-west</span>
+        <span style="color: #5b6578;">· AKS · 24 nodes · 312 pods</span>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#5b6578" stroke-width="2"><path d="M6 9l6 6 6-6"></path></svg>
+      </div>
+      <sc-if value="{{ clusterOpen }}">
+        <div class="pop" style="position: absolute; top: 40px; left: 0; width: 300px; background: #0b0f18; border: 1px solid #222b3d; border-radius: 8px; box-shadow: 0 18px 44px rgba(0,0,0,0.6); padding: 6px; z-index: 40;">
+          <div onClick="{{ closeMenus }}" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 6px; cursor: pointer; background: #141b2b;" style-hover="background: #182033;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#5ee3a1" stroke-width="2.4"><path d="M5 12l5 5 9-10"></path></svg>
+            <div style="display: flex; flex-direction: column; gap: 1px; flex-grow: 1;">
+              <span class="mono" style="font-size: 12px; color: #eef2f8;">prod-eu-west</span>
+              <span class="mono" style="font-size: 10.5px; color: #5b6578;">AKS · 24 nodes · 1 orbit live</span>
+            </div>
+          </div>
+          <div onClick="{{ closeMenus }}" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 6px; cursor: pointer;" style-hover="background: #141b2b;">
+            <span style="width: 14px;"></span>
+            <div style="display: flex; flex-direction: column; gap: 1px; flex-grow: 1;">
+              <span class="mono" style="font-size: 12px; color: #d6dbe6;">stage-eu-west</span>
+              <span class="mono" style="font-size: 10.5px; color: #5b6578;">AKS · 6 nodes · 1 orbit live</span>
+            </div>
+          </div>
+          <div style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 6px; opacity: 0.5;">
+            <span style="width: 14px;"></span>
+            <div style="display: flex; flex-direction: column; gap: 1px; flex-grow: 1;">
+              <span class="mono" style="font-size: 12px; color: #9fb3c8;">prod-us-east</span>
+              <span class="mono" style="font-size: 10.5px; color: #7f8ba0;">agent not installed</span>
+            </div>
+          </div>
+        </div>
+      </sc-if>
+    </div>
+
+    <sc-if value="{{ isLive }}" hint-placeholder-val="{{ true }}">
+      <div style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #9fb3c8;">
+        <span class="blink" style="width: 8px; height: 8px; border-radius: 50%; background: #5ee3a1; display: inline-block;"></span>
+        Shield active · 1 orbit watching
+      </div>
+    </sc-if>
+    <sc-if value="{{ isReconnect }}">
+      <div style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #e8c96a;">
+        <span class="blink" style="width: 8px; height: 8px; border-radius: 50%; background: #e8c96a; display: inline-block;"></span>
+        Feed reconnecting · attempt 3
+      </div>
+    </sc-if>
+    <sc-if value="{{ isStale }}">
+      <div style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #e8c96a;">
+        <span class="blink" style="width: 8px; height: 8px; border-radius: 50%; background: #e8c96a; display: inline-block;"></span>
+        Orchestrator stale · last report 47 min ago
+      </div>
+    </sc-if>
+    <sc-if value="{{ isLoading }}">
+      <div class="skel" style="width: 190px; height: 12px; border-radius: 3px; background: #1a2130;"></div>
+    </sc-if>
+    <sc-if value="{{ isError }}">
+      <div style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #ff8a5b;">
+        <span style="width: 8px; height: 8px; border-radius: 50%; background: #ff8a5b; display: inline-block;"></span>
+        No connection to the Orbital server
+      </div>
+    </sc-if>
+
+    <div style="flex-grow: 1;"></div>
+
+    <sc-if value="{{ hasCounters }}" hint-placeholder-val="{{ true }}">
+      <div class="mono" style="display: flex; gap: 10px; font-size: 12px; color: #7f8ba0;">
+        <span style="padding: 4px 8px; border-radius: 5px; cursor: default; transition: background 0.15s ease;" style-hover="background: #101623; color: #c3cad8;"><span style="color: #d6dbe6;">1.2M</span> events · 24 h</span>
+        <span style="padding: 4px 8px; border-radius: 5px; cursor: default; transition: background 0.15s ease;" style-hover="background: #101623; color: #c3cad8;"><span style="color: #d6dbe6;">38</span> investigated</span>
+        <span style="padding: 4px 8px; border-radius: 5px; cursor: default; transition: background 0.15s ease;" style-hover="background: #101623; color: #c3cad8;"><span style="color: #ffb072;">{{ verdictCount }}</span> verdicts</span>
+      </div>
+    </sc-if>
+    <sc-if value="{{ isLoading }}">
+      <div style="display: flex; gap: 20px;">
+        <div class="skel" style="width: 96px; height: 12px; border-radius: 3px; background: #1a2130;"></div>
+        <div class="skel" style="width: 72px; height: 12px; border-radius: 3px; background: #1a2130;"></div>
+        <div class="skel" style="width: 64px; height: 12px; border-radius: 3px; background: #1a2130;"></div>
+      </div>
+    </sc-if>
+
+    <div style="display: flex; gap: 6px; align-items: center; margin-left: 18px;">
+      <span style="width: 30px; height: 30px; border-radius: 6px; display: flex; align-items: center; justify-content: center; cursor: pointer; transition: background 0.15s ease;" style-hover="background: #141b2b;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#7f8ba0" stroke-width="1.6"><path d="M4 6h16M4 12h16M4 18h10"></path></svg></span>
+      <span style="width: 30px; height: 30px; border-radius: 6px; display: flex; align-items: center; justify-content: center; cursor: pointer; transition: background 0.15s ease;" style-hover="background: #141b2b;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#7f8ba0" stroke-width="1.6"><circle cx="12" cy="8" r="4"></circle><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"></path></svg></span>
+    </div>
+  </div>
+
+  <!-- Degraded banners -->
+  <sc-if value="{{ isReconnect }}">
+    <div class="rise" style="display: flex; align-items: center; gap: 12px; padding: 10px 24px; background: #1c1608; border-bottom: 1px solid #3a2f14; flex-shrink: 0;">
+      <svg class="blink" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#e8c96a" stroke-width="1.8"><path d="M4 12a8 8 0 0 1 13-6M20 12a8 8 0 0 1-13 6"></path><path d="M17 3v3h-3M7 21v-3h3"></path></svg>
+      <span style="font-size: 13px; color: #f0dfae;">Live feed reconnecting. Showing the last known state from <span class="mono">14:11</span> — findings after that are not displayed yet.</span>
+      <span class="mono" style="font-size: 11px; color: #a89464;">retry in 4 s · attempt 3 of 10</span>
+      <div style="flex-grow: 1;"></div>
+      <span onClick="{{ retry }}" style="padding: 5px 10px; border-radius: 5px; border: 1px solid #3a2f14; font-size: 12px; color: #f0dfae; cursor: pointer; transition: background 0.15s ease;" style-hover="background: #2a2210;">Retry now</span>
+    </div>
+  </sc-if>
+  <sc-if value="{{ isStale }}">
+    <div class="rise" style="display: flex; align-items: center; gap: 12px; padding: 10px 24px; background: #1c1608; border-bottom: 1px solid #3a2f14; flex-shrink: 0;">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#e8c96a" stroke-width="1.8"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
+      <span style="font-size: 13px; color: #f0dfae;">The orchestrator has not reported in <span class="mono">47 min</span>. Orbits are still collecting, but nothing is being correlated — verdicts below may be incomplete.</span>
+      <div style="flex-grow: 1;"></div>
+      <span style="padding: 5px 10px; border-radius: 5px; background: #3a2f14; font-size: 12px; color: #f7ecc9; cursor: pointer; transition: background 0.15s ease;" style-hover="background: #4a3c19;">Investigate orchestrator</span>
+    </div>
+  </sc-if>
+
+  <div style="display: flex; flex-grow: 1; min-height: 0;">
+
+    <!-- Side nav -->
+    <div style="width: 56px; border-right: 1px solid #1a2130; display: flex; flex-direction: column; align-items: center; gap: 6px; padding-top: 14px; flex-shrink: 0;">
+      <div style="width: 40px; height: 40px; border-radius: 8px; background: #141b2b; display: flex; align-items: center; justify-content: center; cursor: pointer; position: relative;"><span style="position: absolute; left: -14px; top: 10px; width: 2px; height: 20px; border-radius: 2px; background: #8fd3ff;"></span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#8fd3ff" stroke-width="1.6"><circle cx="12" cy="12" r="2.5"></circle><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"></circle></svg></div>
+      <div style="width: 40px; height: 40px; border-radius: 8px; display: flex; align-items: center; justify-content: center; cursor: pointer; transition: background 0.15s ease;" style-hover="background: #101623;"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5b6578" stroke-width="1.6"><path d="M4 5h16v14H4z"></path><path d="M8 10h8M8 14h5"></path></svg></div>
+      <div style="width: 40px; height: 40px; border-radius: 8px; display: flex; align-items: center; justify-content: center; cursor: pointer; transition: background 0.15s ease;" style-hover="background: #101623;"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5b6578" stroke-width="1.6"><path d="M4 19V9M10 19V5M16 19v-8M22 19H2"></path></svg></div>
+      <div style="width: 40px; height: 40px; border-radius: 8px; display: flex; align-items: center; justify-content: center; cursor: pointer; transition: background 0.15s ease;" style-hover="background: #101623;"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5b6578" stroke-width="1.6"><path d="M6 3h9l5 5v13H6z"></path><path d="M14 3v6h6"></path></svg></div>
+      <div style="flex-grow: 1;"></div>
+      <div style="width: 40px; height: 40px; border-radius: 8px; display: flex; align-items: center; justify-content: center; margin-bottom: 10px; cursor: pointer; transition: background 0.15s ease;" style-hover="background: #101623;"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5b6578" stroke-width="1.6"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></div>
+    </div>
+
+    <!-- Orbital canvas -->
+    <div style="flex-grow: 1; position: relative; display: flex; flex-direction: column; min-width: 0;">
+      <div style="display: flex; align-items: center; gap: 16px; padding: 14px 24px 0 24px;">
+        <span style="font-size: 12px; letter-spacing: 0.14em; color: #5b6578;">ORBITAL VIEW</span>
+        <div style="display: flex; gap: 6px;">
+          <span onClick="{{ setRangeLive }}" style="{{ pillLive }}" style-hover="color: #eef2f8;">Live</span>
+          <span onClick="{{ setRangeDay }}" style="{{ pillDay }}" style-hover="color: #eef2f8;">Last 24 h</span>
+          <span onClick="{{ setRangeWeek }}" style="{{ pillWeek }}" style-hover="color: #eef2f8;">Week</span>
+        </div>
+        <div style="flex-grow: 1;"></div>
+        <span class="mono" style="font-size: 11px; color: #465061;">1 of 4 orbits built · read-only · click an orbit</span>
+      </div>
+
+      <sc-if value="{{ isError }}">
+        <div class="rise" style="flex-grow: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 0 40px;">
+          <svg class="drift" width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#ff8a5b" stroke-width="1.4"><circle cx="12" cy="12" r="3.2"></circle><ellipse cx="12" cy="12" rx="10" ry="4.2" transform="rotate(-25 12 12)" stroke-dasharray="3 4"></ellipse><path d="M3 21L21 3"></path></svg>
+          <div style="font-size: 19px; color: #eef2f8;">Orbital server unreachable</div>
+          <div style="font-size: 13.5px; color: #9fb3c8; line-height: 1.55; max-width: 520px; text-align: center;">The console cannot reach <span class="mono" style="color: #c3cad8;">orbital-api.prod-eu-west</span>. Orbits are read-only and keep observing the cluster; nothing has stopped, but no findings can be shown until the connection returns.</div>
+          <div class="mono" style="display: grid; grid-template-columns: auto auto; gap: 4px 14px; font-size: 11px; color: #5b6578; padding: 12px 16px; border: 1px solid #1a2130; border-radius: 8px; background: #0b0f18;">
+            <span>last successful poll</span><span style="color: #9fb3c8;">14:06:22 · 9 min ago</span>
+            <span>error</span><span style="color: #ffb072;">ETIMEDOUT after 10 s · 3 attempts</span>
+            <span>request id</span><span style="color: #9fb3c8;">req_8f21c04a</span>
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <span onClick="{{ retry }}" style="padding: 9px 14px; border-radius: 6px; background: #1a2130; font-size: 13px; color: #eef2f8; cursor: pointer; transition: background 0.15s ease;" style-hover="background: #232d40;">Retry</span>
+            <span style="padding: 9px 14px; border-radius: 6px; border: 1px solid #222b3d; font-size: 13px; color: #9fb3c8; cursor: pointer; transition: border-color 0.15s ease;" style-hover="border-color: #33405c; color: #d6dbe6;">View last cached verdicts</span>
+          </div>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{ isLoading }}">
+        <div style="flex-grow: 1; position: relative; display: flex; align-items: center; justify-content: center;">
+          <svg viewBox="0 0 800 700" width="100%" height="100%" style="display: block;">
+            <ellipse cx="400" cy="350" rx="150" ry="150" fill="none" stroke="#141b2b" stroke-width="1"></ellipse>
+            <ellipse cx="400" cy="350" rx="205" ry="205" fill="none" stroke="#141b2b" stroke-width="1" stroke-dasharray="2 6"></ellipse>
+            <ellipse cx="400" cy="350" rx="260" ry="260" fill="none" stroke="#141b2b" stroke-width="1"></ellipse>
+            <ellipse cx="400" cy="350" rx="315" ry="315" fill="none" stroke="#141b2b" stroke-width="1" stroke-dasharray="2 6"></ellipse>
+            <circle class="skel" cx="400" cy="350" r="112" fill="#0b1020" stroke="#1a2130" stroke-width="1"></circle>
+            <g class="sweep"><line x1="400" y1="350" x2="400" y2="35" stroke="#8fd3ff" stroke-width="1" opacity="0.5"></line></g>
+            <text x="400" y="500" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="11" fill="#5b6578">indexing 24 h of events · 312 pods</text>
+          </svg>
+          <div style="position: absolute; bottom: 90px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 8px;">
+            <div style="font-size: 15px; color: #c3cad8;">Loading cluster state</div>
+            <div style="width: 260px; height: 3px; border-radius: 2px; background: #141b2b; overflow: hidden;"><div class="skel" style="width: 62%; height: 3px; background: #8fd3ff;"></div></div>
+            <div class="mono" style="font-size: 11px; color: #5b6578;">topology loaded · orbit findings 62% · verdicts pending</div>
+          </div>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{ showCanvas }}" hint-placeholder-val="{{ true }}">
+      <svg viewBox="0 0 800 700" width="100%" height="100%" style="flex-grow: 1; display: block;">
+        <defs>
+          <radialGradient id="core" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#1c2a45"></stop><stop offset="100%" stop-color="#0b1020"></stop></radialGradient>
+          <filter id="glow"><feGaussianBlur stdDeviation="3" result="b"></feGaussianBlur><feMerge><feMergeNode in="b"></feMergeNode><feMergeNode in="SourceGraphic"></feMergeNode></feMerge></filter>
+        </defs>
+
+        <g class="ring1"><ellipse cx="400" cy="350" rx="150" ry="150" fill="none" stroke="#223049" stroke-width="1"></ellipse><circle cx="550" cy="350" r="2" fill="#3b4a66"></circle><circle cx="294" cy="456" r="2" fill="#3b4a66"></circle><circle cx="260" cy="300" r="2" fill="#3b4a66"></circle></g>
+        <g class="ring2"><ellipse cx="400" cy="350" rx="205" ry="205" fill="none" stroke="#223049" stroke-width="1" stroke-dasharray="2 6"></ellipse><circle cx="605" cy="350" r="2" fill="#3b4a66"></circle><circle cx="255" cy="209" r="2" fill="#3b4a66"></circle><circle cx="400" cy="555" r="2" fill="#3b4a66"></circle><circle cx="230" cy="420" r="2" fill="#3b4a66"></circle></g>
+        <g class="ring3"><ellipse cx="400" cy="350" rx="260" ry="260" fill="none" stroke="#223049" stroke-width="1"></ellipse><circle cx="660" cy="350" r="2" fill="#3b4a66"></circle><circle cx="216" cy="166" r="2" fill="#3b4a66"></circle><circle cx="520" cy="580" r="2" fill="#3b4a66"></circle></g>
+        <g class="ring4"><ellipse cx="400" cy="350" rx="315" ry="315" fill="none" stroke="#223049" stroke-width="1" stroke-dasharray="2 6"></ellipse><circle cx="715" cy="350" r="2" fill="#3b4a66"></circle><circle cx="180" cy="130" r="2" fill="#3b4a66"></circle><circle cx="400" cy="665" r="2" fill="#3b4a66"></circle></g>
+
+        <!-- Core -->
+        <circle cx="400" cy="350" r="112" fill="url(#core)" stroke="#2a3a5c" stroke-width="1"></circle>
+        <g fill="#2f4066">
+          <rect x="352" y="302" width="18" height="18" rx="3"></rect><rect x="376" y="302" width="18" height="18" rx="3"></rect><rect x="400" y="302" width="18" height="18" rx="3"></rect><rect x="424" y="302" width="18" height="18" rx="3"></rect>
+          <rect x="352" y="326" width="18" height="18" rx="3"></rect><rect x="376" y="326" width="18" height="18" rx="3"></rect><rect x="400" y="326" width="18" height="18" rx="3"></rect>
+          <rect x="352" y="350" width="18" height="18" rx="3"></rect><rect x="376" y="350" width="18" height="18" rx="3"></rect><rect x="400" y="350" width="18" height="18" rx="3"></rect><rect x="424" y="350" width="18" height="18" rx="3"></rect>
+          <rect x="352" y="374" width="18" height="18" rx="3"></rect><rect x="376" y="374" width="18" height="18" rx="3"></rect><rect x="400" y="374" width="18" height="18" rx="3"></rect><rect x="424" y="374" width="18" height="18" rx="3"></rect>
+        </g>
+        <sc-if value="{{ hasFinding }}" hint-placeholder-val="{{ true }}">
+          <g><line class="flow" x1="430" y1="322" x2="551" y2="238" stroke="#ff8a5b" stroke-width="1.2" opacity="0.9"></line>
+          <rect x="424" y="326" width="18" height="18" rx="3" fill="#ff8a5b" filter="url(#glow)" class="blink"></rect></g>
+        </sc-if>
+        <sc-if value="{{ isEmpty }}">
+          <rect x="424" y="326" width="18" height="18" rx="3" fill="#2f4066"></rect>
+        </sc-if>
+        <text x="400" y="418" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="11" fill="#7f8ba0">prod-eu-west</text>
+        <text x="400" y="434" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="10" fill="#5b6578">namespaces: prod · payments · data</text>
+
+        <!-- Workloads orbit: the one real orbit in v1 -->
+        <sc-if value="{{ hasFinding }}" hint-placeholder-val="{{ true }}">
+        <g transform="translate(551 238)" onClick="{{ pickWorkloads }}" style="cursor: pointer;">
+          <circle r="44" fill="transparent"></circle>
+          <circle class="halo" r="26" fill="none" stroke="#ff8a5b" stroke-width="1"></circle>
+          <circle r="26" fill="#0e1424" stroke="#ff8a5b" stroke-width="1.5" style="transition: stroke 0.15s ease, fill 0.15s ease;" style-hover="stroke: #ffcaa8; fill: #16202f;"></circle>
+          <svg x="-11" y="-11" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ff8a5b" stroke-width="1.7"><path d="M4 7l8-4 8 4v10l-8 4-8-4z"></path><path d="M4 7l8 4 8-4M12 11v10"></path></svg>
+          <text x="38" y="-32" font-family="Space Grotesk, Arial, sans-serif" font-size="14" font-weight="500" fill="#eef2f8">Workloads</text>
+          <text x="38" y="-16" font-family="IBM Plex Mono, Menlo, monospace" font-size="10" fill="#5ee3a1">live · 312 pods watched</text>
+          <text x="38" y="-1" font-family="IBM Plex Mono, Menlo, monospace" font-size="10" fill="#ff8a5b">3 findings · 1 correlated</text>
+        </g>
+        </sc-if>
+        <sc-if value="{{ isEmpty }}">
+        <g transform="translate(551 238)" onClick="{{ pickWorkloads }}" style="cursor: pointer;">
+          <circle r="44" fill="transparent"></circle>
+          <circle r="26" fill="#0e1424" stroke="#5ee3a1" stroke-width="1.5" style="transition: stroke 0.15s ease, fill 0.15s ease;" style-hover="stroke: #a6f2cd; fill: #16202f;"></circle>
+          <svg x="-11" y="-11" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#5ee3a1" stroke-width="1.7"><path d="M4 7l8-4 8 4v10l-8 4-8-4z"></path><path d="M4 7l8 4 8-4M12 11v10"></path></svg>
+          <text x="38" y="-24" font-family="Space Grotesk, Arial, sans-serif" font-size="14" font-weight="500" fill="#eef2f8">Workloads</text>
+          <text x="38" y="-8" font-family="IBM Plex Mono, Menlo, monospace" font-size="10" fill="#5ee3a1">live · no open findings</text>
+        </g>
+        </sc-if>
+
+        <!-- Unbuilt orbits -->
+        <g transform="translate(246 200)" onClick="{{ pickIdentity }}" style="cursor: pointer;">
+          <circle r="40" fill="transparent"></circle>
+          <circle r="22" fill="#080b12" stroke="#243049" stroke-width="1" stroke-dasharray="3 4" style="transition: stroke 0.15s ease;" style-hover="stroke: #3f5378;"></circle>
+          <svg x="-10" y="-10" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#3b4a66" stroke-width="1.6"><circle cx="12" cy="8" r="4"></circle><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"></path></svg>
+          <text x="-34" y="-24" text-anchor="end" font-family="Space Grotesk, Arial, sans-serif" font-size="13" fill="#9fb3c8">Identity</text>
+          <text x="-34" y="-9" text-anchor="end" font-family="IBM Plex Mono, Menlo, monospace" font-size="10" fill="#7f8ba0">not built · after v1</text>
+        </g>
+        <g transform="translate(400 560)" onClick="{{ pickNetwork }}" style="cursor: pointer;">
+          <circle r="40" fill="transparent"></circle>
+          <circle r="22" fill="#080b12" stroke="#243049" stroke-width="1" stroke-dasharray="3 4" style="transition: stroke 0.15s ease;" style-hover="stroke: #3f5378;"></circle>
+          <svg x="-10" y="-10" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#3b4a66" stroke-width="1.6"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"></path></svg>
+          <text x="34" y="0" font-family="Space Grotesk, Arial, sans-serif" font-size="13" fill="#9fb3c8">Network</text>
+          <text x="34" y="15" font-family="IBM Plex Mono, Menlo, monospace" font-size="10" fill="#7f8ba0">not built · after v1</text>
+        </g>
+        <g transform="translate(608 505)" onClick="{{ pickPosture }}" style="cursor: pointer;">
+          <circle r="40" fill="transparent"></circle>
+          <circle r="22" fill="#080b12" stroke="#243049" stroke-width="1" stroke-dasharray="3 4" style="transition: stroke 0.15s ease;" style-hover="stroke: #3f5378;"></circle>
+          <svg x="-10" y="-10" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#3b4a66" stroke-width="1.6"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"></path><path d="M9 12l2 2 4-4"></path></svg>
+          <text x="34" y="0" font-family="Space Grotesk, Arial, sans-serif" font-size="13" fill="#9fb3c8">Posture</text>
+          <text x="34" y="15" font-family="IBM Plex Mono, Menlo, monospace" font-size="10" fill="#7f8ba0">not built · after v1</text>
+        </g>
+
+        <!-- Orchestrator badge -->
+        <sc-if value="{{ orchOk }}" hint-placeholder-val="{{ true }}">
+        <g transform="translate(150 610)" style="cursor: pointer;">
+          <rect x="0" y="0" width="240" height="46" rx="6" fill="#0e1424" stroke="#222b3d" style="transition: stroke 0.15s ease;" style-hover="stroke: #33405c;"></rect>
+          <circle cx="20" cy="23" r="5" fill="#8fd3ff" filter="url(#glow)" class="blink"></circle>
+          <text x="36" y="20" font-family="Space Grotesk, Arial, sans-serif" font-size="12" font-weight="500" fill="#eef2f8">Orchestrator</text>
+          <text x="36" y="35" font-family="IBM Plex Mono, Menlo, monospace" font-size="10" fill="#7f8ba0">correlating 3 findings · reported 14 s ago</text>
+        </g>
+        </sc-if>
+        <sc-if value="{{ isEmpty }}">
+        <g transform="translate(150 610)" style="cursor: pointer;">
+          <rect x="0" y="0" width="240" height="46" rx="6" fill="#0e1424" stroke="#222b3d" style="transition: stroke 0.15s ease;" style-hover="stroke: #33405c;"></rect>
+          <circle cx="20" cy="23" r="5" fill="#5ee3a1"></circle>
+          <text x="36" y="20" font-family="Space Grotesk, Arial, sans-serif" font-size="12" font-weight="500" fill="#eef2f8">Orchestrator</text>
+          <text x="36" y="35" font-family="IBM Plex Mono, Menlo, monospace" font-size="10" fill="#7f8ba0">idle · nothing to correlate · reported 8 s ago</text>
+        </g>
+        </sc-if>
+        <sc-if value="{{ isStale }}">
+        <g transform="translate(150 610)" style="cursor: pointer;">
+          <rect x="0" y="0" width="240" height="46" rx="6" fill="#1c1608" stroke="#3a2f14" style="transition: stroke 0.15s ease;" style-hover="stroke: #5c4a1f;"></rect>
+          <circle cx="20" cy="23" r="5" fill="#e8c96a" class="blink"></circle>
+          <text x="36" y="20" font-family="Space Grotesk, Arial, sans-serif" font-size="12" font-weight="500" fill="#f7ecc9">Orchestrator stale</text>
+          <text x="36" y="35" font-family="IBM Plex Mono, Menlo, monospace" font-size="10" fill="#a89464">no report in 47 min · investigate</text>
+        </g>
+        </sc-if>
+      </svg>
+      </sc-if>
+
+      <!-- Orbit popover -->
+      <sc-if value="{{ orbitWorkloads }}">
+        <div class="pop" style="position: absolute; right: 24px; top: 52px; width: 320px; background: #0b0f18; border: 1px solid #33405c; border-radius: 10px; box-shadow: 0 20px 50px rgba(0,0,0,0.65); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; z-index: 20;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ff8a5b" stroke-width="1.7"><path d="M4 7l8-4 8 4v10l-8 4-8-4z"></path><path d="M4 7l8 4 8-4M12 11v10"></path></svg>
+            <span style="font-size: 14px; color: #eef2f8;">Workloads orbit</span>
+            <span class="mono" style="font-size: 10.5px; padding: 1px 7px; border-radius: 4px; background: #10231a; color: #5ee3a1;">live</span>
+            <span onClick="{{ closeMenus }}" style="margin-left: auto; color: #5b6578; cursor: pointer; font-size: 14px; line-height: 1;" style-hover="color: #d6dbe6;">×</span>
+          </div>
+          <div style="font-size: 12.5px; color: #9fb3c8; line-height: 1.5;">Watches process execution, image provenance and container resource behaviour. Read-only: it observes and reports, it never changes the cluster.</div>
+          <div class="mono" style="display: grid; grid-template-columns: auto auto; gap: 4px 12px; font-size: 11px; color: #5b6578;">
+            <span>watching</span><span style="color: #9fb3c8;">312 pods · 3 namespaces</span>
+            <span>signals</span><span style="color: #9fb3c8;">exec · process · image · cgroup</span>
+            <span>findings 24 h</span><span style="color: #ffb072;">3 · 1 correlated</span>
+            <span>cost 24 h</span><span style="color: #9fb3c8;">€4.12</span>
+          </div>
+          <a href="Verdict.dc.html" style="font-size: 12px; color: #8fd3ff; text-decoration: none;">Open the correlated verdict →</a>
+        </div>
+      </sc-if>
+      <sc-if value="{{ orbitUnbuilt }}">
+        <div class="pop" style="position: absolute; right: 24px; top: 52px; width: 320px; background: #0b0f18; border: 1px dashed #33405c; border-radius: 10px; box-shadow: 0 20px 50px rgba(0,0,0,0.65); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; z-index: 20;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span style="font-size: 14px; color: #eef2f8;">{{ orbitName }} orbit</span>
+            <span class="mono" style="font-size: 10.5px; padding: 1px 7px; border-radius: 4px; border: 1px solid #33405c; color: #9fb3c8;">not built</span>
+            <span onClick="{{ closeMenus }}" style="margin-left: auto; color: #5b6578; cursor: pointer; font-size: 14px; line-height: 1;" style-hover="color: #d6dbe6;">×</span>
+          </div>
+          <div style="font-size: 12.5px; color: #9fb3c8; line-height: 1.5;">{{ orbitBlurb }}</div>
+          <div class="mono" style="font-size: 11px; color: #7f8ba0; line-height: 1.5;">Until it ships, anything only this orbit could see is a gap — verdicts say so explicitly instead of implying coverage.</div>
+          <span style="font-size: 12px; color: #8fd3ff; cursor: pointer;" style-hover="color: #c2e7ff;">Notify me when it ships</span>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{ showLegend }}" hint-placeholder-val="{{ true }}">
+      <div class="mono" style="position: absolute; left: 24px; bottom: 16px; display: flex; gap: 10px; font-size: 11px; color: #5b6578;">
+        <span style="padding: 4px 8px; border-radius: 5px; cursor: default; transition: background 0.15s ease;" style-hover="background: #101623;">local triage <span style="color: #9fb3c8;">1,184,210</span> dismissed</span>
+        <span style="padding: 4px 8px; border-radius: 5px; cursor: default; transition: background 0.15s ease;" style-hover="background: #101623;">escalated to LLM <span style="color: #9fb3c8;">38</span></span>
+        <span style="padding: 4px 8px; border-radius: 5px; cursor: default; transition: background 0.15s ease;" style-hover="background: #101623;">24 h cost <span style="color: #9fb3c8;">€4.12</span></span>
+      </div>
+      </sc-if>
+    </div>
+
+    <!-- Right rail -->
+    <div style="width: 420px; flex-shrink: 0; border-left: 1px solid #1a2130; display: flex; flex-direction: column; background: rgba(9,12,19,0.85);">
+
+      <sc-if value="{{ hasFinding }}" hint-placeholder-val="{{ true }}">
+      <div style="display: flex; flex-direction: column; gap: 10px; padding: 16px 20px 12px 20px; border-bottom: 1px solid #1a2130;">
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <span style="font-size: 12px; letter-spacing: 0.14em; color: #5b6578;">VERDICTS</span>
+          <span class="mono" style="font-size: 11px; padding: 1px 7px; border-radius: 999px; background: #2b1a14; color: #ffb072;">1 high</span>
+          <span class="mono" style="font-size: 11px; padding: 1px 7px; border-radius: 999px; background: #141b2b; color: #9fb3c8;">2 medium</span>
+          <span class="mono" style="font-size: 11px; color: #465061; margin-left: auto;">24 h</span>
+        </div>
+        <div style="display: flex; gap: 6px;">
+          <span onClick="{{ filterAll }}" style="{{ chipAll }}" style-hover="color: #eef2f8;">All</span>
+          <span onClick="{{ filterHigh }}" style="{{ chipHigh }}" style-hover="color: #eef2f8;">High</span>
+          <span onClick="{{ filterMedium }}" style="{{ chipMedium }}" style-hover="color: #eef2f8;">Medium</span>
+        </div>
+      </div>
+
+      <div style="display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; overflow: hidden;">
+        <sc-if value="{{ isReconnect }}">
+          <div class="mono" style="display: flex; align-items: center; gap: 8px; font-size: 11px; color: #a89464; padding: 8px 10px; border: 1px dashed #3a2f14; border-radius: 6px;">
+            <span class="blink" style="width: 6px; height: 6px; border-radius: 50%; background: #e8c96a;"></span>
+            snapshot from 14:11 · list may be behind
+          </div>
+        </sc-if>
+
+        <sc-if value="{{ showHigh }}" hint-placeholder-val="{{ true }}">
+        <div class="rise" style="border: 1px solid #3a2a22; background: #0f1119; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;" style-hover="border-color: #5c4132; transform: translateY(-1px); box-shadow: 0 12px 28px rgba(0,0,0,0.45);">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="blink" style="width: 8px; height: 8px; border-radius: 50%; background: #ff8a5b; display: inline-block;"></span>
+            <span class="mono" style="font-size: 11px; color: #ffb072;">HIGH · confidence 0.86</span>
+            <span class="mono" style="font-size: 11px; color: #5b6578; margin-left: auto;">VRD-0142 · 6 min ago</span>
+          </div>
+          <div style="font-size: 15px; font-weight: 500; color: #eef2f8; line-height: 1.35;">Unknown mining binary running in pod <span class="mono" style="color: #8fd3ff;">payments-api-7d9f</span> in <span class="mono">prod</span></div>
+
+          <div style="font-size: 11px; letter-spacing: 0.12em; color: #5b6578; margin-top: 4px;">TIMELINE</div>
+          <div class="mono" style="display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; color: #c3cad8; line-height: 1.4;">
+            <div style="display: flex; gap: 10px; padding: 4px 6px; margin: 0 -6px; border-radius: 4px; transition: background 0.15s ease;" style-hover="background: #151a26;"><span style="color: #5b6578;">14:02</span><span><span style="color: #ff8a5b;">Workloads</span> · interactive exec into the pod, first in prod for this user in 90 days</span></div>
+            <div style="display: flex; gap: 10px; padding: 4px 6px; margin: 0 -6px; border-radius: 4px; transition: background 0.15s ease;" style-hover="background: #151a26;"><span style="color: #5b6578;">14:04</span><span><span style="color: #ff8a5b;">Workloads</span> · process /tmp/.x/kdevtmpfsi not present in the signed image</span></div>
+            <div style="display: flex; gap: 10px; padding: 4px 6px; margin: 0 -6px; border-radius: 4px; transition: background 0.15s ease;" style-hover="background: #151a26;"><span style="color: #5b6578;">14:05</span><span><span style="color: #ff8a5b;">Workloads</span> · same binary spawns 8 threads pinned at 780% CPU</span></div>
+          </div>
+
+          <div style="font-size: 11px; letter-spacing: 0.12em; color: #5b6578; margin-top: 4px;">CHECKED AND RULED OUT</div>
+          <div style="font-size: 12.5px; color: #9fb3c8; line-height: 1.45;">Image is signed and matches this morning's deployment. No rollout or CronJob at this hour. No change in Git. Not a debug sidecar.</div>
+
+          <div style="font-size: 11px; letter-spacing: 0.12em; color: #5b6578; margin-top: 4px;">RECOMMENDATION</div>
+          <div style="font-size: 12.5px; color: #d6dbe6; line-height: 1.45;">Capture the pod's filesystem, then delete it and let the Deployment replace it. Rotate the <span class="mono">payments-api</span> token.</div>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="mono" style="font-size: 10.5px; padding: 2px 7px; border-radius: 4px; background: #1c1608; color: #e8c96a;">partially reversible</span>
+            <span class="mono" style="font-size: 10.5px; padding: 2px 7px; border-radius: 4px; border: 1px solid #222b3d; color: #9fb3c8;">2 manifests attached</span>
+          </div>
+
+          <div style="display: flex; gap: 8px; margin-top: 6px;">
+            <a href="Verdict.dc.html" style="padding: 8px 12px; border-radius: 6px; background: #1a2130; font-size: 12px; color: #eef2f8; text-decoration: none; transition: background 0.15s ease;" style-hover="background: #26314a;">Open verdict</a>
+            <span onClick="{{ review }}" style="padding: 8px 12px; border-radius: 6px; border: 1px solid #222b3d; font-size: 12px; color: #9fb3c8; cursor: pointer; transition: border-color 0.15s ease, color 0.15s ease;" style-hover="border-color: #33405c; color: #eef2f8;">{{ reviewLabel }}</span>
+          </div>
+        </div>
+        </sc-if>
+
+        <sc-if value="{{ showMedium }}" hint-placeholder-val="{{ true }}">
+        <div class="rise2" style="border: 1px solid #1a2130; border-radius: 8px; padding: 12px 16px; display: flex; align-items: center; gap: 10px; cursor: pointer; transition: border-color 0.18s ease, transform 0.18s ease, background 0.18s ease;" style-hover="border-color: #2c3a55; background: #0d121d; transform: translateY(-1px);">
+          <span style="width: 8px; height: 8px; border-radius: 50%; background: #e8c96a; display: inline-block;"></span>
+          <div style="display: flex; flex-direction: column; gap: 2px; flex-grow: 1;">
+            <span style="font-size: 13px; color: #d6dbe6;">Container running as root with a writable <span class="mono">/tmp</span> in <span class="mono">prod</span></span>
+            <span class="mono" style="font-size: 11px; color: #5b6578;">VRD-0141 · Workloads · MEDIUM · 3 h ago</span>
+          </div>
+          <span style="color: #5b6578; font-size: 15px;">›</span>
+        </div>
+        <div class="rise3" style="border: 1px solid #1a2130; border-radius: 8px; padding: 12px 16px; display: flex; align-items: center; gap: 10px; cursor: pointer; transition: border-color 0.18s ease, transform 0.18s ease, background 0.18s ease;" style-hover="border-color: #2c3a55; background: #0d121d; transform: translateY(-1px);">
+          <span style="width: 8px; height: 8px; border-radius: 50%; background: #e8c96a; display: inline-block;"></span>
+          <div style="display: flex; flex-direction: column; gap: 2px; flex-grow: 1;">
+            <span style="font-size: 13px; color: #d6dbe6;">Unsigned image deployed to <span class="mono">data/ingest</span></span>
+            <span class="mono" style="font-size: 11px; color: #5b6578;">VRD-0139 · Workloads · MEDIUM · 19 h ago</span>
+          </div>
+          <span style="color: #5b6578; font-size: 15px;">›</span>
+        </div>
+        </sc-if>
+      </div>
+
+      <div style="flex-grow: 1;"></div>
+
+      <div style="margin: 0 16px 16px 16px; border: 1px solid #1a2130; border-radius: 8px; padding: 12px 16px; display: flex; align-items: center; gap: 12px; background: #0b0f18; cursor: pointer; transition: border-color 0.18s ease, background 0.18s ease;" style-hover="border-color: #2c3a55; background: #0e141f;">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5ee3a1" stroke-width="1.6"><path d="M6 3h9l5 5v13H6z"></path><path d="M14 3v6h6M9 14l2 2 4-4"></path></svg>
+        <div style="display: flex; flex-direction: column; gap: 2px; flex-grow: 1;">
+          <span style="font-size: 13px; color: #d6dbe6;">Weekly report ready</span>
+          <span class="mono" style="font-size: 11px; color: #5b6578;">7 verdicts · 0 critical · 1 orbit live</span>
+        </div>
+        <span style="font-size: 12px; color: #8fd3ff;">Open</span>
+      </div>
+      </sc-if>
+
+      <!-- Empty state -->
+      <sc-if value="{{ isEmpty }}">
+        <div style="display: flex; align-items: center; gap: 10px; padding: 16px 20px 12px 20px; border-bottom: 1px solid #1a2130;">
+          <span style="font-size: 12px; letter-spacing: 0.14em; color: #5b6578;">VERDICTS</span>
+          <span class="mono" style="font-size: 11px; padding: 1px 7px; border-radius: 999px; background: #10231a; color: #5ee3a1;">0 open</span>
+          <span class="mono" style="font-size: 11px; color: #465061; margin-left: auto;">24 h</span>
+        </div>
+        <div class="rise" style="display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 60px 28px 0 28px; text-align: center;">
+          <svg class="drift" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#5ee3a1" stroke-width="1.3"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"></path><path d="M9 12l2 2 4-4"></path></svg>
+          <div style="font-size: 16px; color: #eef2f8;">Nothing needs your attention</div>
+          <div style="font-size: 13px; color: #9fb3c8; line-height: 1.55;">The Workloads orbit reviewed <span class="mono" style="color: #c3cad8;">1.2M</span> events in the last 24 h and closed everything without a verdict. Last verdict was 6 days ago.</div>
+          <div class="mono" style="display: grid; grid-template-columns: auto auto; gap: 5px 14px; font-size: 11px; color: #5b6578; text-align: left; padding: 12px 14px; border: 1px solid #1a2130; border-radius: 8px; background: #0b0f18; width: 100%; box-sizing: border-box;">
+            <span>dismissed locally</span><span style="color: #9fb3c8;">1,199,986</span>
+            <span>escalated to LLM</span><span style="color: #9fb3c8;">14</span>
+            <span>verdicts issued</span><span style="color: #9fb3c8;">0</span>
+            <span>24 h cost</span><span style="color: #9fb3c8;">€1.08</span>
+          </div>
+          <span style="font-size: 12px; color: #8fd3ff; cursor: pointer;" style-hover="color: #c2e7ff;">View the 14 investigations that closed clean</span>
+        </div>
+        <div style="flex-grow: 1;"></div>
+        <div style="margin: 0 16px 16px 16px; border: 1px dashed #1a2130; border-radius: 8px; padding: 12px 16px; display: flex; flex-direction: column; gap: 4px;">
+          <span style="font-size: 12.5px; color: #9fb3c8;">Coverage is one orbit deep</span>
+          <span class="mono" style="font-size: 11px; color: #5b6578; line-height: 1.5;">Identity, Network and Posture are not built yet — a clean Workloads result does not mean the cluster is clean.</span>
+        </div>
+      </sc-if>
+
+      <!-- Loading skeleton rail -->
+      <sc-if value="{{ isLoading }}">
+        <div style="display: flex; align-items: center; gap: 10px; padding: 16px 20px 12px 20px; border-bottom: 1px solid #1a2130;">
+          <span style="font-size: 12px; letter-spacing: 0.14em; color: #5b6578;">VERDICTS</span>
+          <div class="skel" style="width: 54px; height: 14px; border-radius: 999px; background: #1a2130;"></div>
+          <div class="skel" style="width: 66px; height: 14px; border-radius: 999px; background: #1a2130;"></div>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 10px; padding: 14px 16px;">
+          <div style="border: 1px solid #1a2130; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;">
+            <div class="skel" style="width: 60%; height: 11px; border-radius: 3px; background: #1a2130;"></div>
+            <div class="skel" style="width: 92%; height: 15px; border-radius: 3px; background: #1a2130;"></div>
+            <div class="skel" style="width: 74%; height: 15px; border-radius: 3px; background: #1a2130;"></div>
+            <div style="height: 6px;"></div>
+            <div class="skel" style="width: 100%; height: 10px; border-radius: 3px; background: #141b2b;"></div>
+            <div class="skel" style="width: 88%; height: 10px; border-radius: 3px; background: #141b2b;"></div>
+            <div class="skel" style="width: 66%; height: 10px; border-radius: 3px; background: #141b2b;"></div>
+          </div>
+          <div style="border: 1px solid #1a2130; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px;">
+            <div class="skel" style="width: 80%; height: 12px; border-radius: 3px; background: #1a2130;"></div>
+            <div class="skel" style="width: 46%; height: 10px; border-radius: 3px; background: #141b2b;"></div>
+          </div>
+          <div style="border: 1px solid #1a2130; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px;">
+            <div class="skel" style="width: 70%; height: 12px; border-radius: 3px; background: #1a2130;"></div>
+            <div class="skel" style="width: 40%; height: 10px; border-radius: 3px; background: #141b2b;"></div>
+          </div>
+        </div>
+      </sc-if>
+
+      <!-- Error rail -->
+      <sc-if value="{{ isError }}">
+        <div style="display: flex; align-items: center; gap: 10px; padding: 16px 20px 12px 20px; border-bottom: 1px solid #1a2130;">
+          <span style="font-size: 12px; letter-spacing: 0.14em; color: #5b6578;">VERDICTS</span>
+          <span class="mono" style="font-size: 11px; padding: 1px 7px; border-radius: 999px; background: #2b1a14; color: #ffb072;">unavailable</span>
+        </div>
+        <div class="rise" style="display: flex; flex-direction: column; gap: 12px; padding: 24px 20px;">
+          <div style="font-size: 13.5px; color: #9fb3c8; line-height: 1.55;">The list could not be loaded. The verdicts below were cached at <span class="mono" style="color: #c3cad8;">14:06</span> and are shown read-only.</div>
+          <div style="border: 1px dashed #222b3d; border-radius: 8px; padding: 12px 16px; display: flex; align-items: center; gap: 10px; transition: border-color 0.18s ease;" style-hover="border-color: #33405c;">
+            <span style="width: 8px; height: 8px; border-radius: 50%; background: #ff8a5b; display: inline-block;"></span>
+            <div style="display: flex; flex-direction: column; gap: 2px;">
+              <span style="font-size: 13px; color: #9fb3c8;">Unknown mining binary in <span class="mono">payments-api-7d9f</span></span>
+              <span class="mono" style="font-size: 11px; color: #5b6578;">VRD-0142 · cached · HIGH</span>
+            </div>
+          </div>
+          <div style="border: 1px dashed #222b3d; border-radius: 8px; padding: 12px 16px; display: flex; align-items: center; gap: 10px; transition: border-color 0.18s ease;" style-hover="border-color: #33405c;">
+            <span style="width: 8px; height: 8px; border-radius: 50%; background: #e8c96a; display: inline-block;"></span>
+            <div style="display: flex; flex-direction: column; gap: 2px;">
+              <span style="font-size: 13px; color: #9fb3c8;">Container running as root in <span class="mono">prod</span></span>
+              <span class="mono" style="font-size: 11px; color: #5b6578;">VRD-0141 · cached · MEDIUM</span>
+            </div>
+          </div>
+        </div>
+      </sc-if>
+    </div>
+  </div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;state&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;live&quot;,&quot;reconnect&quot;,&quot;stale&quot;,&quot;empty&quot;,&quot;loading&quot;,&quot;error&quot;],&quot;default&quot;:&quot;live&quot;,&quot;tsType&quot;:&quot;string&quot;,&quot;section&quot;:&quot;Screen state&quot;}}">
+class Component extends DCLogic {
+  state = { view: null, clusterOpen: false, range: 'live', orbit: null, filter: 'all', reviewed: false };
+  view() { return this.state.view ?? this.props.state ?? 'live'; }
+  chip(on) {
+    return 'padding: 3px 10px; border-radius: 999px; font-size: 12px; cursor: pointer; transition: background 0.15s ease, color 0.15s ease; ' +
+      (on ? 'background: #141b2b; color: #d6dbe6;' : 'color: #5b6578;');
+  }
+  tab(id) {
+    const on = this.view() === id;
+    return 'padding: 3px 10px; border-radius: 5px; font-size: 11px; cursor: pointer; transition: background 0.15s ease, color 0.15s ease; ' +
+      (on ? 'background: #141b2b; color: #eef2f8;' : 'color: #5b6578;');
+  }
+  set(view) { return () => this.setState({ view, orbit: null, clusterOpen: false }); }
+  componentWillUnmount() { clearTimeout(this._t); }
+  renderVals() {
+    const v = this.view();
+    const is = k => v === k;
+    const orbit = this.state.orbit;
+    const blurbs = {
+      Identity: 'Would watch RBAC changes, service-account use and who does what in the cluster. Today an unusual exec is only caught because Workloads sees the process it spawns.',
+      Network: 'Would watch DNS, egress destinations and pod-to-pod flows. Today where a suspicious process sends its traffic is unknown.',
+      Posture: 'Would watch configuration drift, CIS benchmarks and Git-to-cluster differences on a schedule.'
+    };
+    return {
+      isLive: is('live'), isReconnect: is('reconnect'), isStale: is('stale'),
+      isEmpty: is('empty'), isLoading: is('loading'), isError: is('error'),
+      showCanvas: !is('loading') && !is('error'),
+      showLegend: !is('loading') && !is('error'),
+      hasFinding: is('live') || is('reconnect') || is('stale'),
+      orchOk: is('live') || is('reconnect'),
+      hasCounters: !is('loading') && !is('error'),
+      verdictCount: is('empty') ? 0 : 3,
+      clusterOpen: this.state.clusterOpen,
+      orbitWorkloads: orbit === 'Workloads',
+      orbitUnbuilt: !!orbit && orbit !== 'Workloads',
+      orbitName: orbit || '',
+      orbitBlurb: blurbs[orbit] || '',
+      showHigh: this.state.filter !== 'medium',
+      showMedium: this.state.filter !== 'high',
+      reviewLabel: this.state.reviewed ? 'Reviewed ✓' : 'Mark reviewed',
+      review: () => this.setState(s => ({ reviewed: !s.reviewed })),
+      pillLive: this.chip(this.state.range === 'live'),
+      pillDay: this.chip(this.state.range === 'day'),
+      pillWeek: this.chip(this.state.range === 'week'),
+      setRangeLive: () => this.setState({ range: 'live' }),
+      setRangeDay: () => this.setState({ range: 'day' }),
+      setRangeWeek: () => this.setState({ range: 'week' }),
+      chipAll: this.chip(this.state.filter === 'all'),
+      chipHigh: this.chip(this.state.filter === 'high'),
+      chipMedium: this.chip(this.state.filter === 'medium'),
+      filterAll: () => this.setState({ filter: 'all' }),
+      filterHigh: () => this.setState({ filter: 'high' }),
+      filterMedium: () => this.setState({ filter: 'medium' }),
+      toggleCluster: e => { if (e && e.stopPropagation) e.stopPropagation(); this.setState(s => ({ clusterOpen: !s.clusterOpen, orbit: null })); },
+      closeMenus: () => this.setState({ clusterOpen: false, orbit: null }),
+      pickWorkloads: e => { if (e && e.stopPropagation) e.stopPropagation(); this.setState({ orbit: 'Workloads', clusterOpen: false }); },
+      pickIdentity: e => { if (e && e.stopPropagation) e.stopPropagation(); this.setState({ orbit: 'Identity', clusterOpen: false }); },
+      pickNetwork: e => { if (e && e.stopPropagation) e.stopPropagation(); this.setState({ orbit: 'Network', clusterOpen: false }); },
+      pickPosture: e => { if (e && e.stopPropagation) e.stopPropagation(); this.setState({ orbit: 'Posture', clusterOpen: false }); },
+      retry: e => {
+        if (e && e.stopPropagation) e.stopPropagation();
+        this.setState({ view: 'loading' });
+        clearTimeout(this._t);
+        this._t = setTimeout(() => this.setState({ view: 'live' }), 1400);
+      },
+      tabLive: this.tab('live'), tabReconnect: this.tab('reconnect'), tabStale: this.tab('stale'),
+      tabEmpty: this.tab('empty'), tabLoading: this.tab('loading'), tabError: this.tab('error'),
+      setLive: this.set('live'), setReconnect: this.set('reconnect'), setStale: this.set('stale'),
+      setEmpty: this.set('empty'), setLoading: this.set('loading'), setError: this.set('error')
+    };
+  }
+}
+</script>
+</body>
+</html>

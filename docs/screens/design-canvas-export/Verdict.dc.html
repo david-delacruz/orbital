@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap">
+  <style>
+    body { margin: 0; background: #07090e; font-family: 'Space Grotesk', 'Helvetica Neue', Arial, sans-serif; color: #d6dbe6; }
+    a { color: #8fd3ff; } a:hover { color: #c2e7ff; }
+    .mono { font-family: 'IBM Plex Mono', 'Menlo', 'Consolas', monospace; }
+    @keyframes pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+    @keyframes shimmer { 0% { opacity: 0.25; } 50% { opacity: 0.6; } 100% { opacity: 0.25; } }
+    @keyframes fadeUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes popIn { from { opacity: 0; transform: translateY(8px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes grow { from { width: 0; } to { width: 86%; } }
+    .blink { animation: pulse 2.4s ease-in-out infinite; }
+    .skel { animation: shimmer 1.6s ease-in-out infinite; }
+    .rise { animation: fadeUp 0.45s cubic-bezier(0.2,0.7,0.2,1) both; }
+    .rise2 { animation: fadeUp 0.45s cubic-bezier(0.2,0.7,0.2,1) 0.08s both; }
+    .rise3 { animation: fadeUp 0.45s cubic-bezier(0.2,0.7,0.2,1) 0.16s both; }
+    .rise4 { animation: fadeUp 0.45s cubic-bezier(0.2,0.7,0.2,1) 0.24s both; }
+    .pop { animation: popIn 0.18s cubic-bezier(0.2,0.7,0.2,1) both; }
+    .veil { animation: fadeIn 0.16s ease both; }
+    .grow { animation: grow 1s cubic-bezier(0.2,0.7,0.2,1) 0.2s both; }
+  </style>
+</helmet>
+
+<div style="width: 1440px; display: flex; flex-direction: column; background: #05070b;">
+
+  <div style="display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 24px; border-bottom: 1px solid #121826; background: #04060a;">
+    <span class="mono" style="font-size: 10px; letter-spacing: 0.18em; color: #465061;">STATE</span>
+    <div style="display: flex; gap: 6px;">
+      <span onClick="{{ setVerdict }}" style="{{ tabVerdict }}" style-hover="background: #141b2b; color: #eef2f8;">Verdict</span>
+      <span onClick="{{ setStale }}" style="{{ tabStale }}" style-hover="background: #141b2b; color: #eef2f8;">Orchestrator stale</span>
+      <span onClick="{{ setLoading }}" style="{{ tabLoading }}" style-hover="background: #141b2b; color: #eef2f8;">Loading</span>
+      <span onClick="{{ setError }}" style="{{ tabError }}" style-hover="background: #141b2b; color: #eef2f8;">Server unreachable</span>
+    </div>
+    <div style="flex-grow: 1;"></div>
+    <span class="mono" style="font-size: 10px; color: #465061;">ORBITAL · SCREEN 2 · VERDICT DETAIL · VRD-0142</span>
+  </div>
+
+<div onClick="{{ closeAll }}" style="width: 1440px; height: 1780px; display: flex; flex-direction: column; background: #07090e; overflow: hidden; position: relative;">
+
+  <!-- Top bar -->
+  <div style="display: flex; align-items: center; gap: 24px; padding: 0 24px; height: 56px; border-bottom: 1px solid #1a2130; background: rgba(7,9,14,0.7); flex-shrink: 0;">
+    <div style="display: flex; align-items: center; gap: 10px;">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#8fd3ff" stroke-width="1.5" style="transition: transform 0.4s ease;" style-hover="transform: rotate(25deg);"><circle cx="12" cy="12" r="3.2"></circle><ellipse cx="12" cy="12" rx="10" ry="4.2" transform="rotate(-25 12 12)"></ellipse><circle cx="20.4" cy="8.3" r="1.3" fill="#8fd3ff" stroke="none"></circle></svg>
+      <a href="Main.dc.html" style="font-weight: 600; letter-spacing: 0.18em; font-size: 14px; color: #eef2f8; text-decoration: none;">ORBITAL</a>
+      <span class="mono" style="font-size: 10px; padding: 1px 6px; border-radius: 4px; border: 1px solid #222b3d; color: #5b6578;">v1</span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 8px; padding: 6px 12px; border: 1px solid #222b3d; border-radius: 6px; font-size: 13px; color: #c3cad8; cursor: pointer; transition: border-color 0.15s ease, background 0.15s ease;" style-hover="border-color: #33405c; background: #101623;">
+      <span class="mono" style="color: #8fd3ff;">prod-eu-west</span>
+      <span style="color: #5b6578;">· AKS · 24 nodes · 312 pods</span>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#5b6578" stroke-width="2"><path d="M6 9l6 6 6-6"></path></svg>
+    </div>
+    <sc-if value="{{ isVerdict }}" hint-placeholder-val="{{ true }}">
+      <div style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #9fb3c8;">
+        <span class="blink" style="width: 8px; height: 8px; border-radius: 50%; background: #5ee3a1; display: inline-block;"></span>
+        Shield active · 1 orbit watching
+      </div>
+    </sc-if>
+    <sc-if value="{{ isStale }}">
+      <div style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #e8c96a;">
+        <span class="blink" style="width: 8px; height: 8px; border-radius: 50%; background: #e8c96a; display: inline-block;"></span>
+        Orchestrator stale · last report 47 min ago
+      </div>
+    </sc-if>
+    <sc-if value="{{ isError }}">
+      <div style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #ff8a5b;">
+        <span style="width: 8px; height: 8px; border-radius: 50%; background: #ff8a5b; display: inline-block;"></span>
+        No connection to the Orbital server
+      </div>
+    </sc-if>
+    <div style="flex-grow: 1;"></div>
+    <div class="mono" style="display: flex; gap: 10px; font-size: 12px; color: #7f8ba0;">
+      <span style="padding: 4px 8px; border-radius: 5px; transition: background 0.15s ease;" style-hover="background: #101623; color: #c3cad8;"><span style="color: #d6dbe6;">1.2M</span> events · 24 h</span>
+      <span style="padding: 4px 8px; border-radius: 5px; transition: background 0.15s ease;" style-hover="background: #101623; color: #c3cad8;"><span style="color: #d6dbe6;">38</span> investigated</span>
+      <span style="padding: 4px 8px; border-radius: 5px; transition: background 0.15s ease;" style-hover="background: #101623; color: #c3cad8;"><span style="color: #ffb072;">3</span> verdicts</span>
+    </div>
+    <div style="display: flex; gap: 6px; align-items: center; margin-left: 12px;">
+      <span style="width: 30px; height: 30px; border-radius: 6px; display: flex; align-items: center; justify-content: center; cursor: pointer; transition: background 0.15s ease;" style-hover="background: #141b2b;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#7f8ba0" stroke-width="1.6"><path d="M4 6h16M4 12h16M4 18h10"></path></svg></span>
+      <span style="width: 30px; height: 30px; border-radius: 6px; display: flex; align-items: center; justify-content: center; cursor: pointer; transition: background 0.15s ease;" style-hover="background: #141b2b;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#7f8ba0" stroke-width="1.6"><circle cx="12" cy="8" r="4"></circle><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"></path></svg></span>
+    </div>
+  </div>
+
+  <sc-if value="{{ isStale }}">
+    <div class="rise" style="display: flex; align-items: center; gap: 12px; padding: 10px 24px; background: #1c1608; border-bottom: 1px solid #3a2f14; flex-shrink: 0;">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#e8c96a" stroke-width="1.8"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
+      <span style="font-size: 13px; color: #f0dfae;">This verdict was issued before the orchestrator went quiet <span class="mono">47 min</span> ago. Findings after <span class="mono">14:28</span> have not been correlated into it.</span>
+      <div style="flex-grow: 1;"></div>
+      <span style="padding: 5px 10px; border-radius: 5px; background: #3a2f14; font-size: 12px; color: #f7ecc9; cursor: pointer; transition: background 0.15s ease;" style-hover="background: #4a3c19;">Investigate orchestrator</span>
+    </div>
+  </sc-if>
+  <sc-if value="{{ reviewed }}">
+    <div class="rise" style="display: flex; align-items: center; gap: 10px; padding: 9px 24px; background: #0c1b14; border-bottom: 1px solid #17392a; flex-shrink: 0;">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#5ee3a1" stroke-width="2.2"><path d="M5 12l5 5 9-10"></path></svg>
+      <span style="font-size: 13px; color: #9fe6c4;">Marked reviewed by you just now. The verdict stays on file; the orbit keeps watching this pod.</span>
+      <div style="flex-grow: 1;"></div>
+      <span onClick="{{ unreview }}" style="font-size: 12px; color: #5ee3a1; cursor: pointer;" style-hover="color: #a6f2cd;">Undo</span>
+    </div>
+  </sc-if>
+
+  <div style="display: flex; flex-grow: 1; min-height: 0;">
+
+    <!-- Side nav -->
+    <div style="width: 56px; border-right: 1px solid #1a2130; display: flex; flex-direction: column; align-items: center; gap: 6px; padding-top: 14px; flex-shrink: 0;">
+      <div style="width: 40px; height: 40px; border-radius: 8px; display: flex; align-items: center; justify-content: center; cursor: pointer; transition: background 0.15s ease;" style-hover="background: #101623;"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5b6578" stroke-width="1.6"><circle cx="12" cy="12" r="2.5"></circle><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"></circle></svg></div>
+      <div style="width: 40px; height: 40px; border-radius: 8px; background: #141b2b; display: flex; align-items: center; justify-content: center; cursor: pointer; position: relative;"><span style="position: absolute; left: -14px; top: 10px; width: 2px; height: 20px; border-radius: 2px; background: #8fd3ff;"></span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#8fd3ff" stroke-width="1.6"><path d="M4 5h16v14H4z"></path><path d="M8 10h8M8 14h5"></path></svg></div>
+      <div style="width: 40px; height: 40px; border-radius: 8px; display: flex; align-items: center; justify-content: center; cursor: pointer; transition: background 0.15s ease;" style-hover="background: #101623;"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5b6578" stroke-width="1.6"><path d="M4 19V9M10 19V5M16 19v-8M22 19H2"></path></svg></div>
+      <div style="width: 40px; height: 40px; border-radius: 8px; display: flex; align-items: center; justify-content: center; cursor: pointer; transition: background 0.15s ease;" style-hover="background: #101623;"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5b6578" stroke-width="1.6"><path d="M6 3h9l5 5v13H6z"></path><path d="M14 3v6h6"></path></svg></div>
+      <div style="flex-grow: 1;"></div>
+      <div style="width: 40px; height: 40px; border-radius: 8px; display: flex; align-items: center; justify-content: center; margin-bottom: 10px; cursor: pointer; transition: background 0.15s ease;" style-hover="background: #101623;"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5b6578" stroke-width="1.6"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></div>
+    </div>
+
+    <!-- Error state -->
+    <sc-if value="{{ isError }}">
+      <div class="rise" style="flex-grow: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 0 40px;">
+        <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#ff8a5b" stroke-width="1.4"><path d="M6 3h9l5 5v13H6z"></path><path d="M14 3v6h6"></path><path d="M9 13l6 6M15 13l-6 6"></path></svg>
+        <div style="font-size: 19px; color: #eef2f8;">Cannot load verdict VRD-0142</div>
+        <div style="font-size: 13.5px; color: #9fb3c8; line-height: 1.55; max-width: 520px; text-align: center;">The console cannot reach <span class="mono" style="color: #c3cad8;">orbital-api.prod-eu-west</span>. The verdict and its evidence are stored server-side, so nothing can be rendered here — the record itself is intact.</div>
+        <div class="mono" style="display: grid; grid-template-columns: auto auto; gap: 4px 14px; font-size: 11px; color: #5b6578; padding: 12px 16px; border: 1px solid #1a2130; border-radius: 8px; background: #0b0f18;">
+          <span>error</span><span style="color: #ffb072;">503 · upstream unavailable</span>
+          <span>request id</span><span style="color: #9fb3c8;">req_8f21c04a</span>
+          <span>last read</span><span style="color: #9fb3c8;">14:06:22 · 9 min ago</span>
+        </div>
+        <div style="display: flex; gap: 8px;">
+          <span onClick="{{ retry }}" style="padding: 9px 14px; border-radius: 6px; background: #1a2130; font-size: 13px; color: #eef2f8; cursor: pointer; transition: background 0.15s ease;" style-hover="background: #232d40;">Retry</span>
+          <a href="Main.dc.html" style="padding: 9px 14px; border-radius: 6px; border: 1px solid #222b3d; font-size: 13px; color: #9fb3c8; text-decoration: none; transition: border-color 0.15s ease;" style-hover="border-color: #33405c;">Back to orbital view</a>
+        </div>
+      </div>
+    </sc-if>
+
+    <!-- Loading state -->
+    <sc-if value="{{ isLoading }}">
+      <div style="flex-grow: 1; display: flex; flex-direction: column; min-width: 0;">
+        <div style="padding: 18px 32px 20px 32px; border-bottom: 1px solid #1a2130; display: flex; flex-direction: column; gap: 14px;">
+          <div class="skel" style="width: 160px; height: 11px; border-radius: 3px; background: #1a2130;"></div>
+          <div style="display: flex; gap: 10px;">
+            <div class="skel" style="width: 56px; height: 16px; border-radius: 999px; background: #1a2130;"></div>
+            <div class="skel" style="width: 110px; height: 16px; border-radius: 999px; background: #141b2b;"></div>
+            <div class="skel" style="width: 70px; height: 16px; border-radius: 999px; background: #141b2b;"></div>
+          </div>
+          <div class="skel" style="width: 620px; height: 24px; border-radius: 4px; background: #1a2130;"></div>
+          <div class="skel" style="width: 860px; height: 12px; border-radius: 3px; background: #141b2b;"></div>
+          <div class="skel" style="width: 720px; height: 12px; border-radius: 3px; background: #141b2b;"></div>
+        </div>
+        <div style="display: flex; flex-grow: 1; min-height: 0;">
+          <div style="flex-grow: 1; padding: 24px 32px; display: flex; flex-direction: column; gap: 24px;">
+            <div class="skel" style="width: 90px; height: 10px; border-radius: 3px; background: #1a2130;"></div>
+            <div style="display: flex; flex-direction: column; gap: 14px; border-left: 1px solid #1a2130; padding-left: 20px;">
+              <div class="skel" style="width: 70%; height: 13px; border-radius: 3px; background: #1a2130;"></div>
+              <div class="skel" style="width: 54%; height: 11px; border-radius: 3px; background: #141b2b;"></div>
+              <div class="skel" style="width: 66%; height: 13px; border-radius: 3px; background: #1a2130;"></div>
+              <div class="skel" style="width: 48%; height: 11px; border-radius: 3px; background: #141b2b;"></div>
+              <div class="skel" style="width: 60%; height: 13px; border-radius: 3px; background: #1a2130;"></div>
+            </div>
+            <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;">
+              <div class="skel" style="height: 168px; border-radius: 8px; background: #0f141f;"></div>
+              <div class="skel" style="height: 168px; border-radius: 8px; background: #0f141f;"></div>
+              <div class="skel" style="height: 168px; border-radius: 8px; background: #0f141f;"></div>
+            </div>
+            <div class="skel" style="height: 96px; border-radius: 8px; background: #0f141f;"></div>
+          </div>
+          <div style="width: 380px; flex-shrink: 0; border-left: 1px solid #1a2130; padding: 24px 20px; display: flex; flex-direction: column; gap: 18px;">
+            <div class="skel" style="width: 120px; height: 10px; border-radius: 3px; background: #1a2130;"></div>
+            <div class="skel" style="width: 100%; height: 92px; border-radius: 6px; background: #0f141f;"></div>
+            <div class="skel" style="width: 140px; height: 10px; border-radius: 3px; background: #1a2130;"></div>
+            <div class="skel" style="width: 100%; height: 120px; border-radius: 6px; background: #0f141f;"></div>
+          </div>
+        </div>
+        <div class="mono" style="padding: 12px 32px; border-top: 1px solid #1a2130; font-size: 11px; color: #5b6578; display: flex; gap: 8px; align-items: center;">
+          <span class="blink" style="width: 6px; height: 6px; border-radius: 50%; background: #8fd3ff; display: inline-block;"></span>
+          fetching verdict, 3 evidence items and investigation trace…
+        </div>
+      </div>
+    </sc-if>
+
+    <!-- Verdict -->
+    <sc-if value="{{ showVerdict }}" hint-placeholder-val="{{ true }}">
+    <div style="flex-grow: 1; display: flex; flex-direction: column; min-width: 0;">
+
+      <div class="rise" style="padding: 18px 32px 20px 32px; border-bottom: 1px solid #1a2130; display: flex; flex-direction: column; gap: 12px;">
+        <div class="mono" style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: #5b6578;">
+          <a href="Main.dc.html" style="color: #5b6578; text-decoration: none; transition: color 0.15s ease;" style-hover="color: #9fb3c8;">Verdicts</a><span>/</span><span style="color: #9fb3c8;">VRD-0142</span>
+        </div>
+        <div style="display: flex; align-items: flex-start; gap: 24px;">
+          <div style="display: flex; flex-direction: column; gap: 10px; flex-grow: 1; min-width: 0;">
+            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+              <span class="blink" style="width: 8px; height: 8px; border-radius: 50%; background: #ff8a5b; display: inline-block;"></span>
+              <span class="mono" style="font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #2b1a14; color: #ffb072;">HIGH</span>
+              <span class="mono" style="font-size: 11px; color: #9fb3c8;">confidence 0.86</span>
+              <span class="mono" style="{{ statusPill }}">{{ statusLabel }}</span>
+              <span class="mono" style="font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid #222b3d; color: #9fb3c8;">Workloads orbit</span>
+              <span class="mono" style="font-size: 11px; color: #5b6578;">issued 14:06 · 6 min ago · 3 findings correlated</span>
+            </div>
+            <div style="font-size: 24px; font-weight: 500; color: #eef2f8; line-height: 1.25;">Unknown mining binary running in pod <span class="mono" style="color: #8fd3ff;">payments-api-7d9f</span> in <span class="mono">prod</span></div>
+            <div style="font-size: 14px; color: #9fb3c8; line-height: 1.5; max-width: 900px;">An interactive session was opened on the pod by a user who never does so in production. Two minutes later a binary that is not part of the signed image started running from <span class="mono">/tmp</span> and pinned eight threads at 780% CPU. Taken together this looks like a cryptominer dropped through a manual shell session, not a workload change.</div>
+          </div>
+          <div style="display: flex; gap: 8px; flex-shrink: 0; padding-top: 24px; position: relative;">
+            <span onClick="{{ toggleReview }}" style="{{ reviewBtn }}" style-hover="background: #26314a;">{{ reviewLabel }}</span>
+            <span onClick="{{ copyReport }}" style="padding: 10px 14px; border-radius: 6px; border: 1px solid #222b3d; font-size: 13px; color: #9fb3c8; cursor: pointer; transition: border-color 0.15s ease, color 0.15s ease;" style-hover="border-color: #33405c; color: #eef2f8;">{{ exportLabel }}</span>
+            <span onClick="{{ toggleShare }}" style="padding: 10px 14px; border-radius: 6px; border: 1px solid #222b3d; font-size: 13px; color: #9fb3c8; cursor: pointer; transition: border-color 0.15s ease, color 0.15s ease;" style-hover="border-color: #33405c; color: #eef2f8;">Share</span>
+            <sc-if value="{{ shareOpen }}">
+              <div class="pop" style="position: absolute; top: 62px; right: 0; width: 240px; background: #0b0f18; border: 1px solid #222b3d; border-radius: 8px; box-shadow: 0 18px 44px rgba(0,0,0,0.6); padding: 6px; z-index: 40;">
+                <div onClick="{{ closeAll }}" style="padding: 9px 10px; border-radius: 6px; font-size: 12.5px; color: #d6dbe6; cursor: pointer;" style-hover="background: #141b2b;">Copy verdict link</div>
+                <div onClick="{{ closeAll }}" style="padding: 9px 10px; border-radius: 6px; font-size: 12.5px; color: #d6dbe6; cursor: pointer;" style-hover="background: #141b2b;">Post to #sec-incidents</div>
+                <div onClick="{{ closeAll }}" style="padding: 9px 10px; border-radius: 6px; font-size: 12.5px; color: #d6dbe6; cursor: pointer;" style-hover="background: #141b2b;">Open a ticket for team-payments</div>
+                <div onClick="{{ closeAll }}" style="padding: 9px 10px; border-radius: 6px; font-size: 12.5px; color: #d6dbe6; cursor: pointer;" style-hover="background: #141b2b;">Download PDF report</div>
+              </div>
+            </sc-if>
+          </div>
+        </div>
+      </div>
+
+      <div style="display: flex; flex-grow: 1; min-height: 0;">
+
+        <!-- Main column -->
+        <div style="flex-grow: 1; padding: 24px 32px; display: flex; flex-direction: column; gap: 26px; min-width: 0;">
+
+          <!-- Timeline -->
+          <div class="rise2" style="display: flex; flex-direction: column; gap: 12px;">
+            <div style="display: flex; align-items: center; gap: 10px;">
+              <span style="font-size: 11px; letter-spacing: 0.14em; color: #5b6578;">TIMELINE</span>
+              <span class="mono" style="font-size: 11px; color: #465061;">hover a step · click to open its raw event</span>
+            </div>
+            <div style="display: flex; flex-direction: column; border-left: 1px solid #222b3d; margin-left: 6px;">
+              <div onClick="{{ openE1 }}" style="{{ rowE1 }}" style-hover="background: #10151f;">
+                <span style="position: absolute; left: -5px; top: 5px; width: 9px; height: 9px; border-radius: 50%; background: #ff8a5b;"></span>
+                <span class="mono" style="font-size: 12px; color: #5b6578; width: 44px; flex-shrink: 0;">14:02</span>
+                <div style="display: flex; flex-direction: column; gap: 4px; flex-grow: 1; min-width: 0;">
+                  <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;"><span class="mono" style="font-size: 11px; padding: 1px 7px; border-radius: 4px; background: #2b1a14; color: #ffb072;">Workloads</span><span style="font-size: 13.5px; color: #d6dbe6;">Interactive <span class="mono">exec</span> into the pod by <span class="mono">jsmith@…</span></span></div>
+                  <div style="font-size: 12.5px; color: #7f8ba0; line-height: 1.45;">First exec by this user in <span class="mono">prod</span> in 90 days. Previous 14 execs were all in <span class="mono">staging</span>.</div>
+                  <span class="mono" style="font-size: 11px; color: #8fd3ff;">evidence E1 · Kubernetes audit log</span>
+                </div>
+              </div>
+              <div onClick="{{ openE2 }}" style="{{ rowE2 }}" style-hover="background: #10151f;">
+                <span style="position: absolute; left: -5px; top: 5px; width: 9px; height: 9px; border-radius: 50%; background: #ff8a5b;"></span>
+                <span class="mono" style="font-size: 12px; color: #5b6578; width: 44px; flex-shrink: 0;">14:04</span>
+                <div style="display: flex; flex-direction: column; gap: 4px; flex-grow: 1; min-width: 0;">
+                  <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;"><span class="mono" style="font-size: 11px; padding: 1px 7px; border-radius: 4px; background: #2b1a14; color: #ffb072;">Workloads</span><span style="font-size: 13.5px; color: #d6dbe6;">New process <span class="mono">/tmp/.x/kdevtmpfsi</span> spawned from the exec shell</span></div>
+                  <div style="font-size: 12.5px; color: #7f8ba0; line-height: 1.45;">Binary is not present in image <span class="mono">payments-api@sha256:3f9a…</span>. Parent process is <span class="mono">/bin/sh</span> from the exec session, running as uid 0.</div>
+                  <span class="mono" style="font-size: 11px; color: #8fd3ff;">evidence E2 · Tetragon process_exec</span>
+                </div>
+              </div>
+              <div onClick="{{ openE3 }}" style="{{ rowE3 }}" style-hover="background: #10151f;">
+                <span style="position: absolute; left: -5px; top: 5px; width: 9px; height: 9px; border-radius: 50%; background: #ff8a5b;"></span>
+                <span class="mono" style="font-size: 12px; color: #5b6578; width: 44px; flex-shrink: 0;">14:05</span>
+                <div style="display: flex; flex-direction: column; gap: 4px; flex-grow: 1; min-width: 0;">
+                  <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;"><span class="mono" style="font-size: 11px; padding: 1px 7px; border-radius: 4px; background: #2b1a14; color: #ffb072;">Workloads</span><span style="font-size: 13.5px; color: #d6dbe6;">Eight threads pinned at 780% CPU, arguments contain <span class="mono">stratum+tcp</span></span></div>
+                  <div style="font-size: 12.5px; color: #7f8ba0; line-height: 1.45;">Container CPU baseline is 40% over the last 14 days. Throttling started at 14:05:20; sibling replicas unchanged.</div>
+                  <span class="mono" style="font-size: 11px; color: #8fd3ff;">evidence E3 · cgroup metrics + process args</span>
+                </div>
+              </div>
+              <div style="display: flex; gap: 16px; padding: 8px 10px 8px 20px; margin-left: -10px; position: relative;">
+                <span style="position: absolute; left: 5px; top: 13px; width: 9px; height: 9px; border-radius: 50%; background: #8fd3ff;"></span>
+                <span class="mono" style="font-size: 12px; color: #5b6578; width: 44px; flex-shrink: 0;">14:06</span>
+                <div style="display: flex; flex-direction: column; gap: 4px; flex-grow: 1;">
+                  <div style="display: flex; align-items: center; gap: 8px;"><span class="mono" style="font-size: 11px; padding: 1px 7px; border-radius: 4px; background: #14202e; color: #8fd3ff;">Orchestrator</span><span style="font-size: 13.5px; color: #d6dbe6;">Correlated the three findings and issued this verdict</span></div>
+                </div>
+              </div>
+              <div style="display: flex; gap: 16px; padding: 8px 10px 8px 20px; margin-left: -10px; position: relative;">
+                <span style="position: absolute; left: 5px; top: 13px; width: 9px; height: 9px; border-radius: 50%; background: #080b12; border: 1px solid #243049;"></span>
+                <span class="mono" style="font-size: 12px; color: #3b4a66; width: 44px; flex-shrink: 0;">—</span>
+                <div style="display: flex; flex-direction: column; gap: 4px; flex-grow: 1;">
+                  <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;"><span class="mono" style="font-size: 11px; padding: 1px 7px; border-radius: 4px; border: 1px dashed #2f3c56; color: #9fb3c8;">Network</span><span style="font-size: 13.5px; color: #9fb3c8;">Egress destination for this process is not observed in v1</span></div>
+                  <div style="font-size: 12.5px; color: #7f8ba0; line-height: 1.45;">The Network orbit is not built yet. Where the miner sends its work is unknown — confirm at the CNI or firewall by hand.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Evidence -->
+          <div class="rise3" style="display: flex; flex-direction: column; gap: 12px;">
+            <div style="display: flex; align-items: center; gap: 10px;"><span style="font-size: 11px; letter-spacing: 0.14em; color: #5b6578;">EVIDENCE</span><span class="mono" style="font-size: 11px; color: #5b6578;">3 raw events · every claim above links to one</span></div>
+            <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;">
+              <div onClick="{{ openE1 }}" style="{{ cardE1 }}" style-hover="border-color: #33405c; transform: translateY(-2px); box-shadow: 0 14px 30px rgba(0,0,0,0.5);">
+                <div style="display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #1a2130;"><span class="mono" style="font-size: 11px; color: #8fd3ff;">E1</span><span style="font-size: 12px; color: #d6dbe6;">Kubernetes audit log</span><span class="mono" style="font-size: 11px; color: #5b6578; margin-left: auto;">14:02:11</span></div>
+                <pre class="mono" style="margin: 0; padding: 12px; font-size: 11px; line-height: 1.5; color: #9fb3c8; white-space: pre; overflow: hidden;">verb:      create
+resource:  pods/exec
+namespace: prod
+name:      payments-api-7d9f
+user:      jsmith@…
+sourceIP:  10.4.12.77
+container: api
+command:   ["/bin/sh"]</pre>
+                <div style="padding: 8px 12px; border-top: 1px solid #1a2130; font-size: 12px; color: #8fd3ff;">Open raw event</div>
+              </div>
+              <div onClick="{{ openE2 }}" style="{{ cardE2 }}" style-hover="border-color: #33405c; transform: translateY(-2px); box-shadow: 0 14px 30px rgba(0,0,0,0.5);">
+                <div style="display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #1a2130;"><span class="mono" style="font-size: 11px; color: #8fd3ff;">E2</span><span style="font-size: 12px; color: #d6dbe6;">Tetragon process_exec</span><span class="mono" style="font-size: 11px; color: #5b6578; margin-left: auto;">14:04:38</span></div>
+                <pre class="mono" style="margin: 0; padding: 12px; font-size: 11px; line-height: 1.5; color: #9fb3c8; white-space: pre; overflow: hidden;">binary:    /tmp/.x/kdevtmpfsi
+args:      -o stratum+tcp://…
+parent:    /bin/sh (exec session)
+uid:       0
+pod:       payments-api-7d9f
+image:     payments-api@sha256:3f9a…
+in_image:  false</pre>
+                <div style="padding: 8px 12px; border-top: 1px solid #1a2130; font-size: 12px; color: #8fd3ff;">Open raw event</div>
+              </div>
+              <div onClick="{{ openE3 }}" style="{{ cardE3 }}" style-hover="border-color: #33405c; transform: translateY(-2px); box-shadow: 0 14px 30px rgba(0,0,0,0.5);">
+                <div style="display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #1a2130;"><span class="mono" style="font-size: 11px; color: #8fd3ff;">E3</span><span style="font-size: 12px; color: #d6dbe6;">cgroup metrics + args</span><span class="mono" style="font-size: 11px; color: #5b6578; margin-left: auto;">14:05:02</span></div>
+                <pre class="mono" style="margin: 0; padding: 12px; font-size: 11px; line-height: 1.5; color: #9fb3c8; white-space: pre; overflow: hidden;">pod:       prod/payments-api-7d9f
+cpu:       7.8 cores (780%)
+threads:   8
+baseline:  0.4 cores / 14 d
+throttled: true since 14:05:20
+sibling replicas: nominal</pre>
+                <div style="padding: 8px 12px; border-top: 1px solid #1a2130; font-size: 12px; color: #8fd3ff;">Open raw event</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Checked and ruled out -->
+          <div class="rise4" style="display: flex; flex-direction: column; gap: 12px;">
+            <div style="display: flex; align-items: center; gap: 10px;"><span style="font-size: 11px; letter-spacing: 0.14em; color: #5b6578;">CHECKED AND RULED OUT</span><span class="mono" style="font-size: 11px; color: #5b6578;">6 benign explanations tested</span></div>
+            <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px;">
+              <div style="display: flex; gap: 10px; align-items: flex-start; padding: 6px 8px; margin: 0 -8px; border-radius: 6px; transition: background 0.15s ease;" style-hover="background: #0e1320;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5ee3a1" stroke-width="2" style="flex-shrink: 0; margin-top: 2px;"><path d="M5 12l5 5 9-10"></path></svg><div style="font-size: 13px; color: #c3cad8; line-height: 1.45;"><span style="color: #eef2f8;">Image signature verified.</span> Cosign signature valid; digest matches this morning's deployment.</div></div>
+              <div style="display: flex; gap: 10px; align-items: flex-start; padding: 6px 8px; margin: 0 -8px; border-radius: 6px; transition: background 0.15s ease;" style-hover="background: #0e1320;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5ee3a1" stroke-width="2" style="flex-shrink: 0; margin-top: 2px;"><path d="M5 12l5 5 9-10"></path></svg><div style="font-size: 13px; color: #c3cad8; line-height: 1.45;"><span style="color: #eef2f8;">Not a deployment or a scheduled job.</span> No rollout since 09:12; no CronJob targets this namespace at this hour.</div></div>
+              <div style="display: flex; gap: 10px; align-items: flex-start; padding: 6px 8px; margin: 0 -8px; border-radius: 6px; transition: background 0.15s ease;" style-hover="background: #0e1320;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5ee3a1" stroke-width="2" style="flex-shrink: 0; margin-top: 2px;"><path d="M5 12l5 5 9-10"></path></svg><div style="font-size: 13px; color: #c3cad8; line-height: 1.45;"><span style="color: #eef2f8;">Not a debug or profiling tool.</span> The binary is not on the allowlist of 42 approved debug images and was not injected as an ephemeral container.</div></div>
+              <div style="display: flex; gap: 10px; align-items: flex-start; padding: 6px 8px; margin: 0 -8px; border-radius: 6px; transition: background 0.15s ease;" style-hover="background: #0e1320;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5ee3a1" stroke-width="2" style="flex-shrink: 0; margin-top: 2px;"><path d="M5 12l5 5 9-10"></path></svg><div style="font-size: 13px; color: #c3cad8; line-height: 1.45;"><span style="color: #eef2f8;">No change in Git.</span> Manifests for <span class="mono">prod/payments-api</span> unchanged for 6 days; live state matches Git except the running process.</div></div>
+              <div style="display: flex; gap: 10px; align-items: flex-start; padding: 6px 8px; margin: 0 -8px; border-radius: 6px; transition: background 0.15s ease;" style-hover="background: #0e1320;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5ee3a1" stroke-width="2" style="flex-shrink: 0; margin-top: 2px;"><path d="M5 12l5 5 9-10"></path></svg><div style="font-size: 13px; color: #c3cad8; line-height: 1.45;"><span style="color: #eef2f8;">Not a noisy neighbour.</span> The CPU spike is inside this container's cgroup, not the node.</div></div>
+              <div style="display: flex; gap: 10px; align-items: flex-start; padding: 6px 8px; margin: 0 -8px; border-radius: 6px; transition: background 0.15s ease;" style-hover="background: #0e1320;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#e8c96a" stroke-width="2" style="flex-shrink: 0; margin-top: 2px;"><path d="M12 8v5M12 16v.5"></path><circle cx="12" cy="12" r="9"></circle></svg><div style="font-size: 13px; color: #c3cad8; line-height: 1.45;"><span style="color: #eef2f8;">Session not confirmed with the user.</span> Orbital cannot reach people. <span class="mono">jsmith@…</span> may have run this legitimately — ask before treating it as intrusion.</div></div>
+            </div>
+          </div>
+
+          <!-- Recommendation -->
+          <div class="rise4" style="border: 1px solid #3a2a22; border-radius: 8px; background: #0f1119; display: flex; flex-direction: column;">
+            <div style="display: flex; gap: 32px; padding: 16px 20px;">
+              <div style="display: flex; flex-direction: column; gap: 10px; flex-grow: 1; min-width: 0;">
+                <div style="display: flex; align-items: center; gap: 10px;">
+                  <span style="font-size: 11px; letter-spacing: 0.14em; color: #5b6578;">RECOMMENDATION</span>
+                  <span class="mono" style="font-size: 10.5px; padding: 2px 8px; border-radius: 4px; background: #1c1608; color: #e8c96a;">partially reversible</span>
+                </div>
+                <div style="font-size: 14px; color: #eef2f8; line-height: 1.5;">Capture the pod's filesystem for forensics, then delete the pod and let the Deployment replace it. Rotate the <span class="mono">payments-api</span> service account token and ask <span class="mono">jsmith@…</span> to confirm the session before treating this as an intrusion.</div>
+                <div class="mono" style="display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: #7f8ba0; line-height: 1.5;">
+                  <span><span style="color: #5ee3a1;">reversible</span> · token rotation, NetworkPolicy — undo by re-issuing or deleting</span>
+                  <span><span style="color: #e8c96a;">not reversible</span> · deleting the pod destroys process memory and any unwritten disk state, so capture first</span>
+                </div>
+                <div class="mono" style="font-size: 11px; color: #5b6578;">Orbital is read-only and does not act on its own. Nothing below is applied until you apply it.</div>
+              </div>
+              <div style="display: flex; flex-direction: column; gap: 8px; width: 250px; flex-shrink: 0; border-left: 1px solid #222b3d; padding-left: 24px;">
+                <div style="font-size: 11px; letter-spacing: 0.14em; color: #5b6578;">BLAST RADIUS</div>
+                <div style="font-size: 13px; color: #c3cad8; line-height: 1.5;">This pod only. The service account can read <span class="mono">ConfigMaps</span> in <span class="mono">prod</span>, no Secrets. Two sibling replicas serving normally — deleting this one keeps the service up.</div>
+                <div class="mono" style="font-size: 11px; color: #5b6578; line-height: 1.5;">unknown: outbound destination (Network orbit not built)</div>
+              </div>
+            </div>
+
+            <!-- Suggested manifests -->
+            <div style="border-top: 1px solid #241a15; padding: 14px 20px 16px 20px; display: flex; flex-direction: column; gap: 10px;">
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <span style="font-size: 11px; letter-spacing: 0.14em; color: #5b6578;">SUGGESTED MANIFESTS</span>
+                <span class="mono" style="font-size: 11px; color: #5b6578;">2 files · attached to the report · not applied</span>
+                <div style="flex-grow: 1;"></div>
+                <span onClick="{{ copyAll }}" style="padding: 6px 11px; border-radius: 5px; border: 1px solid #222b3d; font-size: 12px; color: #9fb3c8; cursor: pointer; transition: border-color 0.15s ease, color 0.15s ease;" style-hover="border-color: #33405c; color: #eef2f8;">{{ copyAllLabel }}</span>
+                <span onClick="{{ toggleManifests }}" style="padding: 6px 11px; border-radius: 5px; border: 1px solid #222b3d; font-size: 12px; color: #9fb3c8; cursor: pointer; transition: border-color 0.15s ease, color 0.15s ease;" style-hover="border-color: #33405c; color: #eef2f8;">{{ manifestToggle }}</span>
+              </div>
+              <sc-if value="{{ manifestsOpen }}" hint-placeholder-val="{{ true }}">
+              <div class="pop" style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;">
+                <div style="border: 1px solid #1a2130; border-radius: 8px; background: #0b0f18; overflow: hidden; transition: border-color 0.18s ease;" style-hover="border-color: #2c3a55;">
+                  <div style="display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid #1a2130;">
+                    <span class="mono" style="font-size: 11px; color: #8fd3ff;">01</span>
+                    <span class="mono" style="font-size: 11.5px; color: #d6dbe6;">isolate-payments-api-7d9f.yaml</span>
+                    <span class="mono" style="font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: #10231a; color: #5ee3a1; margin-left: auto;">reversible</span>
+                  </div>
+                  <pre class="mono" style="margin: 0; padding: 11px 12px; font-size: 10.5px; line-height: 1.55; color: #9fb3c8; white-space: pre; overflow: hidden;">kind: NetworkPolicy
+metadata:
+  name: isolate-payments-api-7d9f
+  namespace: prod
+spec:
+  podSelector:
+    matchLabels:
+      pod-template-hash: 7d9f
+  policyTypes: [Egress]
+  egress: []          # deny all egress</pre>
+                  <div style="display: flex; gap: 14px; padding: 8px 12px; border-top: 1px solid #1a2130; font-size: 12px;">
+                    <span onClick="{{ copyOne }}" style="color: #8fd3ff; cursor: pointer;" style-hover="color: #c2e7ff;">{{ copyOneLabel }}</span>
+                    <span style="color: #8fd3ff; cursor: pointer;" style-hover="color: #c2e7ff;">Open in editor</span>
+                    <span class="mono" style="color: #5b6578; margin-left: auto;">undo: delete the policy</span>
+                  </div>
+                </div>
+                <div style="border: 1px solid #1a2130; border-radius: 8px; background: #0b0f18; overflow: hidden; transition: border-color 0.18s ease;" style-hover="border-color: #3a2f14;">
+                  <div style="display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid #1a2130;">
+                    <span class="mono" style="font-size: 11px; color: #8fd3ff;">02</span>
+                    <span class="mono" style="font-size: 11.5px; color: #d6dbe6;">capture-then-replace.sh</span>
+                    <span class="mono" style="font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: #1c1608; color: #e8c96a; margin-left: auto;">destructive</span>
+                  </div>
+                  <pre class="mono" style="margin: 0; padding: 11px 12px; font-size: 10.5px; line-height: 1.55; color: #9fb3c8; white-space: pre; overflow: hidden;"># 1 · snapshot for forensics
+kubectl debug -n prod payments-api-7d9f \
+  --image=capture:1.4 --copy-to=fx-7d9f
+# 2 · rotate the token
+kubectl delete secret -n prod \
+  payments-api-token
+# 3 · replace the pod
+kubectl delete pod -n prod payments-api-7d9f</pre>
+                  <div style="display: flex; gap: 14px; padding: 8px 12px; border-top: 1px solid #1a2130; font-size: 12px;">
+                    <span onClick="{{ copyTwo }}" style="color: #8fd3ff; cursor: pointer;" style-hover="color: #c2e7ff;">{{ copyTwoLabel }}</span>
+                    <span style="color: #8fd3ff; cursor: pointer;" style-hover="color: #c2e7ff;">Review step by step</span>
+                    <span class="mono" style="color: #e8c96a; margin-left: auto;">step 3 cannot be undone</span>
+                  </div>
+                </div>
+              </div>
+              </sc-if>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right column -->
+        <div style="width: 380px; flex-shrink: 0; border-left: 1px solid #1a2130; background: rgba(9,12,19,0.85); padding: 24px 20px; display: flex; flex-direction: column; gap: 22px;">
+
+          <div class="rise2" style="display: flex; flex-direction: column; gap: 10px;">
+            <div style="font-size: 11px; letter-spacing: 0.14em; color: #5b6578;">AFFECTED ASSET</div>
+            <div class="mono" style="display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 6px 10px; font-size: 12px; line-height: 1.4;">
+              <span style="color: #5b6578;">pod</span><span style="color: #8fd3ff;">payments-api-7d9f</span>
+              <span style="color: #5b6578;">namespace</span><span style="color: #d6dbe6;">prod</span>
+              <span style="color: #5b6578;">node</span><span style="color: #d6dbe6;">aks-np1-vmss000007</span>
+              <span style="color: #5b6578;">image</span><span style="color: #d6dbe6;">payments-api@sha256:3f9a…</span>
+              <span style="color: #5b6578;">service acct</span><span style="color: #d6dbe6;">payments-api</span>
+              <span style="color: #5b6578;">owner</span><span style="color: #d6dbe6;">team-payments</span>
+              <span style="color: #5b6578;">replicas</span><span style="color: #d6dbe6;">3 · 2 nominal</span>
+            </div>
+          </div>
+
+          <div class="rise3" style="display: flex; flex-direction: column; gap: 10px;">
+            <div style="display: flex; align-items: center; gap: 8px;"><span style="font-size: 11px; letter-spacing: 0.14em; color: #5b6578;">INVESTIGATION TRACE</span><span class="mono" style="font-size: 11px; color: #5b6578; margin-left: auto;">41 s · €0.31</span></div>
+            <div style="display: flex; flex-direction: column; gap: 2px;">
+              <div style="display: flex; gap: 10px; align-items: flex-start; padding: 6px 8px; margin: 0 -8px; border-radius: 6px; transition: background 0.15s ease;" style-hover="background: #0e1320;"><span class="mono" style="font-size: 11px; color: #5b6578; width: 34px; flex-shrink: 0;">SLM</span><div style="font-size: 12.5px; color: #c3cad8; line-height: 1.45;">Local triage flagged E1 as anomalous against the user's 90-day exec baseline. Escalated. <span class="mono" style="color: #5b6578;">0.4 s</span></div></div>
+              <div style="display: flex; gap: 10px; align-items: flex-start; padding: 6px 8px; margin: 0 -8px; border-radius: 6px; transition: background 0.15s ease;" style-hover="background: #0e1320;"><span class="mono" style="font-size: 11px; color: #ffb072; width: 34px; flex-shrink: 0;">LLM</span><div style="font-size: 12.5px; color: #c3cad8; line-height: 1.45;"><span style="color: #eef2f8;">Workloads</span> pulled the pod's process tree and diffed it against the image manifest. <span class="mono" style="color: #5b6578;">11 s</span></div></div>
+              <div style="display: flex; gap: 10px; align-items: flex-start; padding: 6px 8px; margin: 0 -8px; border-radius: 6px; transition: background 0.15s ease;" style-hover="background: #0e1320;"><span class="mono" style="font-size: 11px; color: #ffb072; width: 34px; flex-shrink: 0;">LLM</span><div style="font-size: 12.5px; color: #c3cad8; line-height: 1.45;"><span style="color: #eef2f8;">Workloads</span> verified the cosign signature and checked the debug-image allowlist. <span class="mono" style="color: #5b6578;">8 s</span></div></div>
+              <div style="display: flex; gap: 10px; align-items: flex-start; padding: 6px 8px; margin: 0 -8px; border-radius: 6px; transition: background 0.15s ease;" style-hover="background: #0e1320;"><span class="mono" style="font-size: 11px; color: #ffb072; width: 34px; flex-shrink: 0;">LLM</span><div style="font-size: 12.5px; color: #c3cad8; line-height: 1.45;"><span style="color: #eef2f8;">Workloads</span> compared cgroup CPU against the 14-day baseline and the sibling replicas. <span class="mono" style="color: #5b6578;">6 s</span></div></div>
+              <div style="display: flex; gap: 10px; align-items: flex-start; padding: 6px 8px; margin: 0 -8px; border-radius: 6px; transition: background 0.15s ease;" style-hover="background: #0e1320;"><span class="mono" style="font-size: 11px; color: #ffb072; width: 34px; flex-shrink: 0;">LLM</span><div style="font-size: 12.5px; color: #c3cad8; line-height: 1.45;"><span style="color: #eef2f8;">Orchestrator</span> checked Git, rollouts and CronJobs, then wrote the verdict and the manifests. <span class="mono" style="color: #5b6578;">16 s</span></div></div>
+            </div>
+            <span style="font-size: 12px; color: #8fd3ff; cursor: pointer;" style-hover="color: #c2e7ff;">View full trace and 14 tool calls</span>
+          </div>
+
+          <div class="rise4" style="display: flex; flex-direction: column; gap: 10px;">
+            <div style="font-size: 11px; letter-spacing: 0.14em; color: #5b6578;">WHY CONFIDENCE 0.86</div>
+            <div style="font-size: 12.5px; color: #9fb3c8; line-height: 1.5;">Three independent signals inside one orbit agree, and the sequence — exec, unknown binary, CPU pin — matches a known pattern.</div>
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+              <div style="display: flex; gap: 8px; align-items: flex-start;"><span class="mono" style="font-size: 11px; color: #e8c96a; flex-shrink: 0;">−0.08</span><span style="font-size: 12px; color: #9fb3c8; line-height: 1.45;">the user has not been asked to confirm the session</span></div>
+              <div style="display: flex; gap: 8px; align-items: flex-start;"><span class="mono" style="font-size: 11px; color: #e8c96a; flex-shrink: 0;">−0.06</span><span style="font-size: 12px; color: #9fb3c8; line-height: 1.45;">no Network orbit in v1, so the destination is unverified</span></div>
+            </div>
+            <div style="height: 4px; border-radius: 2px; background: #141b2b; overflow: hidden;"><div class="grow" style="height: 4px; background: #ff8a5b;"></div></div>
+          </div>
+
+          <div style="flex-grow: 1;"></div>
+
+          <div class="rise4" style="display: flex; flex-direction: column; gap: 8px;">
+            <div style="font-size: 11px; letter-spacing: 0.14em; color: #5b6578;">RELATED</div>
+            <div style="border: 1px solid #1a2130; border-radius: 8px; padding: 10px 12px; display: flex; align-items: center; gap: 10px; cursor: pointer; transition: border-color 0.18s ease, background 0.18s ease, transform 0.18s ease;" style-hover="border-color: #2c3a55; background: #0d121d; transform: translateY(-1px);">
+              <span style="width: 8px; height: 8px; border-radius: 50%; background: #e8c96a; display: inline-block;"></span>
+              <div style="display: flex; flex-direction: column; gap: 2px;"><span style="font-size: 12.5px; color: #d6dbe6;">Container running as root with a writable <span class="mono">/tmp</span></span><span class="mono" style="font-size: 11px; color: #5b6578;">VRD-0141 · Workloads · 3 h ago · same pod</span></div>
+            </div>
+            <div style="border: 1px solid #1a2130; border-radius: 8px; padding: 10px 12px; display: flex; align-items: center; gap: 10px; cursor: pointer; transition: border-color 0.18s ease, background 0.18s ease, transform 0.18s ease;" style-hover="border-color: #2c3a55; background: #0d121d; transform: translateY(-1px);">
+              <span style="width: 8px; height: 8px; border-radius: 50%; background: #e8c96a; display: inline-block;"></span>
+              <div style="display: flex; flex-direction: column; gap: 2px;"><span style="font-size: 12.5px; color: #d6dbe6;">Unsigned image deployed to <span class="mono">data/ingest</span></span><span class="mono" style="font-size: 11px; color: #5b6578;">VRD-0139 · Workloads · 19 h ago</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    </sc-if>
+  </div>
+
+  <!-- Raw event drawer -->
+  <sc-if value="{{ evidenceOpen }}">
+    <div onClick="{{ closeAll }}" class="veil" style="position: absolute; inset: 0; background: rgba(3,5,9,0.72); z-index: 50;"></div>
+    <div class="pop" style="position: absolute; top: 0; right: 0; bottom: 0; width: 560px; background: #090d15; border-left: 1px solid #222b3d; box-shadow: -24px 0 60px rgba(0,0,0,0.6); z-index: 60; display: flex; flex-direction: column;">
+      <div style="display: flex; align-items: center; gap: 10px; padding: 18px 22px; border-bottom: 1px solid #1a2130;">
+        <span class="mono" style="font-size: 11px; padding: 2px 7px; border-radius: 4px; background: #14202e; color: #8fd3ff;">{{ evId }}</span>
+        <span style="font-size: 15px; color: #eef2f8;">{{ evTitle }}</span>
+        <span class="mono" style="font-size: 11px; color: #5b6578;">{{ evTime }}</span>
+        <span onClick="{{ closeAll }}" style="margin-left: auto; width: 26px; height: 26px; border-radius: 6px; display: flex; align-items: center; justify-content: center; color: #7f8ba0; cursor: pointer; transition: background 0.15s ease;" style-hover="background: #141b2b; color: #eef2f8;">×</span>
+      </div>
+      <div style="padding: 18px 22px; display: flex; flex-direction: column; gap: 16px; overflow: hidden;">
+        <div style="display: flex; flex-direction: column; gap: 6px;">
+          <span style="font-size: 11px; letter-spacing: 0.14em; color: #5b6578;">WHY IT MATTERS</span>
+          <span style="font-size: 13px; color: #c3cad8; line-height: 1.5;">{{ evWhy }}</span>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 6px;">
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <span style="font-size: 11px; letter-spacing: 0.14em; color: #5b6578;">RAW EVENT</span>
+            <span class="mono" style="font-size: 11px; color: #465061;">{{ evSource }}</span>
+            <div style="flex-grow: 1;"></div>
+            <span onClick="{{ copyRaw }}" style="font-size: 12px; color: #8fd3ff; cursor: pointer;" style-hover="color: #c2e7ff;">{{ copyRawLabel }}</span>
+          </div>
+          <pre class="mono" style="margin: 0; padding: 14px; font-size: 11.5px; line-height: 1.6; color: #9fb3c8; background: #0b0f18; border: 1px solid #1a2130; border-radius: 8px; white-space: pre-wrap; overflow: hidden;">{{ evRaw }}</pre>
+        </div>
+        <div class="mono" style="font-size: 11px; color: #5b6578; line-height: 1.6;">Evidence is stored verbatim. Orbital never edits or summarises the record it reasons from — this is the exact payload the orbit read.</div>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;state&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;verdict&quot;,&quot;stale&quot;,&quot;loading&quot;,&quot;error&quot;],&quot;default&quot;:&quot;verdict&quot;,&quot;tsType&quot;:&quot;string&quot;,&quot;section&quot;:&quot;Screen state&quot;}}">
+class Component extends DCLogic {
+  state = { view: null, reviewed: false, shareOpen: false, evidence: null, manifestsOpen: true, copied: null };
+  view() { return this.state.view ?? this.props.state ?? 'verdict'; }
+  tab(id) {
+    const on = this.view() === id;
+    return 'padding: 3px 10px; border-radius: 5px; font-size: 11px; cursor: pointer; transition: background 0.15s ease, color 0.15s ease; ' +
+      (on ? 'background: #141b2b; color: #eef2f8;' : 'color: #5b6578;');
+  }
+  set(view) { return () => this.setState({ view, shareOpen: false, evidence: null }); }
+  row(id) {
+    const on = this.state.evidence === id;
+    return 'display: flex; gap: 16px; padding: 8px 10px 8px 20px; margin-left: -10px; position: relative; border-radius: 6px; cursor: pointer; transition: background 0.15s ease; ' +
+      (on ? 'background: #141b2b;' : '');
+  }
+  card(id) {
+    const on = this.state.evidence === id;
+    return 'border: 1px solid ' + (on ? '#33405c' : '#1a2130') + '; border-radius: 8px; background: #0b0f18; display: flex; flex-direction: column; overflow: hidden; cursor: pointer; transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;';
+  }
+  flash(key) {
+    clearTimeout(this._c);
+    this.setState({ copied: key });
+    this._c = setTimeout(() => this.setState({ copied: null }), 1600);
+  }
+  componentWillUnmount() { clearTimeout(this._c); clearTimeout(this._t); }
+  renderVals() {
+    const v = this.view();
+    const is = k => v === k;
+    const ev = this.state.evidence;
+    const c = this.state.copied;
+    const data = {
+      E1: { id: 'E1', title: 'Kubernetes audit log', time: '14:02:11', source: 'apiserver audit · stage ResponseComplete',
+        why: 'This is the entry point. An interactive shell in production is rare for this user, and everything that follows descends from this session.',
+        raw: '{\n  "verb": "create",\n  "requestURI": "/api/v1/namespaces/prod/pods/payments-api-7d9f/exec",\n  "user": { "username": "jsmith@…", "groups": ["platform"] },\n  "sourceIPs": ["10.4.12.77"],\n  "objectRef": { "namespace": "prod", "name": "payments-api-7d9f", "subresource": "exec" },\n  "annotations": { "authorization.k8s.io/decision": "allow" },\n  "requestReceivedTimestamp": "14:02:11.402Z",\n  "command": ["/bin/sh"]\n}' },
+      E2: { id: 'E2', title: 'Tetragon process_exec', time: '14:04:38', source: 'eBPF process observer · node aks-np1-vmss000007',
+        why: 'The binary does not exist in the signed image, and its parent is the shell from E1 — so it was introduced at runtime, not deployed.',
+        raw: '{\n  "process": {\n    "binary": "/tmp/.x/kdevtmpfsi",\n    "arguments": "-o stratum+tcp://… -u 4A8f… --donate-level 1",\n    "uid": 0,\n    "parent": { "binary": "/bin/sh", "exec_id": "…exec-session-7f2a" }\n  },\n  "pod": { "namespace": "prod", "name": "payments-api-7d9f", "container": "api" },\n  "image": "payments-api@sha256:3f9a…",\n  "in_image_manifest": false,\n  "time": "14:04:38.117Z"\n}' },
+      E3: { id: 'E3', title: 'cgroup metrics + process args', time: '14:05:02', source: 'kubelet cgroup v2 · 10 s resolution',
+        why: 'Sustained full-core use by that same process, against a 14-day baseline of 0.4 cores, is what makes mining the most likely reading.',
+        raw: '{\n  "pod": "prod/payments-api-7d9f",\n  "cpu_cores_used": 7.81,\n  "cpu_limit": 8,\n  "threads_in_process": 8,\n  "baseline_14d_p95": 0.41,\n  "throttled_since": "14:05:20Z",\n  "sibling_replicas": [ { "cpu": 0.38 }, { "cpu": 0.44 } ],\n  "attributed_process": "/tmp/.x/kdevtmpfsi"\n}' }
+    };
+    const cur = data[ev] || { id: '', title: '', time: '', source: '', why: '', raw: '' };
+    return {
+      isVerdict: is('verdict'), isStale: is('stale'), isLoading: is('loading'), isError: is('error'),
+      showVerdict: is('verdict') || is('stale'),
+      tabVerdict: this.tab('verdict'), tabStale: this.tab('stale'),
+      tabLoading: this.tab('loading'), tabError: this.tab('error'),
+      setVerdict: this.set('verdict'), setStale: this.set('stale'),
+      setLoading: this.set('loading'), setError: this.set('error'),
+      retry: () => { this.setState({ view: 'loading' }); clearTimeout(this._t); this._t = setTimeout(() => this.setState({ view: 'verdict' }), 1400); },
+      reviewed: this.state.reviewed,
+      reviewLabel: this.state.reviewed ? 'Reviewed ✓' : 'Mark reviewed',
+      reviewBtn: 'padding: 10px 14px; border-radius: 6px; font-size: 13px; cursor: pointer; transition: background 0.15s ease; ' +
+        (this.state.reviewed ? 'background: #10231a; color: #9fe6c4;' : 'background: #1a2130; color: #eef2f8;'),
+      statusLabel: this.state.reviewed ? 'Reviewed' : 'Open',
+      statusPill: 'font-size: 11px; padding: 2px 8px; border-radius: 999px; ' +
+        (this.state.reviewed ? 'background: #10231a; color: #5ee3a1;' : 'border: 1px solid #222b3d; color: #9fb3c8;'),
+      toggleReview: e => { if (e && e.stopPropagation) e.stopPropagation(); this.setState(s => ({ reviewed: !s.reviewed, shareOpen: false })); },
+      unreview: e => { if (e && e.stopPropagation) e.stopPropagation(); this.setState({ reviewed: false }); },
+      shareOpen: this.state.shareOpen,
+      toggleShare: e => { if (e && e.stopPropagation) e.stopPropagation(); this.setState(s => ({ shareOpen: !s.shareOpen })); },
+      closeAll: () => this.setState({ shareOpen: false, evidence: null }),
+      exportLabel: c === 'report' ? 'Report copied ✓' : 'Export report',
+      copyReport: e => { if (e && e.stopPropagation) e.stopPropagation(); this.flash('report'); },
+      manifestsOpen: this.state.manifestsOpen,
+      manifestToggle: this.state.manifestsOpen ? 'Hide' : 'Show',
+      toggleManifests: e => { if (e && e.stopPropagation) e.stopPropagation(); this.setState(s => ({ manifestsOpen: !s.manifestsOpen })); },
+      copyAllLabel: c === 'all' ? 'Copied ✓' : 'Copy all',
+      copyAll: e => { if (e && e.stopPropagation) e.stopPropagation(); this.flash('all'); },
+      copyOneLabel: c === 'one' ? 'Copied ✓' : 'Copy',
+      copyOne: e => { if (e && e.stopPropagation) e.stopPropagation(); this.flash('one'); },
+      copyTwoLabel: c === 'two' ? 'Copied ✓' : 'Copy',
+      copyTwo: e => { if (e && e.stopPropagation) e.stopPropagation(); this.flash('two'); },
+      copyRawLabel: c === 'raw' ? 'Copied ✓' : 'Copy JSON',
+      copyRaw: e => { if (e && e.stopPropagation) e.stopPropagation(); this.flash('raw'); },
+      rowE1: this.row('E1'), rowE2: this.row('E2'), rowE3: this.row('E3'),
+      cardE1: this.card('E1'), cardE2: this.card('E2'), cardE3: this.card('E3'),
+      openE1: e => { if (e && e.stopPropagation) e.stopPropagation(); this.setState({ evidence: 'E1', shareOpen: false }); },
+      openE2: e => { if (e && e.stopPropagation) e.stopPropagation(); this.setState({ evidence: 'E2', shareOpen: false }); },
+      openE3: e => { if (e && e.stopPropagation) e.stopPropagation(); this.setState({ evidence: 'E3', shareOpen: false }); },
+      evidenceOpen: !!ev,
+      evId: cur.id, evTitle: cur.title, evTime: cur.time, evSource: cur.source, evWhy: cur.why, evRaw: cur.raw
+    };
+  }
+}
+</script>
+</body>
+</html>
