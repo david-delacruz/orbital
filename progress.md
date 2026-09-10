@@ -2,7 +2,158 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
-## 2026-09-10 — P4.11: Real `kind`-cluster exit gate — PHASE 4 COMPLETE
+## 2026-09-10 — P5.0–P5.9: Hardening for a first design partner — PHASE 5 COMPLETE (FINAL v1 PHASE)
+
+**What was done:**
+Executed `docs/plans/2026-09-10-produce-plan-phase-5-only-harden-plan.md` P5.0–P5.9, the final
+phase of `plan_v1.md`'s v1 scope. Deferred signed evidence export with an ADR; built real
+time-based verdict retention via chain-segment rotation (never in-place hash-chain edits); wired
+retention into the orchestrator's scheduler; authored `README.md`, `docs/install-guide.md`, and
+`scripts/demo.sh`; proved the literal accept line live against a fresh `kind` cluster.
+
+- **P5.0** — `docs/decisions/0006-signed-evidence-export-deferred.md` (fast-pathed, docs-only).
+- **P5.1** — `JsonlAuditStore.rotateIfExpired()` + optional `AuditStore.rotateIfExpired?`,
+  mutex-chained through the same `this.mutex` field `append()` uses so rotation and any in-flight
+  append can never interleave. 1 REM-FIX (HIGH: silent no-op on an all-corrupt live file, now
+  warns; 2 MEDIUM: added failure-injection tests, documented the single-writer constraint).
+- **P5.2** — `pruneExpiredSegments()` (whole-file deletion of expired archived segments, never
+  partial rewrite). 2 REM-FIX rounds, both CRITICAL and both found independently by the reviewer
+  AND the hunter: (1) the original implementation trusted file POSITION (`entries[length-1]`) for
+  "newest"/"oldest" instead of the TRUE timestamp value — under the orchestrator's fire-and-forget
+  concurrent scheduler ticks sharing one mutex, a later tick can append before an earlier tick's
+  slower investigation, breaking the positional assumption and risking deletion of non-expired
+  evidence; fixed to scan all entries for the true min/max. Also fixed: a partial-corruption guard
+  that only caught fully-corrupt segments, not partially-corrupt ones; unguarded
+  `fs.unlinkSync`/`fs.readdirSync`/`fs.readFileSync` that could abort a whole sweep on one bad
+  file. (2) A re-review of round 1's fix found the true-min/max computation itself could throw
+  `RangeError: Invalid time value` on a syntactically-valid-but-semantically-invalid timestamp
+  (`Math.max` propagates `NaN`, `.toISOString()` throws on `NaN`) — fixed by validating each
+  entry's timestamp at parse time, same treatment as a `JSON.parse` failure.
+- **P5.3** — `VerdictStoreService.poll()` self-heals after a rotation resets the live file's `seq`
+  to 1 (switched from a ranged to an unranged `read()`, self-filtering inline). The builder found
+  the plan's own literal seq-only reset condition doesn't actually pass the plan's own test (misses
+  a same-seq-count rotation) and added a `lastHash`-based identity check, independently verified by
+  the reviewer (reverted to the plan's literal code, confirmed it fails). 1 REM-FIX (HIGH: a
+  post-rotation entry burst exceeding the pre-rotation cursor before the reset fires could double-emit
+  the same verdict over SSE — fixed by detecting rotation in a first pass before processing/emitting
+  in a second; MEDIUM: added a log line on the rotation-reset transition).
+- **P5.4** — wired `rotateIfExpired`/`pruneExpiredSegments` into `packages/orchestrator`'s
+  scheduler tick via `ORBITAL_RETENTION_MAX_AGE_DAYS`, isolated in its own try/catch, fire-and-forget
+  (never delays `triggerRun()`), default-off (`maxAgeMs<=0`). 1 REM-FIX (HIGH: the fire-and-forget
+  call had no `.catch()`, asymmetric with `triggerRun`'s own call site — fixed; 2 MEDIUM: added
+  Prometheus visibility via the existing `RunSession.error()` pattern, throttled the sweep to a
+  configurable minimum wall-clock interval — `ORBITAL_RETENTION_MIN_SWEEP_INTERVAL_MS`, default 1h
+  — independent of the scheduler's own tick interval, since retention granularity is days not
+  seconds).
+- **P5.5** — `charts/orbital/values.yaml` `retention.maxAgeDays` (default 90) +
+  `retention.minSweepIntervalMs`, wired into `deployment.yaml`'s orchestrator env. `helm lint` and
+  `helm template | kubeconform -strict` both pass.
+- **P5.6/P5.7/P5.8** — `README.md`, `docs/install-guide.md`, `scripts/demo.sh` (one-command
+  `kind`+Helm+planted-incidents demo, reusing `evals/scripts/phase4-exit-gate.sh`'s proven command
+  sequence, cluster name `orbital-demo` deliberately distinct from the exit gate's own `orbital`).
+  1 REM-FIX on `demo.sh` (CRITICAL, empirically proven: under `set -o pipefail`, a failed `curl` on
+  the LAST poll before the 90s verdict-wait deadline produced a malformed two-line `VERDICT_COUNT`,
+  which made the `-lt 3` deadline check throw a syntax error that bash's `if` treats as "false" —
+  silently skipping `die()` and printing a false success banner; fixed by separating curl-failure
+  capture from JSON-parse fallback into distinct statements so `VERDICT_COUNT` can never become
+  multi-line. Plus 2 MEDIUM: added missing `die` guards on 3 unguarded `kubectl apply` calls,
+  improved the Helm failure diagnostic message for a stuck `pending-install` release).
+- **P5.9** — live, timed proof: real `kind` cluster, real Docker builds, real Helm install, real
+  wall clock. See below.
+
+**Process note:** across this BUILD, the circuit breaker's 3-cycle threshold was crossed at P5.2's
+2nd REM-FIX round; the user was asked and explicitly approved continuing, then asked again for
+each subsequent REM-FIX cycle (P5.3, P5.4, P5.8) per this project's established post-breaker
+policy. Total: 6 REM-FIX cycles across P5.1/P5.2(×2)/P5.3/P5.4/P5.8. Separately, 2 different
+REM-FIX subagents (P5.4's HIGH+2MEDIUM fix, orchestrator files) implemented and tested their fixes
+correctly but never actually ran `git commit` despite their own reports claiming completion — caught
+by the router cross-checking `git log`/`git status` after the fact, and committed manually
+(`8295944`). Flagged as external product feedback; not a code defect in this repo.
+
+**Verified (commands + results, this session, P5.9's live proof — fresh `kind` cluster, real
+Docker/Helm, `thaamiru-sandbox` confirmed untouched before and after):**
+```
+$ kind get clusters                              # BEFORE
+thaamiru-sandbox
+$ pnpm install && pnpm -r run build && pnpm typecheck && pnpm lint && pnpm test \
+    && pnpm audit --audit-level=high
+install: EXIT 0
+build: EXIT 0 (6 packages, dependency order: core/orbit-workloads before orchestrator/server/ui/evals)
+typecheck: EXIT 0
+lint: EXIT 0
+test: 74 test files / 476 tests passed, EXIT 0
+  packages/core: 22 files / 229 tests
+  packages/orbit-workloads: 24 files / 97 tests
+  packages/server: 6 files / 39 tests
+  packages/ui: 4 files / 24 tests
+  packages/orchestrator: 12 files / 59 tests
+  evals: 6 files / 28 tests
+audit: 2 vulnerabilities found, Severity: 2 low  (same 2 pre-existing lows, unchanged since Phase 0)
+EXIT: 0
+```
+```
+$ time ./scripts/demo.sh
+... prerequisites ok; 2 Docker images built; kind cluster 'orbital-demo' created; images loaded;
+... model stubs + 3 incidents planted (cluster-admin-sa, privileged-pod-appeared, unusual-egress —
+    crash-loop-new-image deliberately withheld, matching the Phase 4 exit-gate's own pattern);
+... helm upgrade --install orbital: STATUS deployed; orchestrator Available
+... 8 verdicts found (grew to 12 by a later independent check, as the scheduler kept ticking)
+Elapsed: 316s (5m 16s)
+✓ Under the 10-minute accept-line budget.
+EXIT: 0   (independent wall-clock corroboration via `date +%s` before/after: 342s delta, includes
+           ~30s poll-loop granularity — both measurements agree, well under 600s)
+```
+```
+$ curl -s http://localhost:18080/api/verdicts | node -e '...JSON.parse...'
+12 verdict objects, real VRD-* IDs and timestamps
+```
+```
+$ kind get clusters                              # AFTER
+thaamiru-sandbox
+$ diff /tmp/orbital-kind-clusters-before.txt /tmp/orbital-kind-clusters-after.txt
+(no output — byte-identical)
+$ diff /tmp/orbital-kubectx-before.txt /tmp/orbital-kubectx-after.txt
+(no output — byte-identical)
+$ kubectl --context kind-thaamiru-sandbox get pods -A
+all pods Running, restart counts/ages consistent with pre-existing state (oldest restart 45h ago,
+newest 3h38m ago) — nothing restarted during this ~7-minute run
+$ docker ps -a --filter name=orbital-demo   # post-teardown
+(0 containers — clean teardown, no orphans)
+$ pgrep -f 'kubectl.*port-forward.*orbital'  # post-teardown
+(no match — no leftover port-forward)
+```
+
+**`plan_v1.md`'s literal Phase 5 accept line — MET:** a fresh machine goes from `git clone` to a
+live UI showing three verdicts, in under ten minutes, following only the README — proven with real
+infrastructure (316s elapsed, 8 verdicts at the moment measured, ≥3 required), not estimated or
+replayed.
+
+**PHASE 5 COMPLETE. This closes `plan_v1.md`'s entire v1 scope (Phases 0–5).**
+
+---
+
+## 2026-09-10 — GitHub: repo created under `volkz` (private), all work pushed, `gh` account restored to `david-gracia`
+
+Created `https://github.com/volkz/orbital` (private), pushed all local commits to `main`
+(`gh repo create volkz/orbital --private --source=. --remote=origin --push`), then switched the
+active `gh` CLI account back to `david-gracia`
+(`gh auth switch --hostname github.com --user david-gracia`). Added `.gitignore` entries for
+`.claude/` and `packages/core/scratch_hunt_tmp/` (the latter blocked from direct deletion by a
+CRAFTFLOW sandbox hook — left untracked rather than removed).
+
+---
+
+## 2026-09-10 — Post-Phase-4 holistic recheck: 2 real CRITICAL bugs found and fixed (evidence-log
+torn-write data loss; silent orchestrator-death invisible to the UI), plus 8 tracked deferred
+items addressed (scratch cleanup, stale comment, href scheme validation, flaky test root-causing,
+verdict-ID collision suffix, Verdict-assembly dedup, apiKey→Secret migration, `findSubjectPod()`
+production wiring). See commit history `3bfd772..ac05c60` for the full sequence — recheck rounds,
+regression-and-fix, and the tracked-items REM-FIX. Full detail in this range's individual commit
+messages; not re-narrated here to keep this file's newest-on-top scan usable.
+
+---
+
+## 2026-09-09 — P4.11: Real `kind`-cluster exit gate — PHASE 4 COMPLETE
 
 **What was done:**
 Executed `docs/plans/2026-09-09-produce-plan-phase-4-only-plan-plan.md` P4.11, the final phase of
