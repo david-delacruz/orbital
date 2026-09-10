@@ -50,6 +50,8 @@ spec:
             - { name: ORBITAL_MAX_USD_PER_RUN, value: "{{ .Values.orchestrator.maxUsdPerRun }}" }
             - { name: ORBITAL_PROMETHEUS_PORT, value: "{{ .Values.orchestrator.prometheusPort }}" }
             - { name: ORBITAL_AUDIT_LOG_PATH, value: "/data/evidence.jsonl" }
+            - { name: ORBITAL_RETENTION_MAX_AGE_DAYS, value: "{{ .Values.retention.maxAgeDays }}" }
+            - { name: ORBITAL_RETENTION_MIN_SWEEP_INTERVAL_MS, value: "{{ .Values.retention.minSweepIntervalMs }}" }
             - { name: ORBITAL_POLICY_PATH, value: "/etc/orbital/policy.json" }
             {{- if .Values.delivery.slack.webhookUrl }}
             - { name: ORBITAL_SLACK_WEBHOOK_URL, value: "{{ .Values.delivery.slack.webhookUrl }}" }

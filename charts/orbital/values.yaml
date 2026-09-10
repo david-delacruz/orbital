@@ -14,6 +14,22 @@ orchestrator:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { cpu: 500m, memory: 512Mi }
 
+retention:
+  # Days after which an evidence-log entry is eligible for retention pruning. Pruning never
+  # edits an entry in place (see packages/core/src/audit-log/jsonl-store.ts's
+  # rotateIfExpired() doc comment) -- it rotates the live segment to a frozen archive once its
+  # oldest entry crosses this threshold, then deletes whole archive segments once their newest
+  # entry also crosses it. Actual deletion can lag up to ~2x this value in the worst case, an
+  # accepted trade-off documented alongside rotateIfExpired(). Set to 0 to disable pruning
+  # entirely (evidence log grows unbounded).
+  maxAgeDays: 90
+  # Minimum time between retention sweeps, in milliseconds. Retention granularity is days, so
+  # there is no need to re-sweep the live evidence log + every archived segment on every
+  # scheduler tick (default 60s) once retention is enabled. Only meaningful when maxAgeDays > 0
+  # -- matches packages/orchestrator/src/main.ts's own ORBITAL_RETENTION_MIN_SWEEP_INTERVAL_MS
+  # default (HOUR_MS, P5.4 REM-FIX MEDIUM).
+  minSweepIntervalMs: "3600000"
+
 server:
   port: 3000
   resources:
