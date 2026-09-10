@@ -5,7 +5,7 @@
     "lib": ["ES2022", "DOM"],
     "rootDir": "src",
     "noEmit": true,
-    "types": ["vitest/globals"]
+    "types": ["vitest/globals", "vite/client"]
   },
   "include": ["src"]
 }

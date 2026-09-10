@@ -68,7 +68,7 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
   if (loadStatus === 'error') {
     return (
       <div className="verdict-detail verdict-detail--error">
-        <button onClick={onBack}>← Back</button>
+        <button className="verdict-detail__back" onClick={onBack}>← Back</button>
         <p role="alert">Unable to load verdict {id} — please try again.</p>
       </div>
     );
@@ -80,18 +80,24 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
 
   return (
     <div className="verdict-detail">
-      <button onClick={onBack}>← Back</button>
-      <header>
-        <span>{verdict.id}</span> <span>{verdict.severity}</span>
+      <button className="verdict-detail__back" onClick={onBack}>← Back</button>
+      <header className="verdict-detail__header">
+        <span>{verdict.id}</span>{' '}
+        <span className="verdict-detail__severity-badge" data-severity={verdict.severity.toLowerCase()}>
+          {verdict.severity}
+        </span>
         <span>confidence {verdict.confidence}</span>
-        <p>WHY CONFIDENCE {verdict.confidence}: {verdict.confidenceRationale}</p>
+        <p className="verdict-detail__confidence-callout">
+          WHY CONFIDENCE {verdict.confidence}: {verdict.confidenceRationale}
+        </p>
         <span>{verdict.status}</span>
         <span>{verdict.issuedAt} ({formatRelativeTime(verdict.issuedAt)})</span>
         <span>{orbitsInvolved(verdict).length} orbit{orbitsInvolved(verdict).length === 1 ? '' : 's'} involved</span>
         <h1>{verdict.title}</h1>
         <p>{verdict.whatHappened}</p>
       </header>
-      <section aria-label="timeline">
+      <section aria-label="timeline" className="verdict-detail__timeline">
+        <h2>Timeline</h2>
         {verdict.timeline.map((t, i) => (
           <div key={i}>
             {t.time} · {t.orbit} · {t.summary}{t.detail ? ` — ${t.detail}` : ''}
@@ -99,7 +105,8 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
           </div>
         ))}
       </section>
-      <section aria-label="evidence">
+      <section aria-label="evidence" className="verdict-detail__evidence">
+        <h2>Evidence</h2>
         {verdict.evidence.map((e) => (
           <div key={e.id} id={`evidence-${e.id}`}>
             {e.source} · {e.timestamp}
@@ -114,29 +121,51 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
           </div>
         ))}
       </section>
-      <section aria-label="checked">
+      <section aria-label="checked" className="verdict-detail__checked">
+        <h2>Checked and ruled out</h2>
         {verdict.checked.map((c, i) => (
-          <div key={i}>{c.reassuring ? '✓' : '⚠'} {c.claim} — {c.reason}</div>
+          <div key={i}>
+            <span className={c.reassuring ? 'checked__icon checked__icon--reassuring' : 'checked__icon checked__icon--inconclusive'}>
+              {c.reassuring ? '✓' : '⚠'}
+            </span>{' '}
+            {c.claim} — {c.reason}
+          </div>
         ))}
       </section>
-      <section aria-label="recommendation">
+      <section aria-label="recommendation" className="verdict-detail__recommendation">
+        <h2>Recommendation</h2>
         <p>{verdict.recommendation.action}</p>
+        {verdict.recommendation.suggestedManifests.length > 0 && (
+          <p className="verdict-detail__suggested-manifests">
+            Suggested manifests are attached to the report.
+          </p>
+        )}
         <p>Blast radius: {verdict.recommendation.blastRadius}</p>
+        <p className="verdict-detail__reversibility">
+          Reversibility: {verdict.recommendation.reversibility}
+          {verdict.recommendation.reversibilityNote ? ` — ${verdict.recommendation.reversibilityNote}` : ''}
+        </p>
       </section>
-      <section aria-label="affected-asset">
+      <section aria-label="affected-asset" className="verdict-detail__affected-asset">
+        <h2>Affected asset</h2>
         {Object.entries(verdict.affectedAsset).map(([k, v]) => (
           <div key={k}>{k}: {String(v)}</div>
         ))}
       </section>
-      <section aria-label="investigation-trace">
+      <section aria-label="investigation-trace" className="verdict-detail__investigation-trace">
+        <h2>Investigation trace</h2>
         <p>{verdict.investigationTrace.durationSeconds}s · €{verdict.investigationTrace.costEur}</p>
         <ol>
           {verdict.investigationTrace.steps.map((s, i) => (
-            <li key={i}>{s.tier}{s.actor ? ` · ${s.actor}` : ''} — {s.description}</li>
+            <li key={i}>
+              <span className="investigation-trace__tier">{s.tier}</span>
+              {s.actor ? ` · ${s.actor}` : ''} — {s.description}
+            </li>
           ))}
         </ol>
       </section>
-      <section aria-label="related">
+      <section aria-label="related" className="verdict-detail__related">
+        <h2>Related</h2>
         {verdict.relatedVerdicts.map((r) => (
           <div key={r.id}>
             <span

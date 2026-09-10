@@ -271,6 +271,61 @@ describe('VerdictDetail', () => {
     expect(screen.getByText('javascript:alert(1)')).toBeInTheDocument();
   });
 
+  // ---------------------------------------------------------------------------
+  // Regression: recommendation.suggestedManifests is a real schema field present in the API
+  // data but was never rendered anywhere in the recommendation section -- a silent content
+  // gap, not just a styling gap.
+  // ---------------------------------------------------------------------------
+
+  test('Regression: renders "Suggested manifests are attached to the report" when recommendation.suggestedManifests has items', async () => {
+    const withManifests: Verdict = {
+      ...fixture,
+      recommendation: {
+        ...fixture.recommendation,
+        suggestedManifests: [{ name: 'networkpolicy.yaml', content: 'apiVersion: v1' }],
+      },
+    };
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withManifests);
+
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+
+    expect(screen.getByText(/suggested manifests are attached to the report/i)).toBeInTheDocument();
+  });
+
+  test('Variant: omits the suggested-manifests line when recommendation.suggestedManifests is empty', async () => {
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(fixture); // fixture.recommendation.suggestedManifests === []
+
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+
+    expect(screen.queryByText(/suggested manifests are attached to the report/i)).toBeNull();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Regression: recommendation.reversibility/reversibilityNote are real schema fields
+  // (mandated by plan_v1.md per field-coverage.spec.ts) present in the API data but were never
+  // rendered in the recommendation section at all.
+  // ---------------------------------------------------------------------------
+
+  test('Regression: renders recommendation.reversibility and reversibilityNote', async () => {
+    const withReversibility: Verdict = {
+      ...fixture,
+      recommendation: {
+        ...fixture.recommendation,
+        reversibility: 'partially_reversible',
+        reversibilityNote: 'Deleting the pod is fine; the attached PVC cannot be recovered.',
+      },
+    };
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withReversibility);
+
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+
+    expect(screen.getByText(/partially_reversible/)).toBeInTheDocument();
+    expect(screen.getByText(/PVC cannot be recovered/)).toBeInTheDocument();
+  });
+
   test('closes its SSE subscription on unmount', async () => {
     vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(fixture);
 

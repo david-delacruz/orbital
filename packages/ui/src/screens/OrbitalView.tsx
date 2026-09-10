@@ -147,10 +147,12 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
             : "Orchestrator hasn't reported yet — investigate."}
         </p>
       )}
-      <div className="core">prod cluster</div>
-      <div className={`orbit-node orbit-node--${orbitStatus.status}`}>
-        <span className="orbit-node__name">{WORKLOADS_ORBIT_NAME}</span>
-        <span className="orbit-node__summary">{orbitStatus.findingSummary}</span>
+      <div className="orbital-view__orbit-column">
+        <div className="core">prod cluster</div>
+        <div className={`orbit-node orbit-node--${orbitStatus.status}`}>
+          <span className="orbit-node__name">{WORKLOADS_ORBIT_NAME}</span>
+          <span className="orbit-node__summary">{orbitStatus.findingSummary}</span>
+        </div>
       </div>
       <div className="verdicts-panel">
         <div className="verdicts-panel__header">
@@ -166,7 +168,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
             className={i === 0 ? 'verdict-card verdict-card--expanded' : 'verdict-card'}
             onClick={() => onSelectVerdict(v.id)}
           >
-            <span className="verdict-card__severity">{v.severity}</span>
+            <span className="verdict-card__severity" data-severity={v.severity.toLowerCase()}>{v.severity}</span>
             <span className="verdict-card__title">{v.title}</span>
             <span className="verdict-card__status">{v.status}</span>
             <span className="verdict-card__confidence">confidence {v.confidence}</span>

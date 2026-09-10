@@ -1,0 +1,402 @@
+/* Orbital control-room dark theme.
+ * Plain CSS + custom-property design tokens (no framework/library, no new dependency --
+ * see orbital/CLAUDE.md's dependency rule). Reconstructed from docs/foundation-v0.1.md's
+ * "dark control-room UI" prose plus docs/screens/orbital-view-fields.md and
+ * docs/screens/verdict-detail-fields.md -- no pixel mockup exists in this repo.
+ */
+
+:root {
+  /* Surfaces */
+  --bg: #0a0e14;
+  --panel: #12161f;
+  --panel-border: #232a38;
+
+  /* Text */
+  --text: #e6e9ef;
+  --text-muted: #8b95a7;
+
+  /* Severity */
+  --severity-low: #3b82f6;
+  --severity-medium: #f59e0b;
+  --severity-high: #ef4444;
+  --severity-critical: #b91c1c;
+  --severity-unknown: var(--text-muted);
+
+  /* Orbit / finding status */
+  --status-has-finding: #f59e0b;
+  --status-clear: #22c55e;
+
+  /* Checked-and-ruled-out */
+  --reassuring: #22c55e;
+  --inconclusive: #f59e0b;
+
+  /* Alert banners */
+  --alert-error: #ef4444;
+  --alert-warning: #f59e0b;
+
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'Cascadia Code', Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  line-height: 1.5;
+}
+
+a {
+  color: var(--severity-low);
+}
+
+button {
+  font-family: inherit;
+  color: inherit;
+}
+
+h1,
+h2 {
+  color: var(--text);
+}
+
+/* ---------------------------------------------------------------------------
+ * OrbitalView
+ * ------------------------------------------------------------------------ */
+
+.orbital-view {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+  padding: 24px;
+  max-width: 1440px;
+  margin: 0 auto;
+}
+
+@media (min-width: 1200px) {
+  .orbital-view {
+    grid-template-columns: 1fr 380px;
+    align-items: start;
+  }
+}
+
+.orbital-view--loading,
+.orbital-view--error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  color: var(--text-muted);
+}
+
+.orbital-view__error-banner,
+.orbital-view__feed-degraded-banner,
+.orbital-view__orchestrator-stale-banner {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 6px;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.orbital-view__error-banner {
+  color: var(--alert-error);
+  background: rgb(239 68 68 / 0.1);
+  border-color: var(--alert-error);
+}
+
+.orbital-view__feed-degraded-banner,
+.orbital-view__orchestrator-stale-banner {
+  color: var(--alert-warning);
+  background: rgb(245 158 11 / 0.1);
+  border-color: var(--alert-warning);
+}
+
+.orbital-view__orbit-column {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 24px;
+  padding: 32px;
+}
+
+.core {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.orbit-node {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 160px;
+  height: 160px;
+  border-radius: 50%;
+  background: var(--panel);
+  border: 3px solid var(--panel-border);
+  text-align: center;
+  padding: 16px;
+}
+
+.orbit-node--has-finding {
+  border-color: var(--status-has-finding);
+  box-shadow: 0 0 0 1px rgb(245 158 11 / 0.3);
+}
+
+.orbit-node--clear {
+  border-color: var(--status-clear);
+  box-shadow: 0 0 0 1px rgb(34 197 94 / 0.3);
+}
+
+.orbit-node__name {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.orbit-node__summary {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.verdicts-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  padding: 16px;
+}
+
+.verdicts-panel__header {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.verdict-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.verdict-card--expanded {
+  padding: 16px;
+  font-size: 15px;
+  border-color: var(--status-has-finding);
+  background: rgb(245 158 11 / 0.06);
+}
+
+.verdict-card__severity {
+  font-weight: 700;
+  text-transform: uppercase;
+  font-size: 12px;
+  letter-spacing: 0.03em;
+}
+
+.verdict-card__severity[data-severity='low'] {
+  color: var(--severity-low);
+}
+
+.verdict-card__severity[data-severity='medium'] {
+  color: var(--severity-medium);
+}
+
+.verdict-card__severity[data-severity='high'] {
+  color: var(--severity-high);
+}
+
+.verdict-card__severity[data-severity='critical'] {
+  color: var(--severity-critical);
+}
+
+.verdict-card__title {
+  font-weight: 600;
+}
+
+.verdict-card__status,
+.verdict-card__confidence,
+.verdict-card__issued-at {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* ---------------------------------------------------------------------------
+ * VerdictDetail
+ * ------------------------------------------------------------------------ */
+
+.verdict-detail {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+.verdict-detail--loading,
+.verdict-detail--error {
+  color: var(--text-muted);
+  padding: 24px;
+}
+
+.verdict-detail__back {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  padding: 6px 14px;
+  cursor: pointer;
+  margin-bottom: 16px;
+}
+
+.verdict-detail__back:hover {
+  border-color: var(--text-muted);
+}
+
+.verdict-detail__header {
+  margin-bottom: 24px;
+}
+
+.verdict-detail__severity-badge {
+  display: inline-block;
+  font-weight: 700;
+  text-transform: uppercase;
+  font-size: 12px;
+  letter-spacing: 0.03em;
+  padding: 2px 8px;
+  border-radius: 4px;
+  color: var(--bg);
+}
+
+.verdict-detail__severity-badge[data-severity='low'] {
+  background: var(--severity-low);
+}
+
+.verdict-detail__severity-badge[data-severity='medium'] {
+  background: var(--severity-medium);
+}
+
+.verdict-detail__severity-badge[data-severity='high'] {
+  background: var(--severity-high);
+}
+
+.verdict-detail__severity-badge[data-severity='critical'] {
+  background: var(--severity-critical);
+}
+
+.verdict-detail__confidence-callout {
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-left: 3px solid var(--severity-low);
+  border-radius: 6px;
+  padding: 10px 14px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.verdict-detail section {
+  margin-bottom: 24px;
+}
+
+.verdict-detail section h2 {
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--panel-border);
+  padding-bottom: 6px;
+  margin-bottom: 12px;
+}
+
+.verdict-detail__evidence pre {
+  font-family: var(--font-mono);
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  padding: 10px;
+  font-size: 12px;
+  overflow-x: auto;
+}
+
+.checked__icon {
+  display: inline-block;
+  font-weight: 700;
+}
+
+.checked__icon--reassuring {
+  color: var(--reassuring);
+}
+
+.checked__icon--inconclusive {
+  color: var(--inconclusive);
+}
+
+.verdict-detail__suggested-manifests,
+.verdict-detail__reversibility {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.investigation-trace__tier {
+  display: inline-block;
+  font-family: var(--font-mono);
+  text-transform: uppercase;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  letter-spacing: 0.03em;
+}
+
+.severity-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 4px;
+  background: var(--severity-unknown);
+}
+
+.severity-dot--low {
+  background: var(--severity-low);
+}
+
+.severity-dot--medium {
+  background: var(--severity-medium);
+}
+
+.severity-dot--high {
+  background: var(--severity-high);
+}
+
+.severity-dot--critical {
+  background: var(--severity-critical);
+}
