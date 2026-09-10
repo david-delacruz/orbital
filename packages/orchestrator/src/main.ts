@@ -146,10 +146,10 @@ async function main(): Promise<void> {
   const sharedSweepState = { lastSweepAt: 0 };
   console.log('[orchestrator] starting workloads orbit initial run + scheduler loop');
   console.log('[orchestrator] starting network orbit initial run + scheduler loop');
-  const [workloadsHandle, networkHandle] = await Promise.all([
+  const { workloadsHandle, networkHandle } = await startOrbits(
     runInitialAndSchedule(intervalMs, workloadsRunConfig, undefined, retention, sharedSweepState),
     runInitialAndSchedule(intervalMs, networkRunConfig, undefined, retention, sharedSweepState),
-  ]);
+  );
 
   const shutdown = (signal: string): void => {
     console.log(`[orchestrator] received ${signal}, stopping scheduler`);
@@ -204,20 +204,61 @@ export async function runInitialAndSchedule(
 }
 
 /**
+ * REM-FIX MEDIUM (re-hunt after REM-FIX #1, commit 51d55cf): runs both orbit-startup
+ * runInitialAndSchedule() calls with fail isolation. A plain `Promise.all()` (what REM-FIX #1
+ * introduced) has no fail-isolation between the two calls -- if either genuinely rejects,
+ * `Promise.all()`'s fail-fast behavior propagates straight to main()'s own
+ * `.catch(() => process.exit(1))`, killing the ENTIRE process, including the OTHER orbit's
+ * scheduler loop that may have already started successfully and is running fine.
+ * `Promise.allSettled()` waits for both to settle and never rejects itself; each settlement is
+ * inspected individually so one orbit's failure is logged (naming which orbit failed) without
+ * ever preventing the other orbit's already-resolved handle from being returned and used.
+ *
+ * Currently unreachable in practice (touchHeartbeat() never throws, triggerRun() has an inline
+ * .catch()), but this keeps the invariant enforced and unit-tested for when that changes.
+ * Extracted as its own exported function so this fail-isolation property has a direct unit test
+ * (main()'s own body stays untestable in isolation, per this file's existing header caveat).
+ */
+export async function startOrbits(
+  workloadsPromise: Promise<SchedulerHandle>,
+  networkPromise: Promise<SchedulerHandle>,
+): Promise<{ workloadsHandle: SchedulerHandle | undefined; networkHandle: SchedulerHandle | undefined }> {
+  const [workloadsResult, networkResult] = await Promise.allSettled([workloadsPromise, networkPromise]);
+
+  if (workloadsResult.status === 'rejected') {
+    console.error('[orchestrator] workloads orbit failed to start:', workloadsResult.reason);
+  }
+  if (networkResult.status === 'rejected') {
+    console.error('[orchestrator] network orbit failed to start:', networkResult.reason);
+  }
+
+  return {
+    workloadsHandle: workloadsResult.status === 'fulfilled' ? workloadsResult.value : undefined,
+    networkHandle: networkResult.status === 'fulfilled' ? networkResult.value : undefined,
+  };
+}
+
+/**
  * REM-FIX MEDIUM (network-orbit REM-FIX finding 4): stops both orbit schedulers with isolation --
  * a throw from workloadsHandle.stop() must not prevent networkHandle.stop() from being called.
  * stop() is just clearInterval() today and cannot throw, but this stays latent-safe if stop() is
  * ever extended. Extracted as its own exported function so this isolation property has a direct
  * unit test (main()'s own body stays untestable in isolation, per this file's existing caveat).
+ *
+ * Either handle may be `undefined` if startOrbits() above already logged that orbit's startup
+ * failure and never produced a handle to stop.
  */
-export function stopSchedulers(workloadsHandle: SchedulerHandle, networkHandle: SchedulerHandle): void {
+export function stopSchedulers(
+  workloadsHandle: SchedulerHandle | undefined,
+  networkHandle: SchedulerHandle | undefined,
+): void {
   try {
-    workloadsHandle.stop();
+    workloadsHandle?.stop();
   } catch (err) {
     console.error('[orchestrator] workloads scheduler stop() failed:', err);
   } finally {
     try {
-      networkHandle.stop();
+      networkHandle?.stop();
     } catch (err) {
       console.error('[orchestrator] network scheduler stop() failed:', err);
     }
