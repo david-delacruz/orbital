@@ -80,12 +80,14 @@ ok "Images loaded"
 
 # --- Step 4: plant model stubs + 3 sample incidents -------------------------
 step "Planting model stubs and 3 sample incidents"
-kubectl --context "${KUBECTX}" apply -f evals/src/fixtures/namespace.yaml
+kubectl --context "${KUBECTX}" apply -f evals/src/fixtures/namespace.yaml \
+  || die "kubectl apply -f evals/src/fixtures/namespace.yaml failed."
 kubectl --context "${KUBECTX}" apply \
   -f evals/src/incidents/model-stubs.yaml \
   -f evals/src/incidents/cluster-admin-sa.yaml \
   -f evals/src/incidents/privileged-pod-appeared.yaml \
-  -f evals/src/incidents/unusual-egress.yaml
+  -f evals/src/incidents/unusual-egress.yaml \
+  || die "kubectl apply of model stubs / sample incidents failed."
 kubectl --context "${KUBECTX}" wait --for=condition=Available deployment/local-triage-stub -n "${EVAL_NAMESPACE}" --timeout=90s || {
   echo "  local-triage-stub logs:"; kubectl --context "${KUBECTX}" logs -n "${EVAL_NAMESPACE}" -l app=local-triage-stub --tail=30 2>&1 | sed 's/^/    /'
   die "local-triage-stub never became Available."
@@ -98,7 +100,8 @@ ok "Model stubs healthy, 3 incidents planted in '${EVAL_NAMESPACE}'"
 
 # --- Step 5: Helm install ----------------------------------------------------
 step "Installing Orbital via Helm"
-kubectl --context "${KUBECTX}" create namespace "${NAMESPACE}" --dry-run=client -o yaml | kubectl --context "${KUBECTX}" apply -f -
+kubectl --context "${KUBECTX}" create namespace "${NAMESPACE}" --dry-run=client -o yaml | kubectl --context "${KUBECTX}" apply -f - \
+  || die "kubectl apply of namespace '${NAMESPACE}' failed."
 cat > /tmp/orbital-demo-values.yaml <<EOF
 namespace:
   watch: ${EVAL_NAMESPACE}
@@ -115,7 +118,10 @@ models:
       namespaceSelector: { kubernetes.io/metadata.name: ${EVAL_NAMESPACE} }
 EOF
 helm --kube-context "${KUBECTX}" upgrade --install orbital charts/orbital -n "${NAMESPACE}" -f /tmp/orbital-demo-values.yaml \
-  || die "helm install failed. Inspect with: kubectl --context ${KUBECTX} describe pods -n ${NAMESPACE}"
+  || die "helm install failed. Inspect with: kubectl --context ${KUBECTX} describe pods -n ${NAMESPACE}
+    If a prior interrupted run left the release stuck in pending-install/pending-upgrade, also try:
+      helm status orbital -n ${NAMESPACE}
+      helm uninstall orbital -n ${NAMESPACE}"
 ok "Helm release 'orbital' installed in namespace '${NAMESPACE}'"
 
 step "Waiting for the orchestrator to become Ready"
@@ -134,9 +140,11 @@ sleep 2
 VERDICT_DEADLINE=$(( $(date +%s) + 90 ))
 VERDICT_COUNT=0
 while [[ $(date +%s) -lt ${VERDICT_DEADLINE} ]]; do
-  VERDICT_COUNT=$(curl -sf http://localhost:18080/api/verdicts 2>/dev/null \
+  VERDICTS_RESPONSE=$(curl -sf http://localhost:18080/api/verdicts 2>/dev/null) || VERDICTS_RESPONSE=""
+  VERDICT_COUNT=$(printf '%s' "${VERDICTS_RESPONSE}" \
     | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>{try{console.log(JSON.parse(d).length)}catch{console.log(0)}})' \
-    2>/dev/null || echo 0)
+    2>/dev/null)
+  VERDICT_COUNT=${VERDICT_COUNT:-0}
   [[ "${VERDICT_COUNT}" -ge 3 ]] && break
   sleep 3
 done
