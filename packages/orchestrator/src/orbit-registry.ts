@@ -1,4 +1,5 @@
 import { ALL_INVESTIGATION_KINDS, type InvestigationKind } from '@orbital/orbit-workloads';
+import { ALL_NETWORK_INVESTIGATION_KINDS, type NetworkInvestigationKind } from '@orbital/orbit-network';
 
 /** Phase 3's typed registration for the (currently only) orbit. See this plan's Durable
  *  Decision 6 / Differences From Agreement for why this is a concrete constant, not a generic
@@ -6,4 +7,10 @@ import { ALL_INVESTIGATION_KINDS, type InvestigationKind } from '@orbital/orbit-
 export const WORKLOADS_ORBIT = {
   kind: 'workloads' as const,
   investigationKinds: ALL_INVESTIGATION_KINDS satisfies InvestigationKind[],
+};
+
+/** Phase 3's typed registration for the network orbit (Orbital's second orbit, v1.1 scope). */
+export const NETWORK_ORBIT = {
+  kind: 'network' as const,
+  investigationKinds: ALL_NETWORK_INVESTIGATION_KINDS satisfies NetworkInvestigationKind[],
 };

@@ -126,6 +126,9 @@ importers:
       '@orbital/core':
         specifier: workspace:*
         version: link:../core
+      '@orbital/orbit-network':
+        specifier: workspace:*
+        version: link:../orbit-network
       '@orbital/orbit-workloads':
         specifier: workspace:*
         version: link:../orbit-workloads

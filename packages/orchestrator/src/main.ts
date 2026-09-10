@@ -6,14 +6,19 @@ import {
   createListPodsTool, createListDeploymentsTool, createListEventsTool,
   createReadPodLogsTool, createListRoleBindingsTool, createListClusterRoleBindingsTool,
 } from '@orbital/orbit-workloads';
+import {
+  createKubeClients as createNetworkKubeClients, createNetworkTrustedRegistry,
+  createListNetworkPoliciesTool, createListServicesTool, runNetworkInvestigation,
+} from '@orbital/orbit-network';
 // Imported directly from their source modules (not via './index.js') so unit tests can
 // vi.spyOn(runModule, 'triggerRun') / vi.spyOn(schedulerModule, 'startScheduler') and have the
 // spy actually observed by the code below -- re-export bindings through a barrel file are not
 // reliably interceptable the same way (see scheduler.spec.ts for the same direct-import pattern).
 import { triggerRun, type RunConfig } from './run.js';
 import { startScheduler, type SchedulerHandle } from './scheduler.js';
-import { loadPolicyArtifact, optionalNumericEnv } from './load-config.js';
+import { loadPolicyArtifact, loadNetworkPolicyArtifact, optionalNumericEnv } from './load-config.js';
 import { touchHeartbeat, DEFAULT_HEARTBEAT_PATH } from './heartbeat.js';
+import { NETWORK_ORBIT } from './orbit-registry.js';
 
 const DAY_MS = 1000 * 60 * 60 * 24;
 const HOUR_MS = 1000 * 60 * 60;
@@ -24,7 +29,7 @@ function requiredEnv(name: string): string {
   return value;
 }
 
-function buildRegistry() {
+function buildWorkloadsRegistry() {
   const { core, apps, rbac } = createKubeClients();
   const policy = loadPolicyArtifact(process.env.ORBITAL_POLICY_PATH);
   return createWorkloadsTrustedRegistry(
@@ -32,6 +37,19 @@ function buildRegistry() {
       createListPodsTool(core), createListDeploymentsTool(apps), createListEventsTool(core),
       createReadPodLogsTool(core), createListRoleBindingsTool(rbac), createListClusterRoleBindingsTool(rbac),
     ],
+    policy,
+  );
+}
+
+/** Phase 3 (network orbit): mirrors buildWorkloadsRegistry() above for the network orbit's own
+ *  kube clients/tools/policy. `ORBITAL_NETWORK_POLICY_PATH` falls back to
+ *  @orbital/orbit-network's NETWORK_POLICY when unset, mirroring ORBITAL_POLICY_PATH's existing
+ *  fallback-to-WORKLOADS_POLICY behavior exactly (see loadNetworkPolicyArtifact()). */
+function buildNetworkRegistry() {
+  const { networking, core } = createNetworkKubeClients();
+  const policy = loadNetworkPolicyArtifact(process.env.ORBITAL_NETWORK_POLICY_PATH);
+  return createNetworkTrustedRegistry(
+    [createListNetworkPoliciesTool(networking), createListServicesTool(core)],
     policy,
   );
 }
@@ -71,11 +89,17 @@ async function main(): Promise<void> {
     console.error('[orchestrator] Prometheus /metrics listener failed to bind, exporter is degraded:', err),
   );
 
-  const runConfig = {
-    namespace, registry: buildRegistry(), triageClient, verdictClient, store, runObserver,
+  const sharedRunConfigFields = {
+    namespace, triageClient, verdictClient, store, runObserver,
     maxUsdPerRun: optionalNumericEnv('ORBITAL_MAX_USD_PER_RUN'),
     slack: slackWebhookUrl ? { webhookUrl: slackWebhookUrl, uiBaseUrl: process.env.ORBITAL_UI_BASE_URL } : undefined,
     webhook: webhookUrl ? { url: webhookUrl } : undefined,
+  };
+  const workloadsRunConfig: RunConfig = { ...sharedRunConfigFields, registry: buildWorkloadsRegistry() };
+  const networkRunConfig: RunConfig = {
+    ...sharedRunConfigFields,
+    registry: buildNetworkRegistry(),
+    orbit: { ...NETWORK_ORBIT, runInvestigation: runNetworkInvestigation },
   };
 
   const intervalMs = optionalNumericEnv('ORBITAL_SCHEDULE_INTERVAL_MS', 60_000);
@@ -90,11 +114,19 @@ async function main(): Promise<void> {
     minSweepIntervalMs: optionalNumericEnv('ORBITAL_RETENTION_MIN_SWEEP_INTERVAL_MS', HOUR_MS),
   };
   console.log(`[orchestrator] starting scheduler: namespace=${namespace} intervalMs=${intervalMs} retentionMaxAgeDays=${retentionMaxAgeDays || 'disabled'}`);
-  const handle = await runInitialAndSchedule(intervalMs, runConfig, undefined, retention);
+  // Two independent orbits, fanned out as two independent runInitialAndSchedule() loops in this
+  // one process/pod (Durable Decision: OPEN-1 Option C -- same pod/process, same ServiceAccount,
+  // extended Role; no new Deployment). Both loops share the same heartbeatPath/retention: safe,
+  // since touchHeartbeat() only updates the file's mtime and the liveness/readiness probes only
+  // check "was it touched recently", not "by which loop" (see runInitialAndSchedule()'s own doc
+  // comment below).
+  const workloadsHandle = await runInitialAndSchedule(intervalMs, workloadsRunConfig, undefined, retention);
+  const networkHandle = await runInitialAndSchedule(intervalMs, networkRunConfig, undefined, retention);
 
   const shutdown = (signal: string): void => {
     console.log(`[orchestrator] received ${signal}, stopping scheduler`);
-    handle.stop();
+    workloadsHandle.stop();
+    networkHandle.stop();
     process.exit(0);
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));

@@ -16,6 +16,7 @@
     "@ai-craft/agent-llm": "0.1.1",
     "@ai-craft/agent-observer": "0.1.0",
     "@orbital/core": "workspace:*",
+    "@orbital/orbit-network": "workspace:*",
     "@orbital/orbit-workloads": "workspace:*"
   },
   "devDependencies": {}

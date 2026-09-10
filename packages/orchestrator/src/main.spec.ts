@@ -70,4 +70,39 @@ describe('runInitialAndSchedule', () => {
     expect(consoleSpy).toHaveBeenCalled();
     expect(schedulerSpy).toHaveBeenCalledTimes(1);
   });
+
+  // ---------------------------------------------------------------------------
+  // Phase 3 (network orbit fan-out wiring): main()'s own body constructs TWO RunConfigs
+  // (one per orbit) and calls runInitialAndSchedule() twice, sharing the same heartbeatPath
+  // (safe -- touchHeartbeat() only updates the file's mtime; the liveness/readiness probes
+  // only check "was it touched recently", not "by which loop", see main.ts's own second
+  // runInitialAndSchedule() call site). main()'s own two-RunConfig-building/wiring logic
+  // stays untestable in isolation (real env vars/clients, per this file's existing header
+  // caveat) -- proven instead by Phase 5's live-cluster exit gate. This test proves the
+  // actual testable primitive Phase 3 relies on: that runInitialAndSchedule() supports being
+  // invoked twice, concurrently, in the same process, with two distinct RunConfigs, and each
+  // call independently drives its own triggerRun()/startScheduler() invocation.
+  // ---------------------------------------------------------------------------
+  test('supports two concurrent independent calls, each driving its own triggerRun()/startScheduler() invocation for its own RunConfig', async () => {
+    heartbeatPath = path.join(os.tmpdir(), `orbital-main-heartbeat-test-concurrent-${Date.now()}-${Math.random()}`);
+
+    const runResult: runModule.RunResult = {
+      runId: 'r', delivered: [], inconclusive: [], totalCostUsd: 0, prometheusPort: 0, deliveryFailures: [],
+    };
+    const triggerRunSpy = vi.spyOn(runModule, 'triggerRun').mockResolvedValue(runResult);
+    const schedulerSpy = vi.spyOn(schedulerModule, 'startScheduler').mockReturnValue({ stop: vi.fn() });
+
+    const workloadsRunConfig = { orbit: { kind: 'workloads' } } as unknown as runModule.RunConfig;
+    const networkRunConfig = { orbit: { kind: 'network' } } as unknown as runModule.RunConfig;
+
+    await Promise.all([
+      runInitialAndSchedule(60_000, workloadsRunConfig, heartbeatPath),
+      runInitialAndSchedule(60_000, networkRunConfig, heartbeatPath),
+    ]);
+
+    expect(triggerRunSpy).toHaveBeenCalledTimes(2);
+    expect(triggerRunSpy).toHaveBeenCalledWith(workloadsRunConfig);
+    expect(triggerRunSpy).toHaveBeenCalledWith(networkRunConfig);
+    expect(schedulerSpy).toHaveBeenCalledTimes(2);
+  });
 });
