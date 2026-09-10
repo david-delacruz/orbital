@@ -211,6 +211,39 @@ describe('startScheduler', () => {
     stopB();
   });
 
+  // ---------------------------------------------------------------------------
+  // REM-FIX HIGH (network-orbit REM-FIX finding 1): two independent startScheduler() calls in
+  // the same process (one per orbit, see main.ts's two runInitialAndSchedule() call sites) used
+  // to each build their OWN closure-scoped sweepState -- so each throttled its OWN sweep
+  // independently, doubling the real sweep frequency against the shared evidence log/audit
+  // store. Passing an externally-owned sweepState object lets two callers share one throttle.
+  // ---------------------------------------------------------------------------
+  test('shares sweep throttling across two startScheduler() instances when passed the same externally-owned sweepState object', async () => {
+    vi.spyOn(runModule, 'triggerRun').mockResolvedValue({
+      runId: 'r', delivered: [], inconclusive: [], totalCostUsd: 0, prometheusPort: 0, deliveryFailures: [],
+    });
+    const retention: RetentionConfig = {
+      auditLogPath: path.join(os.tmpdir(), 'orbital-scheduler-shared-sweep-test.jsonl'),
+      maxAgeMs: 1000 * 60 * 60 * 24 * 90,
+      minSweepIntervalMs: 5000,
+    };
+    const sharedSweepState = { lastSweepAt: 0 };
+
+    const rotateSpyA = vi.fn().mockResolvedValue({ rotated: false });
+    const { stop: stopA } = startScheduler(1000, { store: { rotateIfExpired: rotateSpyA } } as never, '/fake/heartbeat', retention, sharedSweepState);
+    const rotateSpyB = vi.fn().mockResolvedValue({ rotated: false });
+    const { stop: stopB } = startScheduler(1000, { store: { rotateIfExpired: rotateSpyB } } as never, '/fake/heartbeat', retention, sharedSweepState);
+
+    // Both instances tick at t=1000: only ONE of them should actually sweep (whichever ticks
+    // first), since they share the same throttle state -- proving the real sweep frequency
+    // against the shared evidence log stays at minSweepIntervalMs, not halved by having 2 loops.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(rotateSpyA.mock.calls.length + rotateSpyB.mock.calls.length).toBe(1);
+
+    stopA();
+    stopB();
+  });
+
   test('defaults minSweepIntervalMs to 0 (no throttle) when omitted, preserving existing per-tick sweep behavior', async () => {
     vi.spyOn(runModule, 'triggerRun').mockResolvedValue({
       runId: 'r', delivered: [], inconclusive: [], totalCostUsd: 0, prometheusPort: 0, deliveryFailures: [],

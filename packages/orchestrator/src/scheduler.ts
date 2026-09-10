@@ -25,9 +25,11 @@ const DEFAULT_RETENTION: RetentionConfig = {
  *  callback itself (matches triggerRun()'s existing fire-and-forget style) -- a slow retention
  *  sweep must not delay the tick's own investigation work.
  *
- *  `sweepState` is closure-scoped per startScheduler() call (see its construction site below) --
- *  never module-level -- so throttling state never leaks across separate startScheduler()
- *  invocations (e.g. across tests). */
+ *  `sweepState` defaults to a fresh, closure-scoped object per startScheduler() call (see its
+ *  construction site below) -- never module-level -- so throttling state never leaks across
+ *  separate startScheduler() invocations (e.g. across tests) UNLESS a caller explicitly passes
+ *  its own externally-owned sweepState object (see startScheduler()'s own sweepState parameter),
+ *  in which case multiple startScheduler() instances share one throttle. */
 async function runRetentionSweep(
   config: RunConfig,
   retention: RetentionConfig,
@@ -64,15 +66,23 @@ async function runRetentionSweep(
  *  process) once immediately on start — so the Deployment's exec livenessProbe has a fresh
  *  file to check from process start, not just after the first tick fires — and again on
  *  every subsequent tick, independent of triggerRun()'s own success/failure, since the
- *  heartbeat proves the loop is iterating, not that the last run succeeded. */
+ *  heartbeat proves the loop is iterating, not that the last run succeeded.
+ *
+ *  `sweepState` (REM-FIX HIGH, network-orbit): optional, externally-owned retention-sweep
+ *  throttle state. Additive -- every existing single-loop caller/test omits it and gets a fresh
+ *  `{ lastSweepAt: 0 }` per call, unchanged from before. Callers running MULTIPLE independent
+ *  startScheduler() loops in one process against the SAME retention.auditLogPath (e.g. main.ts's
+ *  two orbits) should construct ONE sweepState object and pass it to every startScheduler() call
+ *  sharing that log, so the real sweep frequency stays at minSweepIntervalMs instead of each loop
+ *  throttling only against itself and silently doubling the real sweep rate. */
 export function startScheduler(
   intervalMs: number,
   config: RunConfig,
   heartbeatPath: string = process.env.ORBITAL_HEARTBEAT_PATH ?? DEFAULT_HEARTBEAT_PATH,
   retention: RetentionConfig = DEFAULT_RETENTION,
+  sweepState: { lastSweepAt: number } = { lastSweepAt: 0 },
 ): SchedulerHandle {
   touchHeartbeat(heartbeatPath);
-  const sweepState = { lastSweepAt: 0 };
   const timer = setInterval(() => {
     touchHeartbeat(heartbeatPath);
     void runRetentionSweep(config, retention, sweepState).catch((err) => {

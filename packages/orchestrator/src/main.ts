@@ -113,20 +113,47 @@ async function main(): Promise<void> {
     // maxAgeMs > 0 (runRetentionSweep() no-ops entirely when retention is disabled).
     minSweepIntervalMs: optionalNumericEnv('ORBITAL_RETENTION_MIN_SWEEP_INTERVAL_MS', HOUR_MS),
   };
+  // REM-FIX HIGH (network-orbit REM-FIX finding 2): maxUsdPerRun is enforced by a brand-new
+  // BudgetGate constructed independently inside every triggerRun() call (see run.ts) -- each
+  // orbit enforces the SAME configured cap on its own, so real worst-case combined spend per
+  // interval window is up to 2x a single orbit's cap once a second orbit is active. This does not
+  // silently change the cap's semantics (each orbit's own per-run cap is unchanged); it only makes
+  // the real, combined exposure visible to whoever configures ORBITAL_MAX_USD_PER_RUN.
+  if (sharedRunConfigFields.maxUsdPerRun !== undefined) {
+    console.log(
+      `[orchestrator] cost cap: ${sharedRunConfigFields.maxUsdPerRun} USD per orbit per run, ` +
+      `${2 * sharedRunConfigFields.maxUsdPerRun} USD worst-case combined across 2 active orbits`,
+    );
+  }
   console.log(`[orchestrator] starting scheduler: namespace=${namespace} intervalMs=${intervalMs} retentionMaxAgeDays=${retentionMaxAgeDays || 'disabled'}`);
   // Two independent orbits, fanned out as two independent runInitialAndSchedule() loops in this
   // one process/pod (Durable Decision: OPEN-1 Option C -- same pod/process, same ServiceAccount,
   // extended Role; no new Deployment). Both loops share the same heartbeatPath/retention: safe,
   // since touchHeartbeat() only updates the file's mtime and the liveness/readiness probes only
   // check "was it touched recently", not "by which loop" (see runInitialAndSchedule()'s own doc
-  // comment below).
-  const workloadsHandle = await runInitialAndSchedule(intervalMs, workloadsRunConfig, undefined, retention);
-  const networkHandle = await runInitialAndSchedule(intervalMs, networkRunConfig, undefined, retention);
+  // comment below). They also share ONE sweepState object (REM-FIX HIGH finding 1) so their
+  // retention sweeps throttle together against the one shared evidence log, instead of each loop
+  // independently halving the real sweep interval.
+  //
+  // REM-FIX HIGH (network-orbit REM-FIX finding 3): genuinely concurrent, not sequential --
+  // confirmed safe by direct inspection: BudgetGate is constructed fresh inside every
+  // triggerRun() call (run.ts), so it carries no cross-call state; JsonlAuditStore (the shared
+  // `store`) internally chains every append() onto a private per-instance mutex, serializing
+  // writes regardless of caller order. Neither orbit's initial run needs to wait for the other's
+  // to settle before starting its own scheduler loop, and running them via Promise.all() means an
+  // operator sees both orbits' progress logs interleaved instead of one long silent gap while the
+  // first (potentially slow, on a large cluster) orbit's initial run is still in flight.
+  const sharedSweepState = { lastSweepAt: 0 };
+  console.log('[orchestrator] starting workloads orbit initial run + scheduler loop');
+  console.log('[orchestrator] starting network orbit initial run + scheduler loop');
+  const [workloadsHandle, networkHandle] = await Promise.all([
+    runInitialAndSchedule(intervalMs, workloadsRunConfig, undefined, retention, sharedSweepState),
+    runInitialAndSchedule(intervalMs, networkRunConfig, undefined, retention, sharedSweepState),
+  ]);
 
   const shutdown = (signal: string): void => {
     console.log(`[orchestrator] received ${signal}, stopping scheduler`);
-    workloadsHandle.stop();
-    networkHandle.stop();
+    stopSchedulers(workloadsHandle, networkHandle);
     process.exit(0);
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));
@@ -162,10 +189,39 @@ export async function runInitialAndSchedule(
   runConfig: RunConfig,
   heartbeatPath: string = process.env.ORBITAL_HEARTBEAT_PATH ?? DEFAULT_HEARTBEAT_PATH,
   retention?: Parameters<typeof startScheduler>[3],
+  // REM-FIX HIGH (network-orbit REM-FIX finding 1): optional, externally-owned retention-sweep
+  // throttle state, forwarded straight through to startScheduler(). Additive -- omitted by every
+  // existing single-orbit call site, which keeps getting a fresh per-call sweepState from
+  // startScheduler()'s own default. main() below passes ONE shared sweepState into both of its
+  // runInitialAndSchedule() calls so the two orbit loops throttle their retention sweep together
+  // against the one shared evidence log, instead of each independently halving the real sweep
+  // interval.
+  sweepState?: Parameters<typeof startScheduler>[4],
 ): Promise<SchedulerHandle> {
   touchHeartbeat(heartbeatPath);
   await triggerRun(runConfig).catch((err) => console.error('[orchestrator] initial run failed:', err));
-  return startScheduler(intervalMs, runConfig, heartbeatPath, retention);
+  return startScheduler(intervalMs, runConfig, heartbeatPath, retention, sweepState);
+}
+
+/**
+ * REM-FIX MEDIUM (network-orbit REM-FIX finding 4): stops both orbit schedulers with isolation --
+ * a throw from workloadsHandle.stop() must not prevent networkHandle.stop() from being called.
+ * stop() is just clearInterval() today and cannot throw, but this stays latent-safe if stop() is
+ * ever extended. Extracted as its own exported function so this isolation property has a direct
+ * unit test (main()'s own body stays untestable in isolation, per this file's existing caveat).
+ */
+export function stopSchedulers(workloadsHandle: SchedulerHandle, networkHandle: SchedulerHandle): void {
+  try {
+    workloadsHandle.stop();
+  } catch (err) {
+    console.error('[orchestrator] workloads scheduler stop() failed:', err);
+  } finally {
+    try {
+      networkHandle.stop();
+    } catch (err) {
+      console.error('[orchestrator] network scheduler stop() failed:', err);
+    }
+  }
 }
 
 // ESM equivalent of the CommonJS `require.main === module` guard: only auto-run main() when
