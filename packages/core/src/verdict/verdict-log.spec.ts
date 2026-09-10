@@ -181,6 +181,39 @@ function partitionNumericLiteralIndices(
 }
 
 describe('single-byte mutation tamper-detection (plan_v1.md Phase 1 accept line)', () => {
+  // REM-FIX (deferred item, investigated): this test is genuinely expensive, not merely
+  // slow-by-accident -- for the VRD-0142 fixture it runs ~3,300 real iterations (measured via
+  // instrumentation: 3312 for this fixture), each doing a synchronous fs.writeFileSync PLUS an
+  // await store.verifyChain() (an async fs.promises.readFile + a real HMAC hash computation per
+  // read line). Measured wall time on an idle dev machine across repeated runs: 0.8s-2.4s (already
+  // ~3x variance from run to run). Under real CI/load, that variance compounds further, which is
+  // exactly why this test was observed flaky against vitest's DEFAULT 5000ms timeout (no margin
+  // was ever declared -- 5000ms was just vitest's global default, not a value anyone chose for
+  // this specific cost profile).
+  //
+  // Reproduced and root-caused: forcing a too-tight timeout (`--testTimeout=500`) on this file
+  // doesn't just fail THIS test -- it also corrupts the NEXT test in file order ("KNOWN GAP:
+  // ...leading-zero...", normally 100% reliable in isolation, see below). Vitest does not
+  // actually abort a timed-out test's in-flight async work; this test's loop keeps running
+  // detached in the background past the declared timeout, racing the next test's `beforeEach`/
+  // `afterEach` (which read/write the shared module-level `tmpFile` variable) and producing a
+  // real, previously-unexplained `expect(result.valid).toBe(true)` mismatch (got `false`) in
+  // that companion test. So this test's own timeout margin is the root cause of BOTH previously
+  // reported symptoms, not two unrelated bugs.
+  //
+  // First attempted margin (15s) still wasn't enough: under the project's own full verification
+  // command (`pnpm test`, which runs all 6 workspace packages' `vitest run` concurrently -- real
+  // multi-package CPU contention, not a hypothetical) this test was independently measured taking
+  // 15.1s, barely exceeding a 15000ms budget and reproducing the exact flake this item reports.
+  // That single re-measurement under realistic contention is far more informative than more
+  // idle-machine runs would be, so the margin is set well above it rather than just nudged over
+  // it. Chosen fix (over reducing the mutation space via sampling, which would weaken the "every
+  // syntax-preserving mutation" guarantee this test's own name promises, or `test.concurrent`,
+  // which parallelizes separate tests rather than a single test's internal loop): keep the
+  // exhaustive iteration, give this specific test an explicit, generous timeout (60s -- ~4x the
+  // 15.1s worst-case measured under real `pnpm test` contention) so it reliably finishes within
+  // its own budget even under full-workspace load, which also removes the background-overrun
+  // condition that was corrupting the next test.
   test('every syntax-preserving single-byte mutation of the appended verdict line fails verifyChain() (string-content bytes and numeric-literal digits)', async () => {
     const store = new JsonlAuditStore(tmpFile);
     await appendVerdict(store, vrd0142Fixture);
@@ -213,7 +246,7 @@ describe('single-byte mutation tamper-detection (plan_v1.md Phase 1 accept line)
     // Restore untampered content and prove the store is valid again.
     fs.writeFileSync(tmpFile, original, 'utf8');
     expect((await store.verifyChain()).valid).toBe(true);
-  });
+  }, 60000);
 
   test('KNOWN GAP: a structural-JSON-breaking single-byte mutation of a numeric literal (leading-zero) is also skipped by read(), not flagged as invalid', async () => {
     const store = new JsonlAuditStore(tmpFile);

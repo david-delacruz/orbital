@@ -1,10 +1,9 @@
 import type { Verdict } from '@orbital/core';
-import { appendVerdict } from '@orbital/core';
 import { buildTriagePrompt } from '../prompt/build-triage-prompt.js';
-import { buildVerdictPrompt } from '../prompt/build-verdict-prompt.js';
 import { TriageFindingSchema } from '../model-tier/triage-finding-schema.js';
 import { findSubjectPod } from './find-subject-pod.js';
 import { dispatchAndParse } from './dispatch-and-parse.js';
+import { assembleAndAppendVerdict } from './assemble-verdict.js';
 import type { InvestigationContext } from './types.js';
 
 interface PodSummary {
@@ -59,30 +58,11 @@ export async function investigateUnusualEgressFromEvents(ctx: InvestigationConte
     rawFields: findSubjectPod(clusterData.pods.pods, triage.subject),
     rawEventRef: `k8s://${ctx.namespace}/pods/${triage.subject.pod ?? triage.subject.serviceAccount ?? 'unknown'}`,
   }];
-  const timeline = [{ time: now, orbit: 'Workloads' as const, summary: triage.summary, detail: triage.summary, evidenceRef: 'E1' }];
 
-  const verdictResp = await ctx.verdictClient.chat({ messages: buildVerdictPrompt(triage, evidence, timeline) });
-  const verdictText = verdictResp.content.find((c) => c.type === 'text')?.text ?? '{}';
-  const narrative = JSON.parse(verdictText);
-
-  const verdict: Verdict = {
-    id: `VRD-${now}`,
-    severity: narrative.severity,
-    confidence: triage.confidence,
-    confidenceRationale: narrative.confidenceRationale,
-    status: 'Open',
-    issuedAt: now,
-    title: narrative.title,
-    whatHappened: narrative.whatHappened,
-    timeline,
-    evidence,
-    checked: narrative.checked ?? [],
-    recommendation: narrative.recommendation,
-    affectedAsset: { pod: triage.subject.pod, namespace: triage.subject.namespace, image: triage.subject.image },
-    investigationTrace: { durationSeconds: 0, costEur: 0, steps: [{ tier: 'SLM', description: 'triage' }, { tier: 'LLM', description: 'verdict authoring' }] },
-    relatedVerdicts: [],
-  };
-
-  await appendVerdict(ctx.store, verdict);
-  return verdict;
+  // Shared Verdict-construction logic (timeline, verdictClient narrative round trip, header
+  // fields, appendVerdict) lives in assembleAndAppendVerdict — see its own doc comment
+  // (packages/orbit-workloads/src/investigations/assemble-verdict.ts).
+  return assembleAndAppendVerdict(ctx, triage, now, evidence, {
+    pod: triage.subject.pod, namespace: triage.subject.namespace, image: triage.subject.image,
+  });
 }

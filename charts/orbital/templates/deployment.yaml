@@ -37,10 +37,14 @@ spec:
             - { name: ORBITAL_WATCH_NAMESPACE, value: "{{ include "orbital.watchNamespace" . }}" }
             - { name: ORBITAL_MODEL_LOCAL_BASE_URL, value: "{{ required "models.local.baseUrl is required" .Values.models.local.baseUrl }}" }
             - { name: ORBITAL_MODEL_LOCAL_MODEL, value: "{{ .Values.models.local.model }}" }
-            - { name: ORBITAL_MODEL_LOCAL_API_KEY, value: "{{ .Values.models.local.apiKey }}" }
+            - name: ORBITAL_MODEL_LOCAL_API_KEY
+              valueFrom:
+                secretKeyRef: { name: "{{ .Release.Name }}-model-keys", key: local-api-key }
             - { name: ORBITAL_MODEL_BYO_BASE_URL, value: "{{ required "models.byo.baseUrl is required" .Values.models.byo.baseUrl }}" }
             - { name: ORBITAL_MODEL_BYO_MODEL, value: "{{ .Values.models.byo.model }}" }
-            - { name: ORBITAL_MODEL_BYO_API_KEY, value: "{{ .Values.models.byo.apiKey }}" }
+            - name: ORBITAL_MODEL_BYO_API_KEY
+              valueFrom:
+                secretKeyRef: { name: "{{ .Release.Name }}-model-keys", key: byo-api-key }
             - { name: ORBITAL_MODEL_FALLBACK, value: "{{ .Values.models.byo.fallback }}" }
             - { name: ORBITAL_SCHEDULE_INTERVAL_MS, value: "{{ .Values.orchestrator.scheduleIntervalMs }}" }
             - { name: ORBITAL_MAX_USD_PER_RUN, value: "{{ .Values.orchestrator.maxUsdPerRun }}" }

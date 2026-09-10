@@ -237,6 +237,40 @@ describe('VerdictDetail', () => {
     expect(screen.queryByText('Open')).toBeNull();
   });
 
+  // ---------------------------------------------------------------------------
+  // REM-FIX (deferred item): Evidence.rawEventRef is an unconstrained z.string() in
+  // packages/core/src/verdict/evidence.ts -- rendering it as an unvalidated <a href> is an
+  // XSS/open-redirect risk (e.g. a "javascript:" URI). Only render as a clickable link when the
+  // scheme matches an explicit allowlist (http(s) or k8s); otherwise render as plain text.
+  // ---------------------------------------------------------------------------
+
+  test('renders evidence.rawEventRef as a clickable link when its scheme is in the allowlist (https/k8s)', async () => {
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(fixture); // fixture uses 'k8s://x'
+
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+
+    const link = screen.getByRole('link', { name: /open raw event/i });
+    expect(link).toHaveAttribute('href', 'k8s://x');
+  });
+
+  test('renders evidence.rawEventRef as plain, non-clickable text when its scheme is not in the allowlist', async () => {
+    const withUnsafeRef: Verdict = {
+      ...fixture,
+      evidence: [{
+        id: 'E1', source: 'Kubernetes audit log', timestamp: '2026-09-09T14:02:11.000Z',
+        rawFields: { verb: 'create' }, rawEventRef: 'javascript:alert(1)',
+      }],
+    };
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withUnsafeRef);
+
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+
+    expect(screen.queryByRole('link', { name: /open raw event/i })).toBeNull();
+    expect(screen.getByText('javascript:alert(1)')).toBeInTheDocument();
+  });
+
   test('closes its SSE subscription on unmount', async () => {
     vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(fixture);
 

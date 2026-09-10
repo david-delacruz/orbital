@@ -3,7 +3,10 @@ import { VerdictStoreService } from '../verdict-store.service.js';
 
 /** Liveness/readiness target for the Deployment's httpGet probes (P4.9 REM-FIX) — always 200
  *  once Nest's router is serving (`server` itself has no dependency-availability question:
- *  VerdictStoreService reads a local file lazily per-request). `orchestrator`/`evidenceLog`
+ *  VerdictStoreService maintains an always-on in-memory cache, populated by an `onModuleInit`
+ *  poll plus a recurring `setInterval` background poll against the evidence log -- this
+ *  endpoint always reads that already-warm cache, never the file itself). `orchestrator`/
+ *  `evidenceLog`
  *  are DATA fields for an operator/the UI's degraded banner, not a readiness gate -- a stale
  *  orchestrator must not flip the whole pod's readiness (it shares this pod with `server` per
  *  Durable Decision 3, and `server` itself is fine even when `orchestrator` is stuck; see the

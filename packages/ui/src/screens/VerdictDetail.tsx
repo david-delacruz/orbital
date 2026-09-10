@@ -5,6 +5,15 @@ import { formatRelativeTime } from '../format-relative-time.js';
 
 type LoadStatus = 'loading' | 'ready' | 'error';
 
+// Evidence.rawEventRef (packages/core/src/verdict/evidence.ts) is an unconstrained z.string() --
+// rendering it as an unvalidated <a href> is an XSS/open-redirect risk. Only schemes explicitly
+// known to be safe navigation targets are allowed; anything else renders as plain text.
+const SAFE_EVENT_REF_SCHEME = /^(https?|k8s):/;
+
+function isSafeEventRef(ref: string): boolean {
+  return SAFE_EVENT_REF_SCHEME.test(ref);
+}
+
 export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const [verdict, setVerdict] = useState<Verdict | undefined>();
   const [loadStatus, setLoadStatus] = useState<LoadStatus>('loading');
@@ -96,7 +105,9 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
                 ? 'No additional raw fields available.'
                 : JSON.stringify(e.rawFields, null, 2)}
             </pre>
-            <a href={e.rawEventRef}>Open raw event</a>
+            {isSafeEventRef(e.rawEventRef)
+              ? <a href={e.rawEventRef}>Open raw event</a>
+              : <span>{e.rawEventRef}</span>}
           </div>
         ))}
       </section>
