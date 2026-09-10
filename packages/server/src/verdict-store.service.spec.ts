@@ -286,6 +286,38 @@ describe('VerdictStoreService', () => {
 
     expect(store.getChainIntegrity()?.corruptionDetected).toBe(true);
   });
+
+  // ---------------------------------------------------------------------------
+  // P5.3: a retention-sweep rotation (rotateIfExpired(), packages/core, P5.1) renames the live
+  // file away and restarts the chain at seq=1. The pre-fix ranged read({ fromSeq: lastSeq + 1 })
+  // would permanently filter out every post-rotation entry (all have seq <= this.lastSeq),
+  // silently freezing the UI's verdict feed forever.
+  // ---------------------------------------------------------------------------
+
+  test('self-heals within a few poll ticks after the live file is rotated away and a fresh chain restarts at seq=1', async () => {
+    const writer = new JsonlAuditStore(auditLogPath);
+    await appendVerdict(writer, makeVerdict({ id: 'VRD-before-rotation' }));
+    await store.onModuleInit(); // first poll — picks up VRD-before-rotation, starts the internal 50ms timer
+    expect(store.list().map((v) => v.id)).toEqual(['VRD-before-rotation']);
+
+    // Simulate rotateIfExpired() (packages/core, P5.1): rename the live file away wholesale.
+    fs.renameSync(auditLogPath, `${auditLogPath}.archived.rotated.jsonl`);
+    // The next append() on the SAME `writer` instance (reused, not a new JsonlAuditStore) restarts
+    // the chain at seq=1 in a freshly-recreated file — exactly what a real orchestrator process
+    // does: packages/orchestrator/src/main.ts constructs exactly ONE JsonlAuditStore for the
+    // entire process lifetime (`const store = new JsonlAuditStore(...)`, passed as
+    // `runConfig.store` into every scheduler tick), so rotateIfExpired() and every subsequent
+    // append() always run mutex-serialized through that one instance, never a fresh one (see P5.1).
+    await appendVerdict(writer, makeVerdict({ id: 'VRD-after-rotation' }));
+
+    await new Promise((r) => setTimeout(r, 150)); // > 2 poll intervals (50ms each) — let the internal timer fire
+
+    const ids = store.list().map((v) => v.id);
+    expect(ids).toContain('VRD-before-rotation'); // never lost from the in-memory cache
+    expect(ids).toContain('VRD-after-rotation'); // new segment's entries are NOT silently dropped forever
+
+    fs.rmSync(`${auditLogPath}.archived.rotated.jsonl`, { force: true }); // extra file — not covered by the shared afterEach
+  });
 });
 
 describe('computeOrchestratorHealth', () => {

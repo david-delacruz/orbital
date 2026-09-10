@@ -135,6 +135,15 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
   // `server` can see about `orchestrator` beyond Kubernetes' own pod-level probes. Feeds
   // getOrchestratorHealth()/computeOrchestratorHealth().
   private lastEntryAt: string | null = null;
+  // P5.3: hash of the AuditEntry currently at `lastSeq`. Rotation-detection supplement --
+  // `maxSeqThisRead < this.lastSeq` alone misses the edge case where a rotated segment happens
+  // to reach the SAME seq count as the pre-rotation segment (e.g. exactly one entry on each
+  // side of the rotation): maxSeqThisRead then equals this.lastSeq rather than being strictly
+  // less, so that check alone never fires. Comparing the hash of whatever entry now sits at
+  // `lastSeq` against the hash we recorded there last tick catches this: a genuine rotation
+  // always starts a fresh chain (new prevHash lineage), so the entry now at that seq position
+  // is provably a different entry even when its seq number coincidentally matches.
+  private lastHash: string | null = null;
   // REM-FIX MEDIUM (recheck of 44fcdb5, finding 5): last JsonlAuditStore.verifyChain() result
   // (throttled — see CHAIN_CHECK_INTERVAL_POLLS). null until the first poll has run it.
   private chainIntegrity: ChainIntegrity | null = null;
@@ -180,7 +189,28 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
       // "did I skip anything on this read" signal, independent of seq arithmetic, so it also
       // catches that pattern.
       const readStats: ReadStats = { skippedLines: 0 };
-      for await (const entry of this.store.read({ fromSeq: this.lastSeq + 1 }, readStats)) {
+      let maxSeqThisRead = 0;
+      // P5.3: captured before the loop mutates this.lastSeq -- the seq position we're checking
+      // for chain-identity continuity (see lastHash's own doc comment above).
+      const lastSeqAtStart = this.lastSeq;
+      let rotationDetected = false;
+      // REM-style: unranged read (not { fromSeq: this.lastSeq + 1 }) so a retention-sweep
+      // rotation (JsonlAuditStore.rotateIfExpired(), packages/core) that resets the live
+      // file's seq counter back to 1 is DETECTABLE here -- a ranged read would silently filter
+      // out every post-rotation entry forever, since they'd all have seq <= a now-stale
+      // this.lastSeq. No added I/O cost: read() already reads+parses the whole file into
+      // memory on every call regardless of the range filter (see jsonl-store.ts's read()), so
+      // self-filtering inline below is exactly as cheap as the range-filtered version was.
+      for await (const entry of this.store.read(undefined, readStats)) {
+        maxSeqThisRead = Math.max(maxSeqThisRead, entry.seq);
+        // P5.3: the entry now sitting at the seq position we last advanced past belongs to a
+        // different chain than the one we recorded -- a rotation happened and (by coincidence)
+        // the new segment reached the same seq count as the old one, so maxSeqThisRead alone
+        // (checked below) would never dip below this.lastSeq.
+        if (lastSeqAtStart > 0 && entry.seq === lastSeqAtStart && entry.hash !== this.lastHash) {
+          rotationDetected = true;
+        }
+        if (entry.seq <= this.lastSeq) continue; // already processed in a prior tick
         // REM-FIX HIGH: detect a gap in consecutive seq values — evidence
         // that JsonlAuditStore.read() (packages/core) silently skipped a
         // corrupt/truncated line between the previous entry we saw and this
@@ -190,6 +220,7 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
           this.lastSkipAt = new Date().toISOString();
         }
         this.lastSeq = entry.seq;
+        this.lastHash = entry.hash;
         this.lastEntryAt = entry.timestamp;
         if (entry.tool !== 'verdict.append') continue;
         let verdict: Verdict;
@@ -203,6 +234,19 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
         this.cache.set(verdict.id, verdict);
         for (const timelineEntry of verdict.timeline) touchedOrbits.add(timelineEntry.orbit);
         for (const listener of this.listeners) listener({ type: 'verdict', verdict });
+      }
+      // Rotation-detection self-heal: if this tick's live file has a LOWER max seq than we've
+      // already advanced past, OR the entry now at our previous seq position is provably a
+      // different entry (rotationDetected -- same-seq-count coincidence, see above), the file
+      // identity changed underneath us (a retention-sweep rotation renamed the old file away
+      // and a fresh chain restarted at seq=1) -- reset the cursor so the NEXT tick reprocesses
+      // the new segment's entries as fresh, instead of silently filtering every one of them out
+      // forever via a stale, now-meaningless lastSeq. maxSeqThisRead===0 means the file doesn't
+      // exist yet (rotation just fired, no new append() has landed) -- nothing to reset to yet,
+      // next tick will catch it once one has.
+      if (rotationDetected || (maxSeqThisRead > 0 && maxSeqThisRead < this.lastSeq)) {
+        this.lastSeq = 0;
+        this.lastHash = null;
       }
       if (readStats.skippedLines > 0) {
         this.skippedEntryCount += readStats.skippedLines;
