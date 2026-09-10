@@ -32,4 +32,26 @@ describe('RecommendationSchema', () => {
     const invalid = { action: 'a', suggestedManifests: [], blastRadius: 'b', reversibility: 'sort-of' };
     expect(() => RecommendationSchema.parse(invalid)).toThrow();
   });
+
+  test('suggestedManifests item accepts and round-trips optional type and undoHint', () => {
+    const valid = {
+      action: 'a',
+      suggestedManifests: [{ name: 'x.yaml', content: 'c', type: 'reversible', undoHint: 'delete the policy' }],
+      blastRadius: 'b',
+      reversibility: 'reversible',
+    };
+    expect(RecommendationSchema.parse(valid)).toEqual(valid);
+  });
+
+  test('suggestedManifests item is still valid with no type/undoHint (optional, backward-compatible)', () => {
+    const valid = { action: 'a', suggestedManifests: [{ name: 'x.yaml', content: 'c' }], blastRadius: 'b', reversibility: 'reversible' };
+    const parsed = RecommendationSchema.parse(valid);
+    expect(parsed.suggestedManifests[0]?.type).toBeUndefined();
+    expect(parsed.suggestedManifests[0]?.undoHint).toBeUndefined();
+  });
+
+  test('rejects an invalid suggestedManifests type enum value', () => {
+    const invalid = { action: 'a', suggestedManifests: [{ name: 'x.yaml', content: 'c', type: 'oops' }], blastRadius: 'b', reversibility: 'reversible' };
+    expect(() => RecommendationSchema.parse(invalid)).toThrow();
+  });
 });

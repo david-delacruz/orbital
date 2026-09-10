@@ -67,7 +67,18 @@ export const vrd0142Fixture: Verdict = {
     action:
       "Isolate the pod with an egress `NetworkPolicy`, capture its filesystem for forensics, then delete it and let the Deployment replace it. Rotate the `payments-api` service account token and ask `jsmith@...` to confirm the session.",
     suggestedManifests: [
-      { name: 'isolate-payments-api-7d9f-networkpolicy.yaml', content: '# NetworkPolicy manifest content placeholder' },
+      {
+        name: 'isolate-payments-api-7d9f-networkpolicy.yaml',
+        content: '# NetworkPolicy manifest content placeholder',
+        type: 'reversible',
+        undoHint: 'delete the policy',
+      },
+      {
+        name: 'capture-then-replace.sh',
+        content: '# capture-then-replace script content placeholder',
+        type: 'destructive',
+        undoHint: 'step 3 cannot be undone',
+      },
     ],
     blastRadius: 'This pod only. Service account can read `ConfigMaps` in `prod`, no Secrets. Two sibling replicas unaffected.',
     reversibility: 'partially_reversible',
@@ -81,13 +92,17 @@ export const vrd0142Fixture: Verdict = {
     image: 'registry.example/payments-api@sha256:abc123',
     serviceAccount: 'payments-api',
     owner: 'payments-team',
+    replicas: '3 · 2 nominal',
   },
   investigationTrace: {
     durationSeconds: 41,
     costEur: 0.31,
     steps: [
-      { tier: 'SLM', description: 'Triaged anomaly against workload and identity baselines.' },
-      { tier: 'LLM', actor: 'Orchestrator', description: 'Correlated Identity and Network findings and drafted the verdict.' },
+      { tier: 'SLM', description: "Local triage flagged E1 as anomalous against the user's 90-day exec baseline. Escalated.", durationSeconds: 0.4 },
+      { tier: 'LLM', actor: 'Workloads', description: "Pulled the pod's process tree and diffed it against the image manifest.", durationSeconds: 11 },
+      { tier: 'LLM', actor: 'Workloads', description: 'Verified the cosign signature and checked the debug-image allowlist.', durationSeconds: 8 },
+      { tier: 'LLM', actor: 'Workloads', description: 'Compared cgroup CPU against the 14-day baseline and the sibling replicas.', durationSeconds: 6 },
+      { tier: 'LLM', actor: 'Orchestrator', description: 'Checked Git, rollouts and CronJobs, then wrote the verdict and the manifests.', durationSeconds: 16 },
     ],
   },
   relatedVerdicts: [
@@ -99,5 +114,9 @@ export const vrd0142Fixture: Verdict = {
       issuedAt: '2026-09-08T09:12:00.000Z',
       relation: 'same user',
     },
+  ],
+  confidenceFactors: [
+    { delta: -0.08, reason: 'the user has not been asked to confirm the session' },
+    { delta: -0.06, reason: 'no Network orbit in v1, so the destination is unverified' },
   ],
 };

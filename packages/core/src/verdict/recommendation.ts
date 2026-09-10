@@ -1,8 +1,17 @@
 import { z } from 'zod';
 
+// Additive: Verdict.dc.html's SUGGESTED MANIFESTS panel tags each manifest
+// `reversible` or `destructive`, and shows an undo hint line for each
+// (`undo: delete the policy` for reversible, `step 3 cannot be undone` for
+// destructive).
+export const SuggestedManifestTypeSchema = z.enum(['reversible', 'destructive']);
+export type SuggestedManifestType = z.infer<typeof SuggestedManifestTypeSchema>;
+
 export const SuggestedManifestSchema = z.object({
   name: z.string(),
   content: z.string(),
+  type: SuggestedManifestTypeSchema.optional(),
+  undoHint: z.string().optional(),
 });
 export type SuggestedManifest = z.infer<typeof SuggestedManifestSchema>;
 

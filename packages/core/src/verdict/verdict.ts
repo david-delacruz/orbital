@@ -17,6 +17,11 @@ export const AffectedAssetSchema = z.object({
   image: z.string().optional(),
   serviceAccount: z.string().optional(),
   owner: z.string().optional(),
+  // Additive: Verdict.dc.html's AFFECTED ASSET panel shows a `replicas` row
+  // (e.g. "3 · 2 nominal"). Kept as a free-text string -- the screen's own
+  // rendered format is a single string, not a structured {total, nominal}
+  // shape, and there's no evidence a structured shape is needed yet.
+  replicas: z.string().optional(),
 });
 export type AffectedAsset = z.infer<typeof AffectedAssetSchema>;
 
@@ -24,6 +29,9 @@ export const InvestigationStepSchema = z.object({
   tier: z.enum(['SLM', 'LLM']),
   actor: z.string().optional(),
   description: z.string(),
+  // Additive: Verdict.dc.html's INVESTIGATION TRACE shows an elapsed time
+  // next to each step (e.g. "0.4 s", "11 s").
+  durationSeconds: z.number().optional(),
 });
 export type InvestigationStep = z.infer<typeof InvestigationStepSchema>;
 
@@ -64,6 +72,12 @@ export const VerdictSchema = z.object({
   affectedAsset: AffectedAssetSchema,
   investigationTrace: InvestigationTraceSchema,
   relatedVerdicts: z.array(RelatedVerdictSchema),
+  // Additive: Verdict.dc.html's "WHY CONFIDENCE 0.86" panel shows a
+  // structured breakdown of negative-weighted factors below the lead
+  // `confidenceRationale` sentence (e.g. "-0.08 the user has not been
+  // asked to confirm the session"). Kept alongside `confidenceRationale`,
+  // not a replacement for it.
+  confidenceFactors: z.array(z.object({ delta: z.number(), reason: z.string() })).optional(),
 });
 export type Verdict = z.infer<typeof VerdictSchema>;
 

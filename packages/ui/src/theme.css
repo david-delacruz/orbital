@@ -1,41 +1,60 @@
-/* Orbital control-room dark theme.
- * Plain CSS + custom-property design tokens (no framework/library, no new dependency --
- * see orbital/CLAUDE.md's dependency rule). Reconstructed from docs/foundation-v0.1.md's
- * "dark control-room UI" prose plus docs/screens/orbital-view-fields.md and
- * docs/screens/verdict-detail-fields.md -- no pixel mockup exists in this repo.
+/* Orbital control-room dark theme -- shared design tokens + animation utilities.
+ *
+ * Ground truth: docs/screens/design-canvas-export/{Main,Verdict}.dc.html (real Claude
+ * Design mockup, imported via claude_design MCP, rendered + inspected live). This
+ * supersedes the earlier prose-reconstructed CSS pass (commit 3286656).
+ *
+ * Scope (intentional): this file is TOKENS ONLY -- CSS custom properties, the shared
+ * @keyframes/animation utility classes, the `.mono` class, and the base html/body
+ * reset. Component-specific classes (`.orbit-node`, `.verdict-card`, etc.) do NOT
+ * belong here -- `orbital-view.css` and `verdict-detail.css` (built in the two
+ * follow-up dispatches that rebuild OrbitalView.tsx/VerdictDetail.tsx) own those and
+ * consume the tokens/utilities defined here.
+ *
+ * Google Fonts (Space Grotesk, IBM Plex Mono) are loaded via a <link> in index.html,
+ * not injected here -- see that file's own <head>.
  */
 
 :root {
   /* Surfaces */
-  --bg: #0a0e14;
-  --panel: #12161f;
-  --panel-border: #232a38;
+  --ob-bg: #07090e;
+  --ob-canvas-gradient: radial-gradient(1200px 700px at 42% 55%, #0d1220 0%, #07090e 60%);
+  --ob-surface-0: #04060a;
+  --ob-surface-1: #0b0f18;
+  --ob-surface-2: #0e1424;
+  --ob-surface-3: #141b2b;
 
   /* Text */
-  --text: #e6e9ef;
-  --text-muted: #8b95a7;
+  --ob-text-primary: #eef2f8;
+  --ob-text-body: #d6dbe6;
+  --ob-text-secondary: #c3cad8;
+  --ob-text-secondary-alt: #9fb3c8;
+  --ob-text-muted: #7f8ba0;
+  --ob-text-muted-2: #5b6578;
+  --ob-text-muted-3: #465061;
 
-  /* Severity */
-  --severity-low: #3b82f6;
-  --severity-medium: #f59e0b;
-  --severity-high: #ef4444;
-  --severity-critical: #b91c1c;
-  --severity-unknown: var(--text-muted);
+  /* Borders */
+  --ob-border: #1a2130;
+  --ob-border-strong: #222b3d;
+  --ob-border-stronger: #33405c;
 
-  /* Orbit / finding status */
-  --status-has-finding: #f59e0b;
-  --status-clear: #22c55e;
+  /* Accent / status */
+  --ob-accent-blue: #8fd3ff;
+  --ob-accent-blue-hover: #c2e7ff;
+  --ob-accent-orange: #ff8a5b;
+  --ob-accent-green: #5ee3a1;
+  --ob-accent-amber: #e8c96a;
 
-  /* Checked-and-ruled-out */
-  --reassuring: #22c55e;
-  --inconclusive: #f59e0b;
+  /* Amber degraded/stale banner (orchestrator-stale, feed-degraded) */
+  --ob-amber-banner-bg: #1c1608;
+  --ob-amber-banner-border: #3a2f14;
 
-  /* Alert banners */
-  --alert-error: #ef4444;
-  --alert-warning: #f59e0b;
+  /* Orange-tint verdict-card / high-severity panel */
+  --ob-orange-card-bg: #0f1119;
+  --ob-orange-card-border: #3a2a22;
 
-  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --font-mono: ui-monospace, 'SF Mono', 'Cascadia Code', Consolas, monospace;
+  --ob-font-sans: 'Space Grotesk', 'Helvetica Neue', Arial, sans-serif;
+  --ob-font-mono: 'IBM Plex Mono', 'Menlo', 'Consolas', monospace;
 }
 
 * {
@@ -50,14 +69,18 @@ body,
 
 body {
   margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--font-sans);
+  background: var(--ob-bg);
+  color: var(--ob-text-body);
+  font-family: var(--ob-font-sans);
   line-height: 1.5;
 }
 
 a {
-  color: var(--severity-low);
+  color: var(--ob-accent-blue);
+}
+
+a:hover {
+  color: var(--ob-accent-blue-hover);
 }
 
 button {
@@ -67,336 +90,216 @@ button {
 
 h1,
 h2 {
-  color: var(--text);
+  color: var(--ob-text-primary);
+}
+
+.mono {
+  font-family: var(--ob-font-mono);
 }
 
 /* ---------------------------------------------------------------------------
- * OrbitalView
+ * Shared @keyframes (docs/screens/design-canvas-export/{Main,Verdict}.dc.html
+ * <style> blocks -- ported verbatim so the two follow-up dispatches can
+ * reference these utility class names directly).
  * ------------------------------------------------------------------------ */
 
-.orbital-view {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 16px;
-  padding: 24px;
-  max-width: 1440px;
-  margin: 0 auto;
-}
-
-@media (min-width: 1200px) {
-  .orbital-view {
-    grid-template-columns: 1fr 380px;
-    align-items: start;
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
   }
 }
 
-.orbital-view--loading,
-.orbital-view--error {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 100vh;
-  color: var(--text-muted);
+@keyframes spinr {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(-360deg);
+  }
 }
 
-.orbital-view__error-banner,
-.orbital-view__feed-degraded-banner,
-.orbital-view__orchestrator-stale-banner {
-  grid-column: 1 / -1;
-  margin: 0;
-  padding: 10px 14px;
-  border-radius: 6px;
-  font-weight: 600;
-  border: 1px solid transparent;
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 
-.orbital-view__error-banner {
-  color: var(--alert-error);
-  background: rgb(239 68 68 / 0.1);
-  border-color: var(--alert-error);
+@keyframes halo {
+  0% {
+    r: 26;
+    opacity: 0.5;
+  }
+  100% {
+    r: 44;
+    opacity: 0;
+  }
 }
 
-.orbital-view__feed-degraded-banner,
-.orbital-view__orchestrator-stale-banner {
-  color: var(--alert-warning);
-  background: rgb(245 158 11 / 0.1);
-  border-color: var(--alert-warning);
+@keyframes dash {
+  to {
+    stroke-dashoffset: -70;
+  }
 }
 
-.orbital-view__orbit-column {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 24px;
-  padding: 32px;
+@keyframes shimmer {
+  0% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 0.6;
+  }
+  100% {
+    opacity: 0.25;
+  }
 }
 
-.core {
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-muted);
+@keyframes sweep {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
 }
 
-.orbit-node {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  width: 160px;
-  height: 160px;
-  border-radius: 50%;
-  background: var(--panel);
-  border: 3px solid var(--panel-border);
-  text-align: center;
-  padding: 16px;
+@keyframes fadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
-.orbit-node--has-finding {
-  border-color: var(--status-has-finding);
-  box-shadow: 0 0 0 1px rgb(245 158 11 / 0.3);
+@keyframes popIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
-.orbit-node--clear {
-  border-color: var(--status-clear);
-  box-shadow: 0 0 0 1px rgb(34 197 94 / 0.3);
+@keyframes drift {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
 }
 
-.orbit-node__name {
-  font-size: 15px;
-  font-weight: 700;
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
-.orbit-node__summary {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.verdicts-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  background: var(--panel);
-  border: 1px solid var(--panel-border);
-  border-radius: 10px;
-  padding: 16px;
-}
-
-.verdicts-panel__header {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.verdict-card {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px 10px;
-  width: 100%;
-  text-align: left;
-  background: transparent;
-  border: 1px solid var(--panel-border);
-  border-radius: 8px;
-  padding: 10px 12px;
-  cursor: pointer;
-  font-size: 13px;
-}
-
-.verdict-card--expanded {
-  padding: 16px;
-  font-size: 15px;
-  border-color: var(--status-has-finding);
-  background: rgb(245 158 11 / 0.06);
-}
-
-.verdict-card__severity {
-  font-weight: 700;
-  text-transform: uppercase;
-  font-size: 12px;
-  letter-spacing: 0.03em;
-}
-
-.verdict-card__severity[data-severity='low'] {
-  color: var(--severity-low);
-}
-
-.verdict-card__severity[data-severity='medium'] {
-  color: var(--severity-medium);
-}
-
-.verdict-card__severity[data-severity='high'] {
-  color: var(--severity-high);
-}
-
-.verdict-card__severity[data-severity='critical'] {
-  color: var(--severity-critical);
-}
-
-.verdict-card__title {
-  font-weight: 600;
-}
-
-.verdict-card__status,
-.verdict-card__confidence,
-.verdict-card__issued-at {
-  color: var(--text-muted);
-  font-size: 12px;
+/* cf:shortcut: `grow`'s 86% end-width is the literal value from
+ * Verdict.dc.html's confidence-bar demo (0.86 confidence). Ported verbatim
+ * per this phase's instructions -- a real confidence bar (built in the
+ * VerdictDetail follow-up dispatch) must set its own inline/computed width
+ * from `verdict.confidence` rather than rely on this fixed 86% endpoint;
+ * upgrade trigger: when VerdictDetail wires a dynamic confidence bar. */
+@keyframes grow {
+  from {
+    width: 0;
+  }
+  to {
+    width: 86%;
+  }
 }
 
 /* ---------------------------------------------------------------------------
- * VerdictDetail
+ * Shared animation utility classes (exact names from the design source --
+ * the two follow-up dispatches reference these directly).
  * ------------------------------------------------------------------------ */
 
-.verdict-detail {
-  max-width: 900px;
-  margin: 0 auto;
-  padding: 24px;
+.ring1 {
+  transform-origin: 400px 350px;
+  animation: spin 140s linear infinite;
 }
 
-.verdict-detail--loading,
-.verdict-detail--error {
-  color: var(--text-muted);
-  padding: 24px;
+.ring2 {
+  transform-origin: 400px 350px;
+  animation: spinr 200s linear infinite;
 }
 
-.verdict-detail__back {
-  background: var(--panel);
-  color: var(--text);
-  border: 1px solid var(--panel-border);
-  border-radius: 6px;
-  padding: 6px 14px;
-  cursor: pointer;
-  margin-bottom: 16px;
+.ring3 {
+  transform-origin: 400px 350px;
+  animation: spin 260s linear infinite;
 }
 
-.verdict-detail__back:hover {
-  border-color: var(--text-muted);
+.ring4 {
+  transform-origin: 400px 350px;
+  animation: spinr 320s linear infinite;
 }
 
-.verdict-detail__header {
-  margin-bottom: 24px;
+.blink {
+  animation: pulse 2.4s ease-in-out infinite;
 }
 
-.verdict-detail__severity-badge {
-  display: inline-block;
-  font-weight: 700;
-  text-transform: uppercase;
-  font-size: 12px;
-  letter-spacing: 0.03em;
-  padding: 2px 8px;
-  border-radius: 4px;
-  color: var(--bg);
+.halo {
+  animation: halo 3s ease-out infinite;
 }
 
-.verdict-detail__severity-badge[data-severity='low'] {
-  background: var(--severity-low);
+.flow {
+  stroke-dasharray: 3 4;
+  animation: dash 3.5s linear infinite;
 }
 
-.verdict-detail__severity-badge[data-severity='medium'] {
-  background: var(--severity-medium);
+.skel {
+  animation: shimmer 1.6s ease-in-out infinite;
 }
 
-.verdict-detail__severity-badge[data-severity='high'] {
-  background: var(--severity-high);
+.sweep {
+  transform-origin: 400px 350px;
+  animation: sweep 2.4s linear infinite;
 }
 
-.verdict-detail__severity-badge[data-severity='critical'] {
-  background: var(--severity-critical);
+.rise {
+  animation: fadeUp 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
 
-.verdict-detail__confidence-callout {
-  background: var(--panel);
-  border: 1px solid var(--panel-border);
-  border-left: 3px solid var(--severity-low);
-  border-radius: 6px;
-  padding: 10px 14px;
-  color: var(--text-muted);
-  font-size: 13px;
+.rise2 {
+  animation: fadeUp 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) 0.08s both;
 }
 
-.verdict-detail section {
-  margin-bottom: 24px;
+.rise3 {
+  animation: fadeUp 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) 0.16s both;
 }
 
-.verdict-detail section h2 {
-  font-size: 13px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-muted);
-  border-bottom: 1px solid var(--panel-border);
-  padding-bottom: 6px;
-  margin-bottom: 12px;
+.rise4 {
+  animation: fadeUp 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) 0.24s both;
 }
 
-.verdict-detail__evidence pre {
-  font-family: var(--font-mono);
-  background: var(--panel);
-  border: 1px solid var(--panel-border);
-  border-radius: 6px;
-  padding: 10px;
-  font-size: 12px;
-  overflow-x: auto;
+.pop {
+  animation: popIn 0.18s cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
 
-.checked__icon {
-  display: inline-block;
-  font-weight: 700;
+.drift {
+  animation: drift 7s ease-in-out infinite;
 }
 
-.checked__icon--reassuring {
-  color: var(--reassuring);
+.veil {
+  animation: fadeIn 0.16s ease both;
 }
 
-.checked__icon--inconclusive {
-  color: var(--inconclusive);
-}
-
-.verdict-detail__suggested-manifests,
-.verdict-detail__reversibility {
-  color: var(--text-muted);
-  font-size: 13px;
-}
-
-.investigation-trace__tier {
-  display: inline-block;
-  font-family: var(--font-mono);
-  text-transform: uppercase;
-  font-size: 11px;
-  font-weight: 700;
-  background: var(--panel);
-  border: 1px solid var(--panel-border);
-  border-radius: 4px;
-  padding: 1px 6px;
-  letter-spacing: 0.03em;
-}
-
-.severity-dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  margin-right: 4px;
-  background: var(--severity-unknown);
-}
-
-.severity-dot--low {
-  background: var(--severity-low);
-}
-
-.severity-dot--medium {
-  background: var(--severity-medium);
-}
-
-.severity-dot--high {
-  background: var(--severity-high);
-}
-
-.severity-dot--critical {
-  background: var(--severity-critical);
+.grow {
+  animation: grow 1s cubic-bezier(0.2, 0.7, 0.2, 1) 0.2s both;
 }
