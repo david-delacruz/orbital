@@ -81,6 +81,33 @@ describe('findSubjectPod', () => {
     expect(findSubjectPod(pods, { serviceAccount: 'suspicious-sa' })).toEqual(pods[0]);
   });
 
+  test('warns (but still returns the first match, fail-safe) when two pods share the same serviceAccountName — a common, legitimate shape (multiple replicas of one Deployment sharing one ServiceAccount), same ambiguity-visibility convention as the incidentId fallback branch', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const pods = [
+        { name: 'checkout-7d9', serviceAccountName: 'checkout-sa' },
+        { name: 'checkout-8f2', serviceAccountName: 'checkout-sa' },
+      ];
+      const result = findSubjectPod(pods, { serviceAccount: 'checkout-sa' });
+      expect(result).toEqual(pods[0]);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0]?.[0]).toContain('checkout-sa');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  test('does not warn when exactly one pod matches subject.serviceAccount', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const pods = [{ name: 'over-privileged', serviceAccountName: 'suspicious-sa', labels: {} }];
+      findSubjectPod(pods, { serviceAccount: 'suspicious-sa' });
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   test('PRIMARY PATH takes precedence over the incidentId FALLBACK when both are present — real-name equality is tried first', () => {
     const pods = [
       { name: 'real-checkout', labels: { 'orbital.dev/incident-id': 'other-incident' } },

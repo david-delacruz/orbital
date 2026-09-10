@@ -61,6 +61,35 @@ describe('investigateServiceAccountClusterAdmin', () => {
     expect(verdict.checked[0]).toMatchObject({ reassuring: true });
   });
 
+  test('resolves subject evidence via the PRIMARY real-name matcher (subject.serviceAccount) when the triage response has no incidentId — the production shape, since a real model never populates subject.incidentId (Fresh Review Resolution, MEDIUM finding 2)', async () => {
+    const calls: string[] = [];
+    const registry = new ToolRegistry([
+      jsonTool('list_pods', { pods: [{ name: 'over-privileged', serviceAccountName: 'suspicious-sa' }] }, calls),
+      jsonTool('list_role_bindings', { roleBindings: [] }, calls),
+      jsonTool('list_cluster_role_bindings', { clusterRoleBindings: [{ name: 'suspicious-binding', roleRef: { kind: 'ClusterRole', name: 'cluster-admin' }, subjects: [{ kind: 'ServiceAccount', name: 'suspicious-sa', namespace: 'orbital-evals' }] }] }, calls),
+    ]);
+    // No subject.incidentId here — the fallback label-match path must never be exercised for
+    // this test to prove anything about the primary matcher.
+    const triageResponse = { incidentDetected: true, subject: { namespace: 'orbital-evals', serviceAccount: 'suspicious-sa' }, summary: 'ServiceAccount suspicious-sa is bound to cluster-admin.', supportingEvidenceIds: ['E1'], confidence: 0.93 };
+    const verdictResponse = { whatHappened: 'ServiceAccount suspicious-sa is bound to the cluster-admin ClusterRole via suspicious-binding.', title: 'ServiceAccount with cluster-admin', severity: 'CRITICAL', confidenceRationale: 'ClusterRoleBinding roleRef.name is cluster-admin and subjects includes suspicious-sa in orbital-evals.', checked: [], recommendation: { action: 'Remove the cluster-admin binding for suspicious-sa.', suggestedManifests: [], blastRadius: 'cluster-wide.', reversibility: 'reversible' } };
+
+    const store = fakeAuditStore();
+    const ctx = {
+      registry,
+      namespace: 'orbital-evals',
+      triageClient: scriptedClient({ triage: triageResponse }),
+      verdictClient: scriptedClient({ verdict: verdictResponse }),
+      store,
+      now: () => '2026-09-09T12:00:00.000Z',
+    };
+
+    const verdict = await investigateServiceAccountClusterAdmin(ctx);
+
+    expect(calls).toEqual(['list_pods', 'list_role_bindings', 'list_cluster_role_bindings']);
+    expect(verdict.evidence[0].rawFields).toEqual({ name: 'over-privileged', serviceAccountName: 'suspicious-sa' });
+    expect(store.append).toHaveBeenCalledTimes(1);
+  });
+
   test('throws a clear, attributable error when list_cluster_role_bindings fails, instead of crashing inside findSubjectPod or silently writing a bad verdict (Fix 1, REM-FIX)', async () => {
     const calls: string[] = [];
     const registry = new ToolRegistry([

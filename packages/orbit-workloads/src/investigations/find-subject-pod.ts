@@ -46,8 +46,21 @@ export function findSubjectPod(
     if (match) return match;
   }
   if (subject.serviceAccount) {
-    const match = pods.find((p) => p.serviceAccountName === subject.serviceAccount);
-    if (match) return match;
+    const matches = pods.filter((p) => p.serviceAccountName === subject.serviceAccount);
+    if (matches.length > 1) {
+      // Same fail-safe (not fail-closed) convention as the incidentId fallback branch below:
+      // multiple pods sharing one serviceAccountName is a common, legitimate shape (e.g.
+      // several replicas of one Deployment sharing one ServiceAccount), so first-match-wins is
+      // kept, but the ambiguity must be visible to an operator rather than silently attaching
+      // security-relevant evidence (this matcher feeds service-account-cluster-admin) to
+      // whichever pod the k8s API happened to list first.
+      console.warn(
+        `[findSubjectPod] ${matches.length} pods share the serviceAccountName ` +
+          `"${subject.serviceAccount}" — using the first match ("${matches[0]?.name}"); ` +
+          'evidence may be attached to the wrong pod.',
+      );
+    }
+    if (matches[0]) return matches[0];
   }
 
   if (subject.incidentId) {
