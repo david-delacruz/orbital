@@ -15,6 +15,8 @@ import { startScheduler, type SchedulerHandle } from './scheduler.js';
 import { loadPolicyArtifact, optionalNumericEnv } from './load-config.js';
 import { touchHeartbeat, DEFAULT_HEARTBEAT_PATH } from './heartbeat.js';
 
+const DAY_MS = 1000 * 60 * 60 * 24;
+
 function requiredEnv(name: string): string {
   const value = process.env[name];
   if (!value) throw new Error(`missing required env var: ${name}`);
@@ -76,8 +78,13 @@ async function main(): Promise<void> {
   };
 
   const intervalMs = optionalNumericEnv('ORBITAL_SCHEDULE_INTERVAL_MS', 60_000);
-  console.log(`[orchestrator] starting scheduler: namespace=${namespace} intervalMs=${intervalMs}`);
-  const handle = await runInitialAndSchedule(intervalMs, runConfig);
+  const retentionMaxAgeDays = optionalNumericEnv('ORBITAL_RETENTION_MAX_AGE_DAYS', 0);
+  const retention = {
+    auditLogPath: process.env.ORBITAL_AUDIT_LOG_PATH ?? '/data/evidence.jsonl',
+    maxAgeMs: retentionMaxAgeDays * DAY_MS,
+  };
+  console.log(`[orchestrator] starting scheduler: namespace=${namespace} intervalMs=${intervalMs} retentionMaxAgeDays=${retentionMaxAgeDays || 'disabled'}`);
+  const handle = await runInitialAndSchedule(intervalMs, runConfig, undefined, retention);
 
   const shutdown = (signal: string): void => {
     console.log(`[orchestrator] received ${signal}, stopping scheduler`);
@@ -116,10 +123,11 @@ export async function runInitialAndSchedule(
   intervalMs: number,
   runConfig: RunConfig,
   heartbeatPath: string = process.env.ORBITAL_HEARTBEAT_PATH ?? DEFAULT_HEARTBEAT_PATH,
+  retention?: Parameters<typeof startScheduler>[3],
 ): Promise<SchedulerHandle> {
   touchHeartbeat(heartbeatPath);
   await triggerRun(runConfig).catch((err) => console.error('[orchestrator] initial run failed:', err));
-  return startScheduler(intervalMs, runConfig, heartbeatPath);
+  return startScheduler(intervalMs, runConfig, heartbeatPath, retention);
 }
 
 // ESM equivalent of the CommonJS `require.main === module` guard: only auto-run main() when
