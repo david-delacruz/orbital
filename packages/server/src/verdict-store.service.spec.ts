@@ -318,6 +318,53 @@ describe('VerdictStoreService', () => {
 
     fs.rmSync(`${auditLogPath}.archived.rotated.jsonl`, { force: true }); // extra file — not covered by the shared afterEach
   });
+
+  // ---------------------------------------------------------------------------
+  // REM-FIX HIGH (silent-failure-hunter review of 54a28d4): rotation-detection and
+  // entry-processing/emission were interleaved in a single forward pass, but the cursor reset
+  // only happened AFTER the pass completed. When the post-rotation segment already has MORE
+  // entries than the pre-rotation lastSeq (M > N) by the time a tick runs -- e.g. a verdict
+  // burst landing right after rotation -- entries past the rotation-marker position satisfied
+  // `entry.seq > this.lastSeq` against the still-STALE lastSeq within that same tick, got
+  // emitted as "new", and then got reprocessed and emitted AGAIN once the reset actually took
+  // effect next tick. Caching is idempotent (`cache.has()` guard), but the listener-emission
+  // call had no equivalent guard.
+  // ---------------------------------------------------------------------------
+
+  test('does not double-emit a "verdict" event for any post-rotation verdict when the new segment already has more entries than the pre-rotation lastSeq (M > N)', async () => {
+    const writer = new JsonlAuditStore(auditLogPath);
+    await appendVerdict(writer, makeVerdict({ id: 'VRD-before-rotation' })); // N=1
+    store = new VerdictStoreService(auditLogPath, 300); // long interval -- keep all 3 post-rotation appends inside one read
+    await store.onModuleInit(); // first poll — picks up VRD-before-rotation, lastSeq=1
+    expect(store.list().map((v) => v.id)).toEqual(['VRD-before-rotation']);
+
+    const events: Array<{ type: string; verdict?: { id: string } }> = [];
+    const unsubscribe = store.subscribe((e) => events.push(e as typeof events[number]));
+
+    // Simulate rotateIfExpired() (packages/core, P5.1): rename the live file away wholesale.
+    fs.renameSync(auditLogPath, `${auditLogPath}.archived.rotated.jsonl`);
+    // Post-rotation segment reaches M=3 entries — more than the pre-rotation N=1 — all landing
+    // well before the next 300ms poll tick fires, reproducing a verdict burst right after
+    // rotation: the new file's seq resets to 1, so the entry AT seq=1 is the rotation marker,
+    // but seq=2 and seq=3 satisfy `entry.seq > this.lastSeq` against the still-stale lastSeq=1
+    // within that SAME read.
+    await appendVerdict(writer, makeVerdict({ id: 'VRD-after-1' }));
+    await appendVerdict(writer, makeVerdict({ id: 'VRD-after-2' }));
+    await appendVerdict(writer, makeVerdict({ id: 'VRD-after-3' }));
+
+    await new Promise((r) => setTimeout(r, 900)); // several poll ticks — let self-heal fully settle
+    unsubscribe();
+
+    const verdictEvents = events.filter((e) => e.type === 'verdict');
+    const counts = new Map<string, number>();
+    for (const e of verdictEvents) counts.set(e.verdict!.id, (counts.get(e.verdict!.id) ?? 0) + 1);
+
+    expect(counts.get('VRD-after-1')).toBe(1);
+    expect(counts.get('VRD-after-2')).toBe(1);
+    expect(counts.get('VRD-after-3')).toBe(1);
+
+    fs.rmSync(`${auditLogPath}.archived.rotated.jsonl`, { force: true }); // extra file — not covered by the shared afterEach
+  });
 });
 
 describe('computeOrchestratorHealth', () => {
