@@ -6,6 +6,7 @@ export * from './budget.js';
 export * from './context-gate.js';
 export * from './compact.js';
 export * from './audit-log/index.js';
+export * from './hitl/index.js';
 export * from './policy/decision-block.js';
 export * from './policy/policy-schema.js';
 export * from './policy/evaluator.js';
