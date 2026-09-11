@@ -718,6 +718,20 @@
   margin: 0;
 }
 
+/* REM-FIX cycle 6: transient network-failure feedback (Fix 2) and the 403 recovery path
+ * (Fix 3) -- distinct from the 403/409 `{error}` `verdict-detail__apply-status` states above. */
+.verdict-detail__apply-error-message {
+  font-size: 11px;
+  color: var(--vd-severity-critical);
+  margin: 0;
+}
+
+.verdict-detail__apply-recovery {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .verdict-detail__apply-status[data-apply-status='approved'],
 .verdict-detail__apply-status[data-apply-status='executed'],
 .verdict-detail__apply-status[data-apply-status='outcome:success'] {

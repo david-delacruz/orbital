@@ -618,6 +618,107 @@ describe('VerdictDetail', () => {
     expect(screen.getByText(/approved/i)).toBeInTheDocument();
   });
 
+  // ---------------------------------------------------------------------------
+  // REM-FIX cycle 6, Fix 1 (CRITICAL): the modal's "Continue" button has no double-submit
+  // guard -- unlike Approve/Reject, which already disable synchronously before their await.
+  // ---------------------------------------------------------------------------
+
+  test('the Continue button disables immediately on click (double-submit guard)', async () => {
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withRemediation);
+    let resolveApply!: (v: { approvalId: string; confirmationCode: string }) => void;
+    vi.spyOn(apiClient, 'applyVerdict').mockReturnValue(
+      new Promise((resolve) => {
+        resolveApply = resolve;
+      }),
+    );
+
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+
+    expect(screen.getByRole('button', { name: /continue/i })).toBeDisabled();
+
+    await act(async () => {
+      resolveApply({ approvalId: 'APR-1', confirmationCode: 'code-xyz' });
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // REM-FIX cycle 6, Fix 2 (HIGH): silent failure on applyVerdict()/respondToApplyApproval()
+  // network/HTTP failure across all 3 call sites -- must console.error and show an inline
+  // failure message, matching fetchVerdictById's / copyToClipboard's existing convention.
+  // ---------------------------------------------------------------------------
+
+  test('a network-failure undefined response from applyVerdict (Continue) logs and shows an inline error message', async () => {
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withRemediation);
+    vi.spyOn(apiClient, 'applyVerdict').mockResolvedValue(undefined);
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+
+    await waitFor(() => expect(consoleErrorSpy).toHaveBeenCalled());
+    expect(screen.getByText(/couldn't reach the server/i)).toBeInTheDocument();
+  });
+
+  test('a network-failure undefined response from respondToApplyApproval (Approve) logs and shows an inline error message', async () => {
+    const respondSpy = await renderPendingApproval();
+    respondSpy.mockResolvedValue(undefined);
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+
+    await waitFor(() => expect(consoleErrorSpy).toHaveBeenCalled());
+    expect(screen.getByText(/couldn't reach the server/i)).toBeInTheDocument();
+  });
+
+  test('a network-failure undefined response from respondToApplyApproval (Reject) logs and shows an inline error message', async () => {
+    const respondSpy = await renderPendingApproval();
+    respondSpy.mockResolvedValue(undefined);
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+
+    await waitFor(() => expect(consoleErrorSpy).toHaveBeenCalled());
+    expect(screen.getByText(/couldn't reach the server/i)).toBeInTheDocument();
+  });
+
+  // ---------------------------------------------------------------------------
+  // REM-FIX cycle 6, Fix 3 (HIGH): a 403 invalid_confirmation_code response is a genuine dead
+  // end (no imminent SSE update, unlike 409) -- must offer a "Start over" recovery path back to
+  // a fresh Apply. 409 must NOT get this recovery option (an SSE update is imminent there).
+  // ---------------------------------------------------------------------------
+
+  test('a 403 invalid_confirmation_code response shows a "Start over" button that resets the Apply flow back to a fresh Apply', async () => {
+    const respondSpy = await renderPendingApproval();
+    respondSpy.mockResolvedValue({ error: 'invalid_confirmation_code' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /start over/i })).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /start over/i }));
+
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /start over/i })).toBeNull();
+  });
+
+  test('a 409 already_resolved_or_unknown response does NOT show a "Start over" button', async () => {
+    const respondSpy = await renderPendingApproval();
+    respondSpy.mockResolvedValue({ error: 'already_resolved_or_unknown' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+
+    await waitFor(() => expect(respondSpy).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: /start over/i })).toBeNull();
+  });
+
   test('closes its SSE subscription on unmount', async () => {
     vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(fixture);
 

@@ -74,6 +74,17 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
   const [approvalId, setApprovalId] = useState<string | undefined>();
   const [confirmationCode, setConfirmationCode] = useState<string | undefined>();
   const [respondInFlight, setRespondInFlight] = useState(false);
+  // REM-FIX cycle 6, Fix 1: mirrors respondInFlight's double-submit guard for the modal's
+  // Continue button, which previously had no equivalent guard.
+  const [applyInFlight, setApplyInFlight] = useState(false);
+  // REM-FIX cycle 6, Fix 2: set on a falsy/undefined result from any of the 3
+  // applyVerdict()/respondToApplyApproval() call sites (network/HTTP failure) so a transient
+  // inline message can be shown near the Apply section.
+  const [applyNetworkError, setApplyNetworkError] = useState(false);
+  // REM-FIX cycle 6, Fix 3: distinguishes a 403 invalid_confirmation_code response (a genuine
+  // dead end -- no SSE update is ever coming) from a 409 already_resolved_or_unknown response
+  // (an SSE update is imminent), so only the former gets a "Start over" recovery path.
+  const [applyResponseError, setApplyResponseError] = useState<string | undefined>();
 
   useEffect(() => {
     let cancelled = false;
@@ -89,6 +100,9 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
     setApprovalId(undefined);
     setConfirmationCode(undefined);
     setRespondInFlight(false);
+    setApplyInFlight(false);
+    setApplyNetworkError(false);
+    setApplyResponseError(undefined);
 
     fetchVerdictById(id)
       .then((v) => {
@@ -169,6 +183,36 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
         <div className="verdict-detail__skel skel" style={{ width: 860, height: 12 }} />
       </div>
     );
+  }
+
+  // REM-FIX cycle 6, Fixes 2 & 3: shared handler for Approve/Reject so both call sites log +
+  // surface the same network-failure feedback and 403-vs-409 handling.
+  async function handleApplyResponse(outcome: 'approve' | 'reject') {
+    if (!approvalId || !confirmationCode) return;
+    setRespondInFlight(true);
+    setApplyNetworkError(false);
+    setApplyResponseError(undefined);
+    const result = await respondToApplyApproval(verdict!.id, approvalId, outcome, confirmationCode);
+    if (result === undefined) {
+      console.error('failed to respond to apply approval', verdict!.id, approvalId, outcome);
+      setApplyNetworkError(true);
+      setRespondInFlight(false);
+      return;
+    }
+    if ('error' in result && result.error === 'invalid_confirmation_code') {
+      setApplyResponseError(result.error);
+    }
+  }
+
+  // REM-FIX cycle 6, Fix 3: resets the Apply flow's local state back to 'idle' so the user can
+  // click "Apply" again fresh, without navigating away and back.
+  function handleStartOver() {
+    setApplyPhase('idle');
+    setApprovalId(undefined);
+    setConfirmationCode(undefined);
+    setRespondInFlight(false);
+    setApplyNetworkError(false);
+    setApplyResponseError(undefined);
   }
 
   const orbits = orbitsInvolved(verdict);
@@ -379,34 +423,40 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
                       <button
                         className="verdict-detail__action-btn verdict-detail__action-btn--primary"
                         disabled={respondInFlight}
-                        onClick={async () => {
-                          if (!approvalId || !confirmationCode) return;
-                          setRespondInFlight(true);
-                          const result = await respondToApplyApproval(verdict.id, approvalId, 'approve', confirmationCode);
-                          if (result === undefined) setRespondInFlight(false);
-                        }}
+                        onClick={() => handleApplyResponse('approve')}
                       >
                         Approve
                       </button>
                       <button
                         className="verdict-detail__action-btn verdict-detail__action-btn--reject"
                         disabled={respondInFlight}
-                        onClick={async () => {
-                          if (!approvalId || !confirmationCode) return;
-                          setRespondInFlight(true);
-                          const result = await respondToApplyApproval(verdict.id, approvalId, 'reject', confirmationCode);
-                          if (result === undefined) setRespondInFlight(false);
-                        }}
+                        onClick={() => handleApplyResponse('reject')}
                       >
                         Reject
                       </button>
                     </div>
+                    {applyResponseError === 'invalid_confirmation_code' && (
+                      <div className="verdict-detail__apply-recovery">
+                        <p className="verdict-detail__apply-error-message" role="alert">
+                          That confirmation code is no longer valid.
+                        </p>
+                        <button className="verdict-detail__action-btn" onClick={handleStartOver}>
+                          Start over
+                        </button>
+                      </div>
+                    )}
                   </>
                 )}
 
                 {applyPhase !== 'idle' && applyPhase !== 'confirming' && applyPhase !== 'pending' && (
                   <p className="verdict-detail__apply-status mono" data-apply-status={applyPhase}>
                     {APPLY_STATUS_LABEL[applyPhase]}
+                  </p>
+                )}
+
+                {applyNetworkError && (
+                  <p className="verdict-detail__apply-error-message" role="alert">
+                    Couldn't reach the server — try again.
                   </p>
                 )}
               </section>
@@ -604,15 +654,22 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
               </button>
               <button
                 className="verdict-detail__action-btn verdict-detail__action-btn--primary"
+                disabled={applyInFlight}
                 onClick={async () => {
+                  setApplyInFlight(true);
+                  setApplyNetworkError(false);
                   const result = await applyVerdict(verdict.id);
                   if (!result) {
+                    console.error('failed to apply verdict', verdict.id);
+                    setApplyNetworkError(true);
+                    setApplyInFlight(false);
                     setApplyPhase('idle');
                     return;
                   }
                   setApprovalId(result.approvalId);
                   setConfirmationCode(result.confirmationCode);
                   setApplyPhase('pending');
+                  setApplyInFlight(false);
                 }}
               >
                 Continue
