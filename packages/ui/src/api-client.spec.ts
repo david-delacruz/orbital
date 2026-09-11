@@ -100,4 +100,43 @@ describe('api-client', () => {
     const result = await respondToApplyApproval('VRD-1', 'APR-1', 'approve', 'code-1');
     expect(result).toBeUndefined();
   });
+
+  // ---------------------------------------------------------------------------
+  // REM-FIX cycle 9, Fix 2 (HIGH): a non-ok response whose body isn't valid JSON (e.g. an
+  // infrastructure-level 502/503/504 from a proxy in front of `server`, returning an HTML error
+  // page or a truncated body instead of {error} JSON) must not throw out of applyVerdict() /
+  // respondToApplyApproval() -- both are documented "never throws" and callers await them with
+  // no try/catch of their own, so an uncaught rejection here would leave applyInFlight/
+  // respondInFlight stuck true forever.
+  // ---------------------------------------------------------------------------
+
+  test('applyVerdict() returns undefined (not a thrown rejection) when a non-ok response body is not valid JSON', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 502,
+        json: async () => {
+          throw new SyntaxError('Unexpected token < in JSON at position 0');
+        },
+      }),
+    );
+    const result = await applyVerdict('VRD-1');
+    expect(result).toBeUndefined();
+  });
+
+  test('respondToApplyApproval() returns undefined (not a thrown rejection) when a non-ok response body is not valid JSON', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 503,
+        json: async () => {
+          throw new SyntaxError('Unexpected token < in JSON at position 0');
+        },
+      }),
+    );
+    const result = await respondToApplyApproval('VRD-1', 'APR-1', 'approve', 'code-1');
+    expect(result).toBeUndefined();
+  });
 });

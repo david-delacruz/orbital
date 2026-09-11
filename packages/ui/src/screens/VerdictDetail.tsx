@@ -162,6 +162,12 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
         // new approval, e.g. after Start Over, must supersede whatever was tracked before).
         setApprovalId(event.approvalId);
         setApplyPhase('pending');
+        // REM-FIX cycle 9, Fix 1 (HIGH): mirrors the non-'requested' branch below -- a stale
+        // applyNetworkError/applyResponseError from an earlier failed Continue click (whose
+        // request actually reached the server, proven by this very event arriving) must not
+        // coexist with the legitimate pending-approval UI this event establishes.
+        setApplyNetworkError(false);
+        setApplyResponseError(undefined);
         return;
       }
       // REM-FIX cycle 8, Fix 3 (HIGH): a verdict can have more than one approval over its

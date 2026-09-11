@@ -27,9 +27,18 @@ export async function applyVerdict(
   } catch {
     return undefined;
   }
-  const body = await res.json();
-  if (!res.ok) return { error: body.error };
-  return body;
+  let body: { error?: string; approvalId?: string; confirmationCode?: string };
+  try {
+    body = await res.json();
+  } catch {
+    // REM-FIX cycle 9, Fix 2 (HIGH): an infrastructure-level 502/503/504 in front of `server`
+    // commonly returns an HTML error page or a truncated body, not {error} JSON -- treat a
+    // parse failure the same as the network-failure-equivalent `undefined`, matching this
+    // function's own "never throws" doc-comment contract.
+    return undefined;
+  }
+  if (!res.ok) return { error: body.error! };
+  return body as { approvalId: string; confirmationCode: string };
 }
 
 /** Mirrors the Slack/webhook approval-response request shape
@@ -78,7 +87,14 @@ export async function respondToApplyApproval(
   } catch {
     return undefined;
   }
-  const body = await res.json();
-  if (!res.ok) return { error: body.error };
-  return body;
+  let body: { error?: string; accepted?: true };
+  try {
+    body = await res.json();
+  } catch {
+    // REM-FIX cycle 9, Fix 2 (HIGH): see matching comment in applyVerdict() above -- same
+    // "never throws" contract applies here.
+    return undefined;
+  }
+  if (!res.ok) return { error: body.error! };
+  return body as { accepted: true };
 }

@@ -929,6 +929,43 @@ describe('VerdictDetail', () => {
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
   });
 
+  // ---------------------------------------------------------------------------
+  // REM-FIX cycle 9, Fix 1 (HIGH): the SSE 'requested' event branch sets approvalId and
+  // applyPhase('pending') but -- unlike the non-'requested' branch below it -- never clears a
+  // stale applyNetworkError/applyResponseError from an earlier failed Continue click that
+  // actually reached the server. A 'requested' event is just as authoritative proof that the
+  // earlier local HTTP failure was stale as any other event type.
+  // ---------------------------------------------------------------------------
+
+  test("REM-FIX cycle 9, Fix 1: an SSE 'requested' event clears a stale network-error message left over from a failed Continue click", async () => {
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withRemediation);
+    vi.spyOn(apiClient, 'applyVerdict').mockResolvedValue(undefined);
+
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+
+    await waitFor(() => expect(screen.getByText(/couldn't reach the server/i)).toBeInTheDocument());
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    // The request actually did reach the server -- proven by this 'requested' event arriving.
+    act(() => {
+      source.emit('remediation-status', {
+        type: 'requested',
+        approvalId: 'APR-1',
+        verdictId: 'VRD-0142',
+        action: withRemediation.remediationAction,
+        timestamp: '2026-09-11T14:10:00.000Z',
+      });
+    });
+
+    await waitFor(() => expect(screen.getByText(/awaiting approval/i)).toBeInTheDocument());
+    expect(screen.queryByText(/couldn't reach the server/i)).toBeNull();
+  });
+
   test('closes its SSE subscription on unmount', async () => {
     vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(fixture);
 
