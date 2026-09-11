@@ -191,6 +191,32 @@ describe('investigateOrphanedPowerfulServiceAccount', () => {
     expect(store.append).toHaveBeenCalledTimes(1);
   });
 
+  test('(f) triage subject omits serviceAccount (e.g. incidentDetected: false) — pods using the implicit default ServiceAccount (serviceAccountName undefined) must NOT be miscounted via undefined === undefined; referencingPodCount is 0', async () => {
+    const calls: string[] = [];
+    const registry = new ToolRegistry([
+      // Two pods using the implicit default ServiceAccount (no serviceAccountName field at all).
+      jsonTool('list_pods', { pods: [{ name: 'a' }, { name: 'b', serviceAccountName: undefined }] }, calls),
+      jsonTool('list_role_bindings', { roleBindings: [] }, calls),
+      jsonTool('list_roles', { roles: [] }, calls),
+      jsonTool('list_cluster_roles', { clusterRoles: [] }, calls),
+    ]);
+    const triageResponse = {
+      incidentDetected: false,
+      subject: { namespace: 'orbital-evals' },
+      summary: 'No RBAC bindings exist in orbital-evals.',
+      supportingEvidenceIds: ['E1'],
+      confidence: 0.9,
+    };
+    const store = fakeAuditStore();
+    const ctx = { registry, namespace: 'orbital-evals', triageClient: scriptedClient({ triage: triageResponse }), verdictClient: scriptedClient({ verdict: CLEAN_VERDICT_RESPONSE }), store, now: () => '2026-09-11T12:00:00.000Z' };
+
+    const verdict = await investigateOrphanedPowerfulServiceAccount(ctx);
+
+    expect(VerdictSchema.parse(verdict)).toBeTruthy();
+    expect(verdict.evidence[0].rawFields).toMatchObject({ referencingPodCount: 0 });
+    expect(store.append).toHaveBeenCalledTimes(1);
+  });
+
   test('throws a clear, attributable error when list_roles fails, instead of crashing or silently writing a bad verdict', async () => {
     const calls: string[] = [];
     const registry = new ToolRegistry([

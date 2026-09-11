@@ -30,4 +30,9 @@ describe('buildTriagePrompt (posture orbit)', () => {
     expect(messages).toHaveLength(2);
     expect(messages.map((m) => m.role)).toEqual(['system', 'user']);
   });
+
+  test('instructs the model to report subject.roleKind so a same-named Role and ClusterRole are not confused (regression: dropped during this orbit\'s own prompt rewrite, matching orbit-identity\'s own equivalent instruction)', () => {
+    expect(TRIAGE_INSTRUCTION_PREAMBLE).toMatch(/roleKind/);
+    expect(TRIAGE_INSTRUCTION_PREAMBLE).toMatch(/Role.*ClusterRole/);
+  });
 });

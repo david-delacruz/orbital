@@ -111,7 +111,15 @@ export async function investigateOrphanedPowerfulServiceAccount(ctx: Investigati
 
   const now = (ctx.now ?? (() => new Date().toISOString()))();
   const matchedRole = resolveMatchedRole(triage.subject, roles.roles, clusterRoles.clusterRoles);
-  const referencingPodCount = pods.pods.filter((p) => p.serviceAccountName === triage.subject.serviceAccount).length;
+  // Guarded explicitly: p.serviceAccountName is undefined for a pod using the implicit
+  // "default" ServiceAccount (a very common case), and triage.subject.serviceAccount is
+  // optional in the schema (e.g. an incidentDetected: false response). Without this guard,
+  // undefined === undefined would silently miscount every default-SA pod in the namespace as
+  // "referencing" a subject that was never actually identified, corrupting
+  // evidence.rawFields.referencingPodCount in the permanent hash-chained evidence log.
+  const referencingPodCount = triage.subject.serviceAccount
+    ? pods.pods.filter((p) => p.serviceAccountName === triage.subject.serviceAccount).length
+    : 0;
 
   const evidence = [{
     id: 'E1',
