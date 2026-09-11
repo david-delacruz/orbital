@@ -11,3 +11,71 @@ export async function fetchVerdictById(id: string): Promise<Verdict | undefined>
   if (!res.ok) return undefined;
   return res.json();
 }
+
+/** Kicks off the approval-lifecycle flow for a verdict's `remediationAction` -- proxied by
+ *  `server` into `remediation-executor` (packages/server/src/verdicts/apply.controller.ts).
+ *  Returns undefined on both a non-ok response and a network failure (fetch itself rejecting),
+ *  never throws -- callers only need to distinguish "started" from "didn't". */
+export async function applyVerdict(
+  id: string,
+): Promise<{ approvalId: string; confirmationCode: string } | undefined> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/verdicts/${id}/apply`, { method: 'POST' });
+  } catch {
+    return undefined;
+  }
+  if (!res.ok) return undefined;
+  return res.json();
+}
+
+/** Mirrors the Slack/webhook approval-response request shape
+ *  (packages/server/src/approvals/approvals.controller.ts's `POST /api/approvals/:id/respond`).
+ *  Kept even though nothing in this UI calls it yet -- the UI's own resolution path is
+ *  deliberately token-free and uses `respondToApplyApproval` below instead. */
+export async function respondToApproval(
+  id: string,
+  token: string,
+  outcome: 'approve' | 'reject',
+): Promise<{ ok: true } | undefined> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/approvals/${id}/respond`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token, outcome }),
+    });
+  } catch {
+    return undefined;
+  }
+  if (!res.ok) return undefined;
+  return res.json();
+}
+
+/** Resolves a pending apply-approval from the UI, token-free -- the `confirmationCode` returned
+ *  by `applyVerdict()`'s original response proves the caller made that original request
+ *  (packages/server/src/verdicts/apply.controller.ts's `POST /api/verdicts/:id/apply/respond`).
+ *  Never a `callbackToken`: token custody lives entirely inside `remediation-executor`. Returns
+ *  `{error}` (parsed from the response body) on a non-2xx status so the UI can distinguish
+ *  "already resolved" (409) from an invalid/stale code (403) from a hard failure (undefined, on
+ *  a network-level fetch rejection). */
+export async function respondToApplyApproval(
+  verdictId: string,
+  approvalId: string,
+  outcome: 'approve' | 'reject',
+  confirmationCode: string,
+): Promise<{ accepted: true } | { error: string } | undefined> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/verdicts/${verdictId}/apply/respond`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ approvalId, outcome, confirmationCode }),
+    });
+  } catch {
+    return undefined;
+  }
+  const body = await res.json();
+  if (!res.ok) return { error: body.error };
+  return body;
+}

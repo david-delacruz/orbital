@@ -3,9 +3,37 @@ import { useEffect, useState } from 'react';
 // subpath instead of the package root -- the root barrel transitively re-exports
 // prometheus-sink.ts (node:http) and audit-log (fs), which Vite cannot load client-side.
 import { orbitsInvolved, type Verdict } from '@orbital/core/verdict';
-import { fetchVerdictById } from '../api-client.js';
+// ApprovalLifecycleEvent is a type-only import -- erased entirely at build time, so importing
+// it from the package root (unlike a real value import) never risks pulling a Node builtin
+// into the browser bundle (see build-browser-safety.spec.ts).
+import type { ApprovalLifecycleEvent } from '@orbital/core';
+import { fetchVerdictById, applyVerdict, respondToApplyApproval } from '../api-client.js';
 import { formatRelativeTime } from '../format-relative-time.js';
 import './verdict-detail.css';
+
+// Local, UI-only phase for the Apply/Approve/Reject flow. 'idle'/'confirming' are client-only
+// states before `applyVerdict()` resolves; the rest mirror `ApprovalLifecycleEvent.type`
+// ('outcome' is split into 'outcome:success'/'outcome:failure' since that's what's actually
+// displayed).
+type ApplyPhase =
+  | 'idle'
+  | 'confirming'
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'timed_out'
+  | 'executed'
+  | 'outcome:success'
+  | 'outcome:failure';
+
+const APPLY_STATUS_LABEL: Record<Exclude<ApplyPhase, 'idle' | 'confirming' | 'pending'>, string> = {
+  approved: 'Approved',
+  rejected: 'Rejected',
+  timed_out: 'Timed out',
+  executed: 'Executing…',
+  'outcome:success': 'Applied successfully',
+  'outcome:failure': 'Apply failed',
+};
 
 type LoadStatus = 'loading' | 'ready' | 'error';
 
@@ -38,6 +66,15 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
   const [verdict, setVerdict] = useState<Verdict | undefined>();
   const [loadStatus, setLoadStatus] = useState<LoadStatus>('loading');
 
+  // Apply/Approve/Reject flow state (Phase 7). confirmationCode is held only in this
+  // component-state closure -- deliberately not persisted to localStorage/sessionStorage/a URL
+  // param, so a reload losing it is an accepted, explicitly-stated limitation (the pending
+  // approval still resolves via Slack/webhook if configured, or times out fail-closed).
+  const [applyPhase, setApplyPhase] = useState<ApplyPhase>('idle');
+  const [approvalId, setApprovalId] = useState<string | undefined>();
+  const [confirmationCode, setConfirmationCode] = useState<string | undefined>();
+  const [respondInFlight, setRespondInFlight] = useState(false);
+
   useEffect(() => {
     let cancelled = false;
     // REM-FIX HIGH (recheck of 44fcdb5's own SSE-subscription fix): the initial fetch and the
@@ -48,6 +85,10 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
     let sseDeliveredUpdate = false;
     setLoadStatus('loading');
     setVerdict(undefined);
+    setApplyPhase('idle');
+    setApprovalId(undefined);
+    setConfirmationCode(undefined);
+    setRespondInFlight(false);
 
     fetchVerdictById(id)
       .then((v) => {
@@ -74,6 +115,21 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
       sseDeliveredUpdate = true;
       setVerdict(updated);
       setLoadStatus('ready');
+    });
+
+    // Phase 7: relay approval-lifecycle transitions (requested/approved/rejected/timed_out/
+    // executed/outcome) to the Apply section, from EITHER surface (UI or Slack/webhook) --
+    // whichever resolves the approval first is reflected here.
+    source.addEventListener('remediation-status', (e) => {
+      const event: ApprovalLifecycleEvent = JSON.parse((e as MessageEvent).data);
+      if (event.verdictId !== id) return;
+      if (event.type === 'requested') {
+        setApplyPhase('pending');
+      } else if (event.type === 'outcome') {
+        setApplyPhase(event.outcome === 'success' ? 'outcome:success' : 'outcome:failure');
+      } else {
+        setApplyPhase(event.type);
+      }
     });
 
     return () => {
@@ -284,7 +340,9 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
                   <p className="verdict-detail__reversibility-note">{verdict.recommendation.reversibilityNote}</p>
                 )}
                 <p className="verdict-detail__readonly-note">
-                  Orbital is read-only and does not act on its own. Nothing below is applied until you apply it.
+                  {verdict.remediationAction
+                    ? 'Orbital can apply this recommendation directly, once you approve it below.'
+                    : 'Orbital is read-only and does not act on its own. Nothing below is applied until you apply it.'}
                 </p>
               </div>
               <div className="verdict-detail__blast-radius">
@@ -292,6 +350,67 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
                 <p className="verdict-detail__blast-radius-text">{verdict.recommendation.blastRadius}</p>
               </div>
             </div>
+
+            {verdict.remediationAction && (
+              <section aria-label="apply" className="verdict-detail__apply">
+                <div className="verdict-detail__section-header">
+                  <span className="verdict-detail__section-label">APPLY</span>
+                </div>
+                <p className="verdict-detail__apply-summary">
+                  Delete {verdict.remediationAction.resourceKind} {verdict.remediationAction.name}
+                  {verdict.remediationAction.namespace ? ` in ${verdict.remediationAction.namespace}` : ''}
+                </p>
+
+                {applyPhase === 'idle' && (
+                  <button
+                    className="verdict-detail__action-btn verdict-detail__action-btn--primary"
+                    onClick={() => setApplyPhase('confirming')}
+                  >
+                    Apply
+                  </button>
+                )}
+
+                {applyPhase === 'pending' && (
+                  <>
+                    <p className="verdict-detail__apply-status mono">
+                      Awaiting approval — resolve it here, or via Slack/webhook if configured.
+                    </p>
+                    <div className="verdict-detail__apply-actions">
+                      <button
+                        className="verdict-detail__action-btn verdict-detail__action-btn--primary"
+                        disabled={respondInFlight}
+                        onClick={async () => {
+                          if (!approvalId || !confirmationCode) return;
+                          setRespondInFlight(true);
+                          const result = await respondToApplyApproval(verdict.id, approvalId, 'approve', confirmationCode);
+                          if (result === undefined) setRespondInFlight(false);
+                        }}
+                      >
+                        Approve
+                      </button>
+                      <button
+                        className="verdict-detail__action-btn verdict-detail__action-btn--reject"
+                        disabled={respondInFlight}
+                        onClick={async () => {
+                          if (!approvalId || !confirmationCode) return;
+                          setRespondInFlight(true);
+                          const result = await respondToApplyApproval(verdict.id, approvalId, 'reject', confirmationCode);
+                          if (result === undefined) setRespondInFlight(false);
+                        }}
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {applyPhase !== 'idle' && applyPhase !== 'confirming' && applyPhase !== 'pending' && (
+                  <p className="verdict-detail__apply-status mono" data-apply-status={applyPhase}>
+                    {APPLY_STATUS_LABEL[applyPhase]}
+                  </p>
+                )}
+              </section>
+            )}
 
             {verdict.recommendation.suggestedManifests.length > 0 && (
               <div className="verdict-detail__manifests">
@@ -471,6 +590,37 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
           </section>
         </div>
       </div>
+
+      {applyPhase === 'confirming' && verdict.remediationAction && (
+        <div className="verdict-detail__modal-backdrop" role="presentation">
+          <div className="verdict-detail__modal" role="dialog" aria-label="confirm apply">
+            <p className="verdict-detail__modal-text">
+              This will delete {verdict.remediationAction.resourceKind} {verdict.remediationAction.name}. This
+              cannot be undone from here. Continue?
+            </p>
+            <div className="verdict-detail__modal-actions">
+              <button className="verdict-detail__action-btn" onClick={() => setApplyPhase('idle')}>
+                Cancel
+              </button>
+              <button
+                className="verdict-detail__action-btn verdict-detail__action-btn--primary"
+                onClick={async () => {
+                  const result = await applyVerdict(verdict.id);
+                  if (!result) {
+                    setApplyPhase('idle');
+                    return;
+                  }
+                  setApprovalId(result.approvalId);
+                  setConfirmationCode(result.confirmationCode);
+                  setApplyPhase('pending');
+                }}
+              >
+                Continue
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

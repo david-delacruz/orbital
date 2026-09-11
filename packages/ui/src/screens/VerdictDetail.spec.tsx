@@ -447,6 +447,177 @@ describe('VerdictDetail', () => {
     expect(screen.getByText(/PVC cannot be recovered/)).toBeInTheDocument();
   });
 
+  // ---------------------------------------------------------------------------
+  // Phase 7: "Apply" action + Approve/Reject on VerdictDetail. A human can trigger the
+  // approval lifecycle from the control room AND resolve it (approve/reject) from the control
+  // room too, without Slack/webhook configured at all.
+  // ---------------------------------------------------------------------------
+
+  const withRemediation: Verdict = {
+    ...fixture,
+    remediationAction: { type: 'DeleteResource', resourceKind: 'RoleBinding', name: 'sa-admin-binding', namespace: 'prod' },
+  };
+
+  test('renders the original read-only sentence unchanged when remediationAction is absent (regression)', async () => {
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(fixture); // fixture has no remediationAction
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+
+    expect(
+      screen.getByText('Orbital is read-only and does not act on its own. Nothing below is applied until you apply it.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText('apply')).toBeNull();
+  });
+
+  test('renders the Apply section with the action summary and an Apply button when remediationAction is present', async () => {
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withRemediation);
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+
+    expect(
+      screen.getByText('Orbital can apply this recommendation directly, once you approve it below.'),
+    ).toBeInTheDocument();
+    const applySection = screen.getByLabelText('apply');
+    expect(applySection).toBeInTheDocument();
+    expect(screen.getByText('Delete RoleBinding sa-admin-binding in prod')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeInTheDocument();
+  });
+
+  test('clicking Apply shows a confirmation modal; confirming calls applyVerdict and then renders Approve/Reject', async () => {
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withRemediation);
+    const applyVerdictSpy = vi
+      .spyOn(apiClient, 'applyVerdict')
+      .mockResolvedValue({ approvalId: 'APR-1', confirmationCode: 'code-xyz' });
+
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(
+      screen.getByText('This will delete RoleBinding sa-admin-binding. This cannot be undone from here. Continue?'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+
+    await waitFor(() => expect(applyVerdictSpy).toHaveBeenCalledWith('VRD-0142'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeInTheDocument();
+    expect(screen.getByText(/awaiting approval/i)).toBeInTheDocument();
+  });
+
+  async function renderPendingApproval() {
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withRemediation);
+    vi.spyOn(apiClient, 'applyVerdict').mockResolvedValue({ approvalId: 'APR-1', confirmationCode: 'code-xyz' });
+    const respondSpy = vi.spyOn(apiClient, 'respondToApplyApproval');
+
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument());
+
+    return respondSpy;
+  }
+
+  test('clicking Approve calls respondToApplyApproval with the exact confirmationCode returned by applyVerdict', async () => {
+    const respondSpy = await renderPendingApproval();
+    respondSpy.mockResolvedValue({ accepted: true });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+
+    await waitFor(() =>
+      expect(respondSpy).toHaveBeenCalledWith('VRD-0142', 'APR-1', 'approve', 'code-xyz'),
+    );
+  });
+
+  test('clicking Reject calls respondToApplyApproval with "reject" and the same confirmationCode', async () => {
+    const respondSpy = await renderPendingApproval();
+    respondSpy.mockResolvedValue({ accepted: true });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+
+    await waitFor(() =>
+      expect(respondSpy).toHaveBeenCalledWith('VRD-0142', 'APR-1', 'reject', 'code-xyz'),
+    );
+  });
+
+  test('both Approve/Reject buttons disable immediately on click', async () => {
+    const respondSpy = await renderPendingApproval();
+    let resolveRespond!: (v: { accepted: true }) => void;
+    respondSpy.mockReturnValue(new Promise((resolve) => { resolveRespond = resolve; }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeDisabled();
+
+    await act(async () => {
+      resolveRespond({ accepted: true });
+    });
+  });
+
+  test('a 409-shaped {error} response leaves the buttons disabled (not re-enabled)', async () => {
+    const respondSpy = await renderPendingApproval();
+    respondSpy.mockResolvedValue({ error: 'already_resolved_or_unknown' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+
+    await waitFor(() => expect(respondSpy).toHaveBeenCalled());
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeDisabled();
+  });
+
+  test('a network-failure undefined response re-enables the buttons', async () => {
+    const respondSpy = await renderPendingApproval();
+    respondSpy.mockResolvedValue(undefined);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+
+    await waitFor(() => expect(respondSpy).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve' })).not.toBeDisabled());
+    expect(screen.getByRole('button', { name: 'Reject' })).not.toBeDisabled();
+  });
+
+  test('a 403-shaped {error: "invalid_confirmation_code"} response also leaves the buttons disabled (not re-enabled)', async () => {
+    const respondSpy = await renderPendingApproval();
+    respondSpy.mockResolvedValue({ error: 'invalid_confirmation_code' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+
+    await waitFor(() => expect(respondSpy).toHaveBeenCalled());
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeDisabled();
+  });
+
+  test('a remediation-status SSE event with outcome "approve" hides the Approve/Reject buttons and shows the resolved state', async () => {
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withRemediation);
+    vi.spyOn(apiClient, 'applyVerdict').mockResolvedValue({ approvalId: 'APR-1', confirmationCode: 'code-xyz' });
+
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument());
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    act(() => {
+      source.emit('remediation-status', {
+        type: 'approved',
+        approvalId: 'APR-1',
+        verdictId: 'VRD-0142',
+        action: withRemediation.remediationAction,
+        timestamp: '2026-09-11T14:10:00.000Z',
+        channel: 'ui',
+      });
+    });
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Reject' })).toBeNull();
+    expect(screen.getByText(/approved/i)).toBeInTheDocument();
+  });
+
   test('closes its SSE subscription on unmount', async () => {
     vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(fixture);
 

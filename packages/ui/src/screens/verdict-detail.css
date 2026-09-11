@@ -666,6 +666,106 @@
 }
 
 /* ---------------------------------------------------------------------------
+ * Apply action + Approve/Reject (Phase 7)
+ * ------------------------------------------------------------------------ */
+
+.verdict-detail__apply {
+  border-top: 1px solid var(--ob-orange-card-border);
+  padding: 14px 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.verdict-detail__apply-summary {
+  font-family: var(--ob-font-mono);
+  font-size: 12.5px;
+  color: var(--ob-text-primary);
+  margin: 0;
+}
+
+.verdict-detail__apply-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* Reuses .verdict-detail__action-btn's base look; only the reject-specific hover/disabled
+ * tinting is added here rather than inventing a new button system. */
+.verdict-detail__action-btn--reject {
+  padding: 10px 14px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+  border: 1px solid var(--ob-border-strong);
+  background: transparent;
+  color: var(--vd-severity-critical);
+}
+
+.verdict-detail__action-btn--reject:hover:not(:disabled) {
+  border-color: var(--vd-severity-critical);
+}
+
+.verdict-detail__action-btn:disabled,
+.verdict-detail__action-btn--primary:disabled,
+.verdict-detail__action-btn--reject:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.verdict-detail__apply-status {
+  font-size: 11px;
+  color: var(--ob-text-muted-2);
+  margin: 0;
+}
+
+.verdict-detail__apply-status[data-apply-status='approved'],
+.verdict-detail__apply-status[data-apply-status='executed'],
+.verdict-detail__apply-status[data-apply-status='outcome:success'] {
+  color: var(--ob-accent-green);
+}
+
+.verdict-detail__apply-status[data-apply-status='rejected'],
+.verdict-detail__apply-status[data-apply-status='timed_out'],
+.verdict-detail__apply-status[data-apply-status='outcome:failure'] {
+  color: var(--vd-severity-critical);
+}
+
+.verdict-detail__modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 6, 10, 0.7);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 20;
+}
+
+.verdict-detail__modal {
+  width: 420px;
+  max-width: calc(100vw - 40px);
+  border: 1px solid var(--ob-border-strong);
+  border-radius: 8px;
+  background: var(--ob-surface-1);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.verdict-detail__modal-text {
+  font-size: 13.5px;
+  color: var(--ob-text-primary);
+  line-height: 1.5;
+  margin: 0;
+}
+
+.verdict-detail__modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* ---------------------------------------------------------------------------
  * Suggested manifests
  * ------------------------------------------------------------------------ */
 
