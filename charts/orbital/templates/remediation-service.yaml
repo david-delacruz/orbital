@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: orbital-remediation-internal
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "orbital.labels" . | nindent 4 }}
+spec:
+  selector: { app: remediation-executor }
+  ports:
+    - { port: {{ .Values.remediation.port }} }

@@ -10,6 +10,18 @@ orchestrator:
   scheduleIntervalMs: 60000
   maxUsdPerRun: 5
   prometheusPort: 9090
+  # Internal-only port the orchestrator container listens on for the audit-append callback
+  # from remediation-executor (charts/orbital/templates/orchestrator-internal-service.yaml).
+  internalAuditPort: 9091
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: 500m, memory: 512Mi }
+
+remediation:
+  # Internal-only port remediation-executor listens on (charts/orbital/templates/
+  # remediation-service.yaml, reached only from the orchestrator/server Pod per
+  # remediation-networkpolicy.yaml's ingress rule).
+  port: 8090
   resources:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { cpu: 500m, memory: 512Mi }
@@ -78,6 +90,9 @@ delivery:
     uiBaseUrl: ""
   webhook:
     url: ""
+  # Optional webhook remediation-executor notifies for token-bearing approval-response links,
+  # alongside/instead of Slack (packages/orchestrator/src/remediation).
+  approvalWebhookUrl: ""
 
 network:
   kubernetesServiceCIDR: "10.96.0.1/32"

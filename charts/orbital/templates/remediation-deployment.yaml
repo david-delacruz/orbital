@@ -1,0 +1,35 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: remediation-executor
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "orbital.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: remediation-executor }
+  template:
+    metadata:
+      labels: { app: remediation-executor }
+    spec:
+      serviceAccountName: orbital-remediation
+      containers:
+        - name: remediation-executor
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["node", "packages/orchestrator/dist/remediation/main.js"]
+          env:
+            - { name: ORBITAL_REMEDIATION_PORT, value: "{{ .Values.remediation.port }}" }
+            - { name: ORBITAL_ORCHESTRATOR_INTERNAL_BASE_URL, value: "http://orbital-orchestrator-internal:{{ .Values.orchestrator.internalAuditPort }}" }
+            {{- if .Values.delivery.slack.webhookUrl }}
+            - { name: ORBITAL_SLACK_WEBHOOK_URL, value: "{{ .Values.delivery.slack.webhookUrl }}" }
+            {{- end }}
+            {{- if .Values.delivery.approvalWebhookUrl }}
+            - { name: ORBITAL_APPROVAL_WEBHOOK_URL, value: "{{ .Values.delivery.approvalWebhookUrl }}" }
+            {{- end }}
+            {{- if .Values.delivery.slack.uiBaseUrl }}
+            - { name: ORBITAL_UI_BASE_URL, value: "{{ .Values.delivery.slack.uiBaseUrl }}" }
+            {{- end }}
+          ports:
+            - { containerPort: {{ .Values.remediation.port }} }
+          resources: {{- .Values.remediation.resources | toYaml | nindent 12 }}

@@ -53,6 +53,7 @@ spec:
             - { name: ORBITAL_RETENTION_MAX_AGE_DAYS, value: "{{ .Values.retention.maxAgeDays }}" }
             - { name: ORBITAL_RETENTION_MIN_SWEEP_INTERVAL_MS, value: "{{ .Values.retention.minSweepIntervalMs }}" }
             - { name: ORBITAL_POLICY_PATH, value: "/etc/orbital/policy.json" }
+            - { name: ORBITAL_INTERNAL_AUDIT_PORT, value: "{{ .Values.orchestrator.internalAuditPort }}" }
             {{- if .Values.delivery.slack.webhookUrl }}
             - { name: ORBITAL_SLACK_WEBHOOK_URL, value: "{{ .Values.delivery.slack.webhookUrl }}" }
             {{- end }}
@@ -103,6 +104,7 @@ spec:
             # can compute staleness (>2.5x this interval since the evidence log's last entry)
             # without guessing at a hardcoded default that might not match the real deployment.
             - { name: ORBITAL_SCHEDULE_INTERVAL_MS, value: "{{ .Values.orchestrator.scheduleIntervalMs }}" }
+            - { name: ORBITAL_REMEDIATION_BASE_URL, value: "http://orbital-remediation-internal:{{ .Values.remediation.port }}" }
           ports:
             - { containerPort: {{ .Values.server.port }} }
           volumeMounts:

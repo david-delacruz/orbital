@@ -20,7 +20,7 @@ spec:
   podSelector:
     matchLabels:
       app: orchestrator
-  policyTypes: ["Egress"]
+  policyTypes: ["Egress", "Ingress"]
   egress:
     - to:
         - namespaceSelector:
@@ -35,6 +35,11 @@ spec:
       ports:
         - { protocol: TCP, port: 443 }
         - { protocol: TCP, port: 6443 }
+    - to:
+        - podSelector:
+            matchLabels: { app: remediation-executor }
+      ports:
+        - { protocol: TCP, port: {{ .Values.remediation.port }} }
     {{- if .Values.models.local.networkPolicy.podSelector }}
     - to:
         - namespaceSelector:
@@ -53,3 +58,9 @@ spec:
       ports:
         - { protocol: TCP, port: {{ .Values.models.byo.networkPolicy.port }} }
     {{- end }}
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app: remediation-executor }
+      ports:
+        - { protocol: TCP, port: {{ .Values.orchestrator.internalAuditPort }} }
