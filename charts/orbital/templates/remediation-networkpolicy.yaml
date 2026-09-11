@@ -23,6 +23,11 @@ spec:
       ports:
         - { protocol: TCP, port: 443 }
         - { protocol: TCP, port: 6443 }
+    - to:
+        - podSelector:
+            matchLabels: { app: orchestrator }
+      ports:
+        - { protocol: TCP, port: {{ .Values.orchestrator.internalAuditPort }} }
   ingress:
     - from:
         - podSelector:

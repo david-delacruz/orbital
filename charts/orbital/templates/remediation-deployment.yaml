@@ -13,6 +13,13 @@ spec:
       labels: { app: remediation-executor }
     spec:
       serviceAccountName: orbital-remediation
+      # Mirrors the orchestrator/server Deployment's securityContext (see deployment.yaml) — this
+      # is the highest-privileged workload in the chart (the only one with delete verbs), so it
+      # runs as node:22-alpine's built-in non-root `node` user (uid/gid 1000) at least as hardened
+      # as the existing pods, not less. No shared volume here (unlike the orchestrator's evidence-log
+      # emptyDir), so fsGroup only needs to cover the container's own default filesystem ownership.
+      securityContext:
+        fsGroup: 1000
       containers:
         - name: remediation-executor
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
@@ -33,3 +40,19 @@ spec:
           ports:
             - { containerPort: {{ .Values.remediation.port }} }
           resources: {{- .Values.remediation.resources | toYaml | nindent 12 }}
+          # No /health endpoint exists on this process (http-server.ts only routes /apply and
+          # /apply/:approvalId/resolve) — adding one would be new application code, out of scope
+          # for this Helm-only REM-FIX. A TCP socket check on the listen port is the minimal,
+          # no-new-code probe: it fails until createRemediationHttpServer(...).listen() has
+          # actually bound the port, closing the startup/restart window where Endpoints would
+          # otherwise include a not-yet-listening pod.
+          readinessProbe:
+            tcpSocket: { port: {{ .Values.remediation.port }} }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket: { port: {{ .Values.remediation.port }} }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            failureThreshold: 3
