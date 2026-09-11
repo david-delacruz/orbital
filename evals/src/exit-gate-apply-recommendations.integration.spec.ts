@@ -19,6 +19,7 @@ import { createOpenAI } from '@ai-craft/agent-llm';
 import { startLocalTriageStub } from './stub-servers/local-triage-stub.js';
 import { startByoVerdictStub } from './stub-servers/byo-verdict-stub.js';
 import { LOCAL_TRIAGE_STUB_RESPONSES, BYO_VERDICT_STUB_RESPONSES } from './fixtures/stub-responses.js';
+import { waitFor } from './wait-for.js';
 // Direct source imports into @orbital/orchestrator's remediation module: this package builds
 // ONLY src/index.ts, src/main.ts and src/remediation/main.ts as separate dist entrypoints
 // (tsup.config.ts) -- http-server.ts/custody-store.ts are bundled INTO remediation/main.js, not
@@ -141,16 +142,6 @@ async function postResolve(
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
   });
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
-}
-
-async function waitFor<T>(fn: () => T | undefined, timeoutMs = 5000, intervalMs = 100): Promise<T> {
-  const start = Date.now();
-  for (;;) {
-    const result = fn();
-    if (result !== undefined) return result;
-    if (Date.now() - start >= timeoutMs) throw new Error('waitFor: timed out waiting for condition');
-    await new Promise((r) => setTimeout(r, intervalMs));
-  }
 }
 
 /** Only a 404 (real "not found yet") is a retryable/expected condition here -- anything else
@@ -480,7 +471,7 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
     await closeServer(server);
   }, 30_000);
 
-  test('the full approval lifecycle event sequence appears in order across all 7 scenarios, and the evidence chain verifies', async () => {
+  test('the full approval lifecycle event sequence appears in order across the 7 approval-creating scenarios (Scenario 8\'s malformed request never reaches the broker), and the evidence chain verifies', async () => {
     const chainResult = await store.verifyChain();
     expect(chainResult.valid).toBe(true);
 
