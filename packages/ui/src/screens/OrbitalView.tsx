@@ -26,18 +26,20 @@ interface OrchestratorHealth {
  *  snapshot AND every live SSE event -- is filtered against this before it can reach a live
  *  orbit node; other orbits (e.g. `orbit: 'Orchestrator'`, tagged by
  *  `packages/orchestrator/src/run.ts`'s budget-exhausted path) must never mislabel these nodes. */
-const LIVE_ORBIT_NAMES = ['Workloads', 'Network'] as const;
+const LIVE_ORBIT_NAMES = ['Workloads', 'Network', 'Identity'] as const;
 
-/** The 2 orbits the design shows as permanently dim/dashed nodes -- not built in v1. Purely
- *  decorative labels, matching docs/screens/design-canvas-export/Main.dc.html verbatim. */
-const UNBUILT_ORBITS = ['Identity', 'Posture'] as const;
+/** The orbit the design shows as a permanently dim/dashed node -- not built in v1. Purely
+ *  decorative label, matching docs/screens/design-canvas-export/Main.dc.html verbatim. */
+const UNBUILT_ORBITS = ['Posture'] as const;
 
 /** Per-orbit target for the core-to-node flow-line/glow effect, keyed by orbit name -- mirrors
  *  each orbit node's own SVG position (see the `translate(...)` on each `renderLiveOrbitNode`
- *  call site below). */
-const FLOW_TARGETS: Record<string, { x: number; y: number; glowX: number; glowY: number }> = {
+ *  call site below). Typed over `LIVE_ORBIT_NAMES` so a typo'd orbit name fails to compile
+ *  instead of silently resolving to `undefined` at render time. */
+const FLOW_TARGETS: Record<(typeof LIVE_ORBIT_NAMES)[number], { x: number; y: number; glowX: number; glowY: number }> = {
   Workloads: { x: 551, y: 238, glowX: 424, glowY: 326 },
   Network: { x: 400, y: 560, glowX: 400, glowY: 374 },
+  Identity: { x: 246, y: 200, glowX: 352, glowY: 302 },
 };
 
 /** "current findings" for this panel means unresolved verdicts only -- Resolved/Dismissed/
@@ -520,21 +522,14 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
               orbitStatuses['Network'],
               clickableVerdictFor('Network'),
             )}
+            {renderLiveOrbitNode(
+              'Identity',
+              'translate(246 200)',
+              orbitStatuses['Identity'],
+              clickableVerdictFor('Identity'),
+            )}
 
             {/* Unbuilt orbits */}
-            <g transform="translate(246 200)" className="ov-orbit-node ov-orbit-node--unbuilt">
-              <circle r="22" fill="#080b12" stroke="#243049" strokeWidth="1" strokeDasharray="3 4" />
-              <svg x="-10" y="-10" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#3b4a66" strokeWidth="1.6">
-                <circle cx="12" cy="8" r="4" />
-                <path d="M4 21c0-4 3.6-7 8-7s8 3 8 7" />
-              </svg>
-              <text x="-34" y="-24" textAnchor="end" fontFamily="Space Grotesk, Arial, sans-serif" fontSize="13" fill="#9fb3c8">
-                {UNBUILT_ORBITS[0]}
-              </text>
-              <text x="-34" y="-9" textAnchor="end" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="10" fill="#7f8ba0">
-                not built · after v1
-              </text>
-            </g>
             <g transform="translate(608 505)" className="ov-orbit-node ov-orbit-node--unbuilt">
               <circle r="22" fill="#080b12" stroke="#243049" strokeWidth="1" strokeDasharray="3 4" />
               <svg x="-10" y="-10" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#3b4a66" strokeWidth="1.6">
@@ -542,7 +537,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
                 <path d="M9 12l2 2 4-4" />
               </svg>
               <text x="34" y="0" fontFamily="Space Grotesk, Arial, sans-serif" fontSize="13" fill="#9fb3c8">
-                {UNBUILT_ORBITS[1]}
+                {UNBUILT_ORBITS[0]}
               </text>
               <text x="34" y="15" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="10" fill="#7f8ba0">
                 not built · after v1
@@ -604,7 +599,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
                 <div className="ov-empty-state__headline">Nothing needs your attention</div>
                 <div className="verdicts-panel__header ov-empty-state__body">no open findings</div>
                 <div className="ov-empty-state__coverage-note mono">
-                  Identity and Posture are not built yet — a clean Workloads result does
+                  Posture is not built yet — a clean result across the other 3 orbits does
                   not mean the cluster is clean.
                 </div>
               </div>

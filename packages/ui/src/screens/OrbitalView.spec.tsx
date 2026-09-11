@@ -124,8 +124,8 @@ describe('OrbitalView', () => {
     const source = MockEventSource.instances[0];
 
     // A real verdict is present, so the right rail renders the verdicts list (not the empty
-    // state), leaving 'no open findings' unambiguous to the two orbit nodes' own default text.
-    await waitFor(() => expect(screen.getAllByText('no open findings')).toHaveLength(2));
+    // state), leaving 'no open findings' unambiguous to the three orbit nodes' own default text.
+    await waitFor(() => expect(screen.getAllByText('no open findings')).toHaveLength(3));
 
     act(() => {
       source.emit('orbit-status', {
@@ -138,8 +138,8 @@ describe('OrbitalView', () => {
     await waitFor(() => {
       expect(screen.getByText('suspicious egress detected')).toBeDefined();
     });
-    // Workloads must remain at its clear default -- exactly one 'no open findings' left.
-    expect(screen.getAllByText('no open findings')).toHaveLength(1);
+    // Workloads and Identity must remain at their clear default -- exactly two left.
+    expect(screen.getAllByText('no open findings')).toHaveLength(2);
     expect(screen.getAllByText('Workloads').length).toBeGreaterThan(0);
     expect(screen.getByText('Network')).toBeDefined();
   });
@@ -169,6 +169,65 @@ describe('OrbitalView', () => {
     await waitFor(() => {
       expect(screen.getByText('port-scan detected')).toBeDefined();
     });
+    // Workloads (explicitly clear) and Identity (default clear) are both still 'no open findings'.
+    expect(screen.getAllByText('no open findings')).toHaveLength(2);
+    expect(screen.getAllByText('Workloads').length).toBeGreaterThan(0);
+    expect(screen.getByText('Network')).toBeDefined();
+  });
+
+  test('an Identity orbit-status event updates only the Identity node, leaving Workloads/Network untouched', async () => {
+    const open = makeVerdict({ id: 'VRD-1', status: 'Open', title: 'a real open verdict' });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([open]);
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    // All 3 live orbits start clear.
+    await waitFor(() => expect(screen.getAllByText('no open findings')).toHaveLength(3));
+
+    act(() => {
+      source.emit('orbit-status', {
+        orbitName: 'Identity',
+        status: 'has-finding',
+        findingSummary: 'anomalous privilege escalation',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('anomalous privilege escalation')).toBeDefined();
+    });
+    // Workloads and Network must remain at their clear default -- exactly two left.
+    expect(screen.getAllByText('no open findings')).toHaveLength(2);
+    expect(screen.getAllByText('Workloads').length).toBeGreaterThan(0);
+    expect(screen.getByText('Network')).toBeDefined();
+  });
+
+  test('all three live nodes render simultaneously with independent clear/finding visuals when all three emit distinct statuses', async () => {
+    const open = makeVerdict({ id: 'VRD-1', status: 'Open', title: 'a real open verdict' });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([open]);
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    act(() => {
+      source.emit('orbit-status', { orbitName: 'Workloads', status: 'clear', findingSummary: 'no open findings' });
+      source.emit('orbit-status', { orbitName: 'Network', status: 'has-finding', findingSummary: 'port-scan detected' });
+      source.emit('orbit-status', {
+        orbitName: 'Identity',
+        status: 'has-finding',
+        findingSummary: 'impossible travel login',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('port-scan detected')).toBeDefined();
+    });
+    expect(screen.getByText('impossible travel login')).toBeDefined();
+    // Workloads is the only one still clear -- unique text now.
     expect(screen.getByText('no open findings')).toBeDefined();
     expect(screen.getAllByText('Workloads').length).toBeGreaterThan(0);
     expect(screen.getByText('Network')).toBeDefined();
