@@ -3,6 +3,7 @@ import { EvidenceSchema } from './evidence.js';
 import { TimelineEntrySchema, OrbitSchema, type Orbit } from './timeline-entry.js';
 import { CheckedSchema } from './checked.js';
 import { RecommendationSchema } from './recommendation.js';
+import { RemediationActionSchema } from './remediation-action.js';
 
 export const SeveritySchema = z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
 export type Severity = z.infer<typeof SeveritySchema>;
@@ -78,6 +79,10 @@ export const VerdictSchema = z.object({
   // asked to confirm the session"). Kept alongside `confidenceRationale`,
   // not a replacement for it.
   confidenceFactors: z.array(z.object({ delta: z.number(), reason: z.string() })).optional(),
+  // Additive: populated deterministically (Phase 3) from the raw roleBindings/
+  // clusterRoleBindings tool data when a remediation is offered for the verdict — never from
+  // LLM free text. Optional so every existing verdict fixture across all orbits keeps parsing.
+  remediationAction: RemediationActionSchema.optional(),
 });
 export type Verdict = z.infer<typeof VerdictSchema>;
 

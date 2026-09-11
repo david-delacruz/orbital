@@ -91,4 +91,23 @@ describe('VerdictSchema', () => {
     const v = { ...base, affectedAsset: { ...base.affectedAsset, replicas: '3 · 2 nominal' } };
     expect(VerdictSchema.parse(v).affectedAsset.replicas).toBe('3 · 2 nominal');
   });
+
+  test('Verdict is still valid with no remediationAction (optional, backward-compatible)', () => {
+    expect(VerdictSchema.parse(minimalValidVerdict()).remediationAction).toBeUndefined();
+  });
+
+  test('accepts and round-trips a valid remediationAction on Verdict', () => {
+    const remediationAction = {
+      type: 'DeleteResource' as const,
+      resourceKind: 'ClusterRoleBinding' as const,
+      name: 'default-cluster-admin',
+    };
+    const v = { ...minimalValidVerdict(), remediationAction };
+    expect(VerdictSchema.parse(v).remediationAction).toEqual(remediationAction);
+  });
+
+  test('rejects an invalid remediationAction shape', () => {
+    const v = { ...minimalValidVerdict(), remediationAction: { type: 'DeleteResource', resourceKind: 'Role', name: 'x' } };
+    expect(() => VerdictSchema.parse(v)).toThrow();
+  });
 });

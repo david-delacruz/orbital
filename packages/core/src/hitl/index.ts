@@ -15,3 +15,4 @@ export type {
 } from './types';
 export { WebhookNotificationSink } from './webhook-notification-sink';
 export type { WebhookNotificationSinkConfig } from './webhook-notification-sink';
+export * from './approval-log.js';
