@@ -1,5 +1,5 @@
 import * as crypto from 'crypto';
-import type { Evidence, Verdict } from '@orbital/core';
+import type { Evidence, RemediationAction, Verdict } from '@orbital/core';
 import { appendVerdict } from '@orbital/core';
 import { buildVerdictPrompt } from '../prompt/build-verdict-prompt.js';
 import type { TriageFinding } from '../model-tier/triage-finding-schema.js';
@@ -34,6 +34,7 @@ export async function assembleAndAppendVerdict(
   now: string,
   evidence: Evidence[],
   affectedAsset: Record<string, unknown>,
+  remediationAction?: RemediationAction,
 ): Promise<Verdict> {
   const timeline = [{
     time: now, orbit: 'Workloads' as const, summary: triage.summary, detail: triage.summary, evidenceRef: 'E1',
@@ -59,6 +60,7 @@ export async function assembleAndAppendVerdict(
     affectedAsset,
     investigationTrace: { durationSeconds: 0, costEur: 0, steps: [{ tier: 'SLM', description: 'triage' }, { tier: 'LLM', description: 'verdict authoring' }] },
     relatedVerdicts: [],
+    ...(remediationAction ? { remediationAction } : {}),
   };
 
   // Hard rule (orbital/CLAUDE.md): every verdict is appended to the hash-chained evidence

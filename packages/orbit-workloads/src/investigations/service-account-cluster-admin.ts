@@ -2,6 +2,8 @@ import type { Verdict } from '@orbital/core';
 import { buildTriagePrompt } from '../prompt/build-triage-prompt.js';
 import { TriageFindingSchema } from '../model-tier/triage-finding-schema.js';
 import { findSubjectPod } from './find-subject-pod.js';
+import { findOffendingBinding } from './find-offending-binding.js';
+import type { RoleBindingSummary, ClusterRoleBindingSummary } from './find-offending-binding.js';
 import { dispatchAndParse } from './dispatch-and-parse.js';
 import { assembleAndAppendVerdict } from './assemble-verdict.js';
 import type { InvestigationContext } from './types.js';
@@ -28,13 +30,23 @@ export async function investigateServiceAccountClusterAdmin(ctx: InvestigationCo
 
   const clusterData = { pods, roleBindings, clusterRoleBindings } as {
     pods: { pods: Array<{ name?: string; labels?: Record<string, string>; [key: string]: unknown }> };
-    roleBindings: unknown;
-    clusterRoleBindings: unknown;
+    roleBindings: { roleBindings: RoleBindingSummary[] };
+    clusterRoleBindings: { clusterRoleBindings: ClusterRoleBindingSummary[] };
   };
 
   const triageResp = await ctx.triageClient.chat({ messages: buildTriagePrompt(clusterData) });
   const triageText = triageResp.content.find((c) => c.type === 'text')?.text ?? '{}';
   const triage = TriageFindingSchema.parse(JSON.parse(triageText));
+
+  // Deterministic code re-derives the offending binding from the SAME raw roleBindings/
+  // clusterRoleBindings tool data already fetched above — never from LLM free text (this
+  // plan's Phase 3 objective). Fail-closed: 0 or 2+ matches -> undefined, no
+  // RemediationAction attached (see find-offending-binding.ts's own doc comment).
+  const remediationAction = findOffendingBinding(
+    clusterData.roleBindings.roleBindings,
+    clusterData.clusterRoleBindings.clusterRoleBindings,
+    { serviceAccount: triage.subject.serviceAccount, namespace: triage.subject.namespace },
+  );
 
   const now = (ctx.now ?? (() => new Date().toISOString()))();
   const evidence = [{
@@ -52,5 +64,5 @@ export async function investigateServiceAccountClusterAdmin(ctx: InvestigationCo
     pod: triage.subject.pod,
     namespace: triage.subject.namespace,
     serviceAccount: triage.subject.serviceAccount,
-  });
+  }, remediationAction);
 }

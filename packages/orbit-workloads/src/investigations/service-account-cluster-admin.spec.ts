@@ -32,6 +32,9 @@ describe('investigateServiceAccountClusterAdmin', () => {
     expect(verdict.evidence[0].rawFields).toMatchObject({ name: 'over-privileged' });
     expect(verdict.evidence[0].rawFields).not.toHaveProperty('pods');
     expect(store.append).toHaveBeenCalledTimes(1);
+    expect(verdict.remediationAction).toEqual({
+      type: 'DeleteResource', resourceKind: 'ClusterRoleBinding', name: 'suspicious-binding',
+    });
   });
 
   test('clean (non-triggering) fixture: a binding referencing a different namespace does not produce a finding', async () => {
