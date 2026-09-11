@@ -7,17 +7,45 @@ export interface StubServerHandle {
 }
 
 /**
- * A candidate id matches a rule when its `present` key is a GENUINE top-level key of the
+ * A candidate id matches a rule when its `present` key(s) are GENUINE top-level keys of the
  * requesting investigation's own parsed clusterData object, AND (if `absent` is set) that other
  * key is NOT a top-level key. Never a substring search over serialized JSON — see
  * keyRuleMatches's own doc comment for why that failure mode was live-cluster-reproduced. The
  * `absent` clause exists only for entries whose `present` key is no longer exclusive to that one
  * incident once a newer incident's investigation fetches a superset of the same tools — see
- * cluster-admin-sa's entry below for the concrete case.
+ * cluster-admin-sa's entry below for the concrete case. `present` widened from `string` to
+ * `string | string[]` (backward-compatible) for excessive-permission-binding's own rule, which
+ * now needs BOTH `roles` AND `clusterRoleBindings` present to stay exclusive once
+ * orphaned-powerful-serviceaccount's own investigation also started calling list_roles.
  */
 interface KeyRule {
-  present: string;
+  present: string | string[];
   absent?: string;
+}
+
+/**
+ * Matches only when NO incident id's label text appears anywhere in the request at all — used
+ * exclusively for an incident whose own trigger condition is the ABSENCE of any K8s object of a
+ * given kind, so there is nothing to attach an orbital.dev/incident-id label to. The first entry
+ * of this shape in this project; keep this comment if a future orbit ever needs a second one, so
+ * the "why is this shape different" question doesn't have to be re-derived.
+ *
+ * `ownerPreambleSubstring`: `emptyOf` alone cannot tell apart two DIFFERENT orbits' own
+ * investigations that independently produce byte-identical empty clusterData — e.g.
+ * `missing-default-deny-networkpolicy` (Posture) and `unrestricted-egress-networkpolicy`
+ * (Network) both call only `list_network_policies` and both produce `{networkPolicies: []}`
+ * whenever the shared namespace genuinely has zero NetworkPolicy objects (which Posture's own
+ * exit gate deliberately arranges platform-wide, while Network orbit's own scheduler keeps
+ * ticking concurrently in the same process). `ownerPreambleSubstring` is a fixed substring of
+ * buildTriagePrompt()'s own per-orbit `'You are the {orbit}-orbit triage model...'` system-message
+ * preamble (identical naming convention across all 4 orbits' own build-triage-prompt.ts files) —
+ * this text NEVER interpolates any cluster-derived value, so reading it for ROUTING only (never
+ * for content/instruction-following) does not touch the stub's own "never reacts to anything
+ * inside the DATA/user message" property.
+ */
+interface EmptyResultRule {
+  emptyOf: string;
+  ownerPreambleSubstring: string;
 }
 
 /**
@@ -32,7 +60,7 @@ interface KeyRule {
  * `candidates.length <= 1` short-circuit), so the `null`/elimination path is never actually
  * exercised for them today, but is kept explicit rather than left as a silent map miss.
  */
-const DISAMBIGUATING_KEY: Record<string, string | KeyRule | null> = {
+const DISAMBIGUATING_KEY: Record<string, string | KeyRule | EmptyResultRule | null> = {
   'crash-loop-new-image': 'deployments',
   'unusual-egress': 'logs',
   // 'clusterRoleBindings' alone stopped being unique to this incident once
@@ -46,12 +74,30 @@ const DISAMBIGUATING_KEY: Record<string, string | KeyRule | null> = {
   'cluster-admin-sa': { present: 'clusterRoleBindings', absent: 'roles' },
   'privileged-pod-appeared': null,
   'cross-namespace-role-binding': null,
+  // UNCHANGED — still a plain string KeyRule, not an EmptyResultRule. This incident's own
+  // dedicated exit gate (phase-network-orbit-exit-gate.sh) always plants its own fixture, so its
+  // own real request always has candidates.length >= 1 and never reaches the zero-candidate
+  // fallback tier at all.
   'unrestricted-egress-networkpolicy': 'networkPolicies',
   'externally-exposed-service': 'services',
-  // Only investigateExcessivePermissionBinding calls list_roles; no other planted incident's
-  // investigation ever produces a top-level 'roles' key (verified against every investigation
-  // in packages/orbit-workloads, packages/orbit-network, and packages/orbit-identity).
-  'excessive-permission-binding': 'roles',
+  // UPDATED: 'roles' alone stopped being unique to this incident once
+  // investigateOrphanedPowerfulServiceAccount (packages/orbit-posture) started also calling
+  // list_roles. Both 'roles' AND 'clusterRoleBindings' present is exclusive to
+  // excessive-permission-binding's own real key set (cluster-admin-sa lacks 'roles';
+  // orphaned-powerful-serviceaccount deliberately lacks 'clusterRoleBindings').
+  'excessive-permission-binding': { present: ['roles', 'clusterRoleBindings'] },
+  // NEW: 'roles' present + 'clusterRoleBindings' absent is exclusive to this investigation's own
+  // real 4-key set (a genuine structural subset of excessive-permission-binding's 5-key set).
+  'orphaned-powerful-serviceaccount': { present: 'roles', absent: 'clusterRoleBindings' },
+  // NEW: no K8s object exists for this incident (see EmptyResultRule's own doc comment) — only
+  // reachable via selectIncidentId()'s new zero-candidate fallback tier below.
+  // ownerPreambleSubstring is REQUIRED here — 'networkPolicies' empty alone is shared with
+  // unrestricted-egress-networkpolicy's own real request shape (see above); only this orbit's
+  // own fixed system-message preamble text tells the two apart.
+  'missing-default-deny-networkpolicy': {
+    emptyOf: 'networkPolicies',
+    ownerPreambleSubstring: 'posture-orbit triage model',
+  },
 };
 
 /**
@@ -84,13 +130,33 @@ function parseClusterData(content: string): Record<string, unknown> | undefined 
  * `"deployments"` would wrongly treat as if `deployments` were itself a top-level clusterData
  * key (reproduced deterministically on 2 independent live kind clusters — REM-FIX #4).
  */
-function keyRuleMatches(rule: string | KeyRule | null, clusterDataKeys: ReadonlySet<string>): boolean {
-  if (rule == null) return false;
-  const presentKey = typeof rule === 'string' ? rule : rule.present;
-  if (!clusterDataKeys.has(presentKey)) return false;
+function isEmptyResultRule(rule: string | KeyRule | EmptyResultRule | null): rule is EmptyResultRule {
+  return typeof rule === 'object' && rule !== null && 'emptyOf' in rule;
+}
+
+function keyRuleMatches(rule: string | KeyRule | EmptyResultRule | null, clusterDataKeys: ReadonlySet<string>): boolean {
+  if (rule == null || isEmptyResultRule(rule)) return false;
+  const presentKeys = typeof rule === 'string' ? [rule] : Array.isArray(rule.present) ? rule.present : [rule.present];
+  if (!presentKeys.every((k) => clusterDataKeys.has(k))) return false;
   const absentKey = typeof rule === 'string' ? undefined : rule.absent;
   if (absentKey != null && clusterDataKeys.has(absentKey)) return false;
   return true;
+}
+
+/**
+ * Returns the content of the request's own `system`-role message — buildTriagePrompt()'s fixed,
+ * cluster-data-independent instruction preamble — or '' if absent/malformed (mirrors
+ * parseClusterData's own "degrade, never throw" discipline). Added solely to resolve the
+ * cross-orbit EmptyResultRule collision; does NOT change the fact that this stub still never
+ * reacts to anything inside the DATA (user) message's own content, since this text is a fixed
+ * constant, never influenced by cluster data or a planted incident.
+ */
+function extractSystemContent(messages: unknown): string {
+  if (!Array.isArray(messages)) return '';
+  const systemMessage = messages.find(
+    (m): m is { role?: string; content?: string } => typeof m === 'object' && m !== null && (m as { role?: string }).role === 'system',
+  );
+  return typeof systemMessage?.content === 'string' ? systemMessage.content : '';
 }
 
 /**
@@ -107,9 +173,27 @@ function keyRuleMatches(rule: string | KeyRule | null, clusterDataKeys: Readonly
  * clusterData key (optionally requiring another key's absence) unique to the requesting
  * investigation's own fixed tool-call list (see above) — a structural fact, not a guess.
  */
-function selectIncidentId(lastContent: string, responseIds: string[]): string | undefined {
+function selectIncidentId(lastContent: string, systemContent: string, responseIds: string[]): string | undefined {
   const candidates = responseIds.filter((id) => lastContent.includes(id));
-  if (candidates.length <= 1) return candidates[0];
+  if (candidates.length === 0) {
+    // Fallback: no id's label text appears anywhere -- only reachable for an EmptyResultRule-
+    // marked incident whose designated key is genuinely present-and-empty in the real
+    // clusterData AND whose OWNING orbit is confirmed by the request's own fixed system-message
+    // preamble (see EmptyResultRule's own doc comment for why BOTH checks are required, not just
+    // the first).
+    const clusterData = parseClusterData(lastContent);
+    if (!clusterData) return undefined;
+    return responseIds.find((id) => {
+      const rule = DISAMBIGUATING_KEY[id];
+      return (
+        isEmptyResultRule(rule) &&
+        Array.isArray(clusterData[rule.emptyOf]) &&
+        (clusterData[rule.emptyOf] as unknown[]).length === 0 &&
+        systemContent.includes(rule.ownerPreambleSubstring)
+      );
+    });
+  }
+  if (candidates.length === 1) return candidates[0];
   const clusterData = parseClusterData(lastContent);
   const clusterDataKeys = new Set(clusterData ? Object.keys(clusterData) : []);
   const withKey = candidates.find((id) => keyRuleMatches(DISAMBIGUATING_KEY[id], clusterDataKeys));
@@ -145,7 +229,8 @@ export function startLocalTriageStub(
       req.on('end', () => {
         const parsed = JSON.parse(body || '{}');
         const lastContent: string = parsed.messages?.at(-1)?.content ?? '';
-        const incidentId = selectIncidentId(lastContent, Object.keys(responses));
+        const systemContent = extractSystemContent(parsed.messages);
+        const incidentId = selectIncidentId(lastContent, systemContent, Object.keys(responses));
         const finding = incidentId ? responses[incidentId] : undefined;
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({

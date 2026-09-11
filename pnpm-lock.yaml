@@ -62,6 +62,9 @@ importers:
       '@orbital/orbit-network':
         specifier: workspace:*
         version: link:../packages/orbit-network
+      '@orbital/orbit-posture':
+        specifier: workspace:*
+        version: link:../packages/orbit-posture
       '@orbital/orbit-workloads':
         specifier: workspace:*
         version: link:../packages/orbit-workloads

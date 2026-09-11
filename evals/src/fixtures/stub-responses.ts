@@ -1,6 +1,7 @@
 import type { TriageFinding } from '@orbital/orbit-workloads';
 import type { TriageFinding as NetworkTriageFinding } from '@orbital/orbit-network';
 import type { TriageFinding as IdentityTriageFinding } from '@orbital/orbit-identity';
+import type { TriageFinding as PostureTriageFinding } from '@orbital/orbit-posture';
 import type { VerdictNarrative } from '../stub-servers/byo-verdict-stub.js';
 
 /**
@@ -112,6 +113,36 @@ export const IDENTITY_TRIAGE_STUB_RESPONSES: Record<string, IdentityTriageFindin
   },
 };
 
+/**
+ * Split from the other 3 orbits' own stub-response maps for the same reason as each of theirs —
+ * this orbit's `subject` shape (`serviceAccount`/`roleName`/`roleKind`, or namespace-only for
+ * the absence-based incident) differs from all 3 prior orbits'. `serve.ts` merges all 4 maps
+ * into one object before passing to `startLocalTriageStub()`.
+ */
+export const POSTURE_TRIAGE_STUB_RESPONSES: Record<string, PostureTriageFinding> = {
+  'orphaned-powerful-serviceaccount': {
+    incidentDetected: true,
+    subject: {
+      namespace: 'orbital-evals',
+      serviceAccount: 'orphaned-powerful-sa',
+      roleName: 'orphaned-everything-role',
+      roleKind: 'Role',
+      incidentId: 'orphaned-powerful-serviceaccount',
+    },
+    summary:
+      'ServiceAccount orphaned-powerful-sa is bound to orphaned-everything-role (a wildcard grant) but is not used by any live pod in orbital-evals.',
+    supportingEvidenceIds: ['E1'],
+    confidence: 0.9,
+  },
+  'missing-default-deny-networkpolicy': {
+    incidentDetected: true,
+    subject: { namespace: 'orbital-evals', incidentId: 'missing-default-deny-networkpolicy' },
+    summary: 'Namespace orbital-evals has zero NetworkPolicy objects — no default-deny or any other network policy is enforced.',
+    supportingEvidenceIds: ['E1'],
+    confidence: 0.85,
+  },
+};
+
 export const BYO_VERDICT_STUB_RESPONSES: Record<string, VerdictNarrative> = {
   'crash-loop-new-image': {
     whatHappened: 'checkout entered CrashLoopBackOff shortly after image busybox:1.36 was pulled, replacing busybox:1.35.',
@@ -176,5 +207,21 @@ export const BYO_VERDICT_STUB_RESPONSES: Record<string, VerdictNarrative> = {
     confidenceRationale: 'cross-namespace-role-binding\'s subject namespace (orbital-evals-other) differs from the RoleBinding\'s own namespace (orbital-evals).',
     checked: [],
     recommendation: { action: 'Confirm cross-ns-sa legitimately needs access from orbital-evals-other, or scope the RoleBinding to a same-namespace subject.', suggestedManifests: [], blastRadius: 'orbital-evals namespace, accessible from orbital-evals-other.', reversibility: 'reversible' },
+  },
+  'orphaned-powerful-serviceaccount': {
+    whatHappened: 'ServiceAccount orphaned-powerful-sa is bound to orphaned-everything-role, a wildcard (*/*/*) grant, but no live pod in orbital-evals uses it.',
+    title: 'Orphaned powerful ServiceAccount',
+    severity: 'HIGH',
+    confidenceRationale: 'orphaned-everything-role\'s only rule is apiGroups:["*"], resources:["*"], verbs:["*"], and orphaned-role-binding binds it to orphaned-powerful-sa, which zero live pods reference.',
+    checked: [],
+    recommendation: { action: 'Remove the unused ServiceAccount and its wildcard RoleBinding, or scope the Role to only what a real workload needs.', suggestedManifests: [], blastRadius: 'orbital-evals namespace (wildcard grant, currently unused).', reversibility: 'reversible' },
+  },
+  'missing-default-deny-networkpolicy': {
+    whatHappened: 'Namespace orbital-evals has zero NetworkPolicy objects — no default-deny or any other network policy is enforced.',
+    title: 'Missing default-deny NetworkPolicy',
+    severity: 'MEDIUM',
+    confidenceRationale: 'list_network_policies returned an empty array for orbital-evals.',
+    checked: [],
+    recommendation: { action: 'Add a default-deny NetworkPolicy to orbital-evals and allow only required traffic.', suggestedManifests: [], blastRadius: 'orbital-evals namespace (no network isolation).', reversibility: 'reversible' },
   },
 };

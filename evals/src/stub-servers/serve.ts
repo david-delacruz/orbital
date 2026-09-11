@@ -4,6 +4,7 @@ import {
   LOCAL_TRIAGE_STUB_RESPONSES,
   NETWORK_TRIAGE_STUB_RESPONSES,
   IDENTITY_TRIAGE_STUB_RESPONSES,
+  POSTURE_TRIAGE_STUB_RESPONSES,
   BYO_VERDICT_STUB_RESPONSES,
 } from '../fixtures/stub-responses.js';
 import { resolvePort } from './resolve-port.js';
@@ -13,11 +14,16 @@ const port = resolvePort(process.env);
 
 async function main(): Promise<void> {
   if (kind === 'local') {
-    // Merge all three orbits' split stub-response maps (see stub-responses.ts's own doc comment) —
+    // Merge all four orbits' split stub-response maps (see stub-responses.ts's own doc comment) —
     // startLocalTriageStub's parameter type is already the generic Record<string, TriageFinding>,
     // so no signature change is needed here.
     await startLocalTriageStub(
-      { ...LOCAL_TRIAGE_STUB_RESPONSES, ...NETWORK_TRIAGE_STUB_RESPONSES, ...IDENTITY_TRIAGE_STUB_RESPONSES },
+      {
+        ...LOCAL_TRIAGE_STUB_RESPONSES,
+        ...NETWORK_TRIAGE_STUB_RESPONSES,
+        ...IDENTITY_TRIAGE_STUB_RESPONSES,
+        ...POSTURE_TRIAGE_STUB_RESPONSES,
+      },
       { port },
     );
   } else if (kind === 'byo') {
