@@ -413,6 +413,44 @@ describe('VerdictStoreService', () => {
 
     expect(events.some((e) => e.type === 'remediation-status')).toBe(false);
   });
+
+  // ---------------------------------------------------------------------------
+  // REM-FIX CRITICAL (cycle 5): parseApprovalEventFromEntry() throws via zod's .parse() on any
+  // entry whose `args` don't match ApprovalLifecycleEventArgsSchema (a JSON-valid-but-
+  // schema-invalid approval-lifecycle log line -- the same torn-write/partial-write corruption
+  // class already defended against for verdict entries a few lines below). Pre-fix, the call was
+  // unguarded, so that throw propagated out of the whole per-entry loop to poll()'s OUTER catch
+  // (reserved for genuine I/O failures), which emits {type:'error'} to every listener --
+  // events.controller.ts turns that into subscriber.error(), closing the SSE connection for
+  // every connected UI client over one malformed approval-lifecycle entry.
+  // ---------------------------------------------------------------------------
+
+  test('poll() skips a schema-invalid approval-lifecycle entry instead of surfacing it as a fatal error, and still emits the valid verdict that follows it in the same batch', async () => {
+    await store.onModuleInit();
+    const writer = new JsonlAuditStore(auditLogPath);
+    const events: VerdictStoreEvent[] = [];
+    const unsubscribe = store.subscribe((e) => events.push(e));
+
+    // Schema-invalid: missing required `verdictId` and `action` fields --
+    // ApprovalLifecycleEventArgsSchema.parse() throws on this.
+    await writer.append({
+      timestamp: '2026-09-09T00:00:00.000Z',
+      actor: 'orbital-remediation-executor',
+      tool: 'remediation.requested',
+      args: { approvalId: 'apr-1' },
+      decision: 'require_approval',
+    });
+    await appendVerdict(writer, makeVerdict({ id: 'VRD-1' }));
+
+    await new Promise((r) => setTimeout(r, 150)); // > 1 poll interval (50ms)
+    unsubscribe();
+
+    const errorEvents = events.filter((e) => e.type === 'error');
+    expect(errorEvents).toEqual([]);
+    const verdictEvents = events.filter((e) => e.type === 'verdict');
+    expect(verdictEvents).toHaveLength(1);
+    expect((verdictEvents[0] as { verdict: { id: string } }).verdict.id).toBe('VRD-1');
+  });
 });
 
 describe('computeOrchestratorHealth', () => {

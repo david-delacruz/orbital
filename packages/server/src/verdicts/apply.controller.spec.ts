@@ -72,6 +72,22 @@ describe('ApplyController', () => {
       const res = await request(app.getHttpServer()).post('/api/verdicts/VRD-NO-ACTION/apply');
       expect(res.status).toBe(400);
     });
+
+    test('returns 502 with a diagnostic body when the proxy fetch to remediation-executor rejects (network failure)', async () => {
+      fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(Object.assign(new TypeError('fetch failed'), {
+          cause: new Error('getaddrinfo ENOTFOUND remediation-executor.internal'),
+        }));
+
+      const res = await request(app.getHttpServer()).post('/api/verdicts/VRD-1/apply');
+
+      expect(res.status).toBe(502);
+      expect(res.body).toEqual({
+        error: 'remediation_executor_unreachable',
+        detail: expect.stringContaining('ENOTFOUND'),
+      });
+    });
   });
 
   describe('POST /api/verdicts/:id/apply/respond', () => {
@@ -165,6 +181,32 @@ describe('ApplyController', () => {
       expect(res.body).toEqual({ error: 'invalid_confirmation_code' });
       const [, options] = fetchSpy.mock.calls[0] as [string, RequestInit];
       expect(JSON.parse(options.body as string).confirmationCode).toBe('wrong-code');
+    });
+
+    // ---------------------------------------------------------------------------
+    // REM-FIX HIGH (cycle 5): an unguarded fetch() rejection (DNS failure, ECONNREFUSED
+    // because remediation-executor isn't up, AbortSignal.timeout firing) currently propagates
+    // uncaught out of the async controller method, and Nest's default exception filter turns it
+    // into a generic 500. The browser needs to distinguish "remediation-executor is
+    // unreachable" from "server has a bug".
+    // ---------------------------------------------------------------------------
+
+    test('returns 502 with a diagnostic body when the proxy fetch to remediation-executor rejects (network failure)', async () => {
+      fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(Object.assign(new TypeError('fetch failed'), {
+          cause: new Error('connect ECONNREFUSED 127.0.0.1:1'),
+        }));
+
+      const res = await request(app.getHttpServer())
+        .post('/api/verdicts/VRD-1/apply/respond')
+        .send({ approvalId: 'apr-1', outcome: 'approve', confirmationCode: 'secret-code' });
+
+      expect(res.status).toBe(502);
+      expect(res.body).toEqual({
+        error: 'remediation_executor_unreachable',
+        detail: expect.stringContaining('ECONNREFUSED'),
+      });
     });
   });
 });

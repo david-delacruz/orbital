@@ -264,7 +264,17 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
         // Phase 6: approval-lifecycle entries (remediation.requested/approved/...) are a
         // parallel entry kind alongside verdict.append -- relay them to subscribers (the SSE
         // channel) independent of the verdict-specific handling below.
-        const approvalEvent = parseApprovalEventFromEntry(entry);
+        // REM-FIX CRITICAL (cycle 5): parseApprovalEventFromEntry() throws via zod's .parse()
+        // on a JSON-valid-but-schema-invalid approval-lifecycle line (torn/partial write) --
+        // guarded the same way parseVerdictFromEntry() already is below, so one bad
+        // approval-lifecycle entry can't propagate to poll()'s outer I/O-error catch and emit a
+        // fatal {type:'error'} that closes every connected client's SSE connection.
+        let approvalEvent: ApprovalLifecycleEvent | undefined;
+        try {
+          approvalEvent = parseApprovalEventFromEntry(entry);
+        } catch (err) {
+          console.error(`[server] skipping unparseable approval event entry seq=${entry.seq}:`, err);
+        }
         if (approvalEvent) {
           for (const listener of this.listeners) listener({ type: 'remediation-status', event: approvalEvent });
         }

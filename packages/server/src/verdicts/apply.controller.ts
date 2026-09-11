@@ -1,6 +1,7 @@
 import { BadRequestException, Body, Controller, NotFoundException, Param, Post, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { VerdictStoreService } from '../verdict-store.service.js';
+import { formatFetchError } from '../http-error.js';
 
 /** 5s cap on the proxy call into `remediation-executor` -- this call only needs to enqueue the
  *  fire-and-forget approval flow (handleApplyRequest() returns immediately after starting it),
@@ -36,12 +37,22 @@ export class ApplyController {
     if (!verdict) throw new NotFoundException(`verdict "${id}" not found`);
     if (!verdict.remediationAction) throw new BadRequestException('verdict has no remediationAction');
 
-    const upstream = await fetch(`${remediationBaseUrl()}/apply`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ verdict }),
-      signal: AbortSignal.timeout(REMEDIATION_PROXY_TIMEOUT_MS),
-    });
+    // REM-FIX HIGH (cycle 5): a rejected fetch() (DNS failure, ECONNREFUSED, timeout firing)
+    // must not propagate uncaught to Nest's default exception filter, which would turn it into
+    // a generic, undiagnosable 500 -- the browser needs to distinguish "remediation-executor is
+    // unreachable" from "server has a bug".
+    let upstream: globalThis.Response;
+    try {
+      upstream = await fetch(`${remediationBaseUrl()}/apply`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ verdict }),
+        signal: AbortSignal.timeout(REMEDIATION_PROXY_TIMEOUT_MS),
+      });
+    } catch (err) {
+      res.status(502);
+      return { error: 'remediation_executor_unreachable', detail: formatFetchError(err) };
+    }
     const body = await upstream.json();
     res.status(upstream.status);
     return body;
@@ -65,15 +76,22 @@ export class ApplyController {
 
     // Deliberately NEVER a callbackToken here -- this endpoint exists precisely so the browser
     // never needs one (token custody lives entirely inside remediation-executor).
-    const upstream = await fetch(
-      `${remediationBaseUrl()}/apply/${encodeURIComponent(body.approvalId ?? '')}/resolve`,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ outcome: body.outcome, by: body.by, confirmationCode: body.confirmationCode }),
-        signal: AbortSignal.timeout(REMEDIATION_PROXY_TIMEOUT_MS),
-      },
-    );
+    // REM-FIX HIGH (cycle 5): see the same guard's rationale in apply() above.
+    let upstream: globalThis.Response;
+    try {
+      upstream = await fetch(
+        `${remediationBaseUrl()}/apply/${encodeURIComponent(body.approvalId ?? '')}/resolve`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ outcome: body.outcome, by: body.by, confirmationCode: body.confirmationCode }),
+          signal: AbortSignal.timeout(REMEDIATION_PROXY_TIMEOUT_MS),
+        },
+      );
+    } catch (err) {
+      res.status(502);
+      return { error: 'remediation_executor_unreachable', detail: formatFetchError(err) };
+    }
     const responseBody = await upstream.json();
     res.status(upstream.status);
     return responseBody;

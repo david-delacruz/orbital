@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Param, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
+import { formatFetchError } from '../http-error.js';
 
 /** 5s cap on the proxy call into `remediation-executor` -- mirrors apply.controller.ts's own
  *  proxy timeout (deliverToSlack()/deliverToWebhook()'s AbortSignal.timeout pattern). */
@@ -62,12 +63,22 @@ export class ApprovalsController {
     @Body() body: RespondBody,
     @Res({ passthrough: true }) res: Response,
   ): Promise<unknown> {
-    const upstream = await fetch(`${remediationBaseUrl()}/approvals/${encodeURIComponent(id)}/respond`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ callbackToken: body.token, outcome: body.outcome, by: 'external-approver' }),
-      signal: AbortSignal.timeout(REMEDIATION_PROXY_TIMEOUT_MS),
-    });
+    // REM-FIX HIGH (cycle 5): a rejected fetch() (DNS failure, ECONNREFUSED, timeout firing)
+    // must not propagate uncaught to Nest's default exception filter, which would turn it into
+    // a generic, undiagnosable 500 -- the browser needs to distinguish "remediation-executor is
+    // unreachable" from "server has a bug".
+    let upstream: globalThis.Response;
+    try {
+      upstream = await fetch(`${remediationBaseUrl()}/approvals/${encodeURIComponent(id)}/respond`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ callbackToken: body.token, outcome: body.outcome, by: 'external-approver' }),
+        signal: AbortSignal.timeout(REMEDIATION_PROXY_TIMEOUT_MS),
+      });
+    } catch (err) {
+      res.status(502);
+      return { error: 'remediation_executor_unreachable', detail: formatFetchError(err) };
+    }
     const responseBody = await upstream.json();
     res.status(upstream.status);
     return responseBody;
