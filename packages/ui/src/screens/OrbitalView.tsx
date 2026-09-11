@@ -47,13 +47,20 @@ const OPEN_VERDICT_STATUSES = new Set(['Open', 'Investigating']);
 
 /** `orbitStatus.findingSummary` is server-derived from the top open verdict's title
  *  (`deriveOrbitStatus()` in packages/server's verdict-store.service.ts) and is unbounded --
- *  a real verdict title easily runs 50+ characters. The Workloads orbit-node SVG <text> that
+ *  a real verdict title easily runs 50+ characters. Every live orbit-node SVG <text> that
  *  renders it has no width constraint or wrap/clip behavior of its own (SVG <text> doesn't
  *  wrap), so it must be truncated before render or it bleeds past the canvas edge into the
- *  right-rail verdicts panel. The node sits at SVG-space translate(551 238) inside an 800x700
- *  viewBox with the label starting at a further +38 x-offset (591), leaving ~209 SVG units to
- *  the canvas's right edge; at ~6 units/char for 10px monospace, 30 chars comfortably fits. */
-const MAX_FINDING_SUMMARY_CHARS = 30;
+ *  right-rail verdicts panel.
+ *
+ *  This is ONE budget shared by every live orbit node, so it must be derived from the
+ *  TIGHTEST (rightmost) node's own geometry, not merely whichever node was built first.
+ *  Posture's node (translate(608 505)) sits further right than Workloads' (translate(551
+ *  238)) and is the current tightest fit: its label starts at a further +38 x-offset
+ *  (absolute x 646) inside the 800x700 viewBox, leaving 800 - 646 = 154 SVG units to the
+ *  canvas's right edge; at ~6 units/char for 10px monospace, that floors to 25 chars
+ *  (154 / 6 ≈ 25.6). If a future node is ever added further right than Posture, this
+ *  constant must be re-derived from THAT node's own geometry instead. */
+const MAX_FINDING_SUMMARY_CHARS = 25;
 
 function truncate(text: string, maxChars: number): string {
   return text.length > maxChars ? text.slice(0, maxChars - 1).trimEnd() + '…' : text;

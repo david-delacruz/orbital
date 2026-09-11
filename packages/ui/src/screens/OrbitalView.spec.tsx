@@ -131,12 +131,12 @@ describe('OrbitalView', () => {
       source.emit('orbit-status', {
         orbitName: 'Network',
         status: 'has-finding',
-        findingSummary: 'suspicious egress detected',
+        findingSummary: 'suspicious egress',
       });
     });
 
     await waitFor(() => {
-      expect(screen.getByText('suspicious egress detected')).toBeDefined();
+      expect(screen.getByText('suspicious egress')).toBeDefined();
     });
     // Workloads, Identity, and Posture must remain at their clear default -- exactly three left.
     expect(screen.getAllByText('no open findings')).toHaveLength(3);
@@ -192,12 +192,12 @@ describe('OrbitalView', () => {
       source.emit('orbit-status', {
         orbitName: 'Identity',
         status: 'has-finding',
-        findingSummary: 'anomalous privilege escalation',
+        findingSummary: 'privilege escalation',
       });
     });
 
     await waitFor(() => {
-      expect(screen.getByText('anomalous privilege escalation')).toBeDefined();
+      expect(screen.getByText('privilege escalation')).toBeDefined();
     });
     // Workloads, Network, and Posture must remain at their clear default -- exactly three left.
     expect(screen.getAllByText('no open findings')).toHaveLength(3);
@@ -351,16 +351,19 @@ describe('OrbitalView', () => {
     const source = MockEventSource.instances[0];
 
     for (const orbitName of ['Workloads', 'Network', 'Identity', 'Posture']) {
+      // Short enough to stay under MAX_FINDING_SUMMARY_CHARS (25, Posture's own tightest
+      // safe boundary) for every orbit name -- this test asserts FLOW_TARGETS/transform
+      // matching, not truncation, so an untruncated exact-text match must hold here.
       act(() => {
         source.emit('orbit-status', {
           orbitName,
           status: 'has-finding',
-          findingSummary: `${orbitName} regression finding`,
+          findingSummary: `${orbitName} finding`,
         });
       });
 
       await waitFor(() => {
-        expect(screen.getByText(`${orbitName} regression finding`)).toBeDefined();
+        expect(screen.getByText(`${orbitName} finding`)).toBeDefined();
       });
 
       const node = Array.from(container.querySelectorAll('g.ov-orbit-node')).find((n) =>
@@ -534,6 +537,35 @@ describe('OrbitalView', () => {
     const rendered = screen.getByText((content) => content.endsWith('…') && content.length < longSummary.length);
     expect(rendered.textContent).not.toBeNull();
     expect(rendered.textContent!.length).toBeLessThanOrEqual(30);
+    expect(longSummary.startsWith(rendered.textContent!.slice(0, -1))).toBe(true);
+  });
+
+  // ---------------------------------------------------------------------------
+  // REM-FIX (adversarial re-hunt, closing sweep): MAX_FINDING_SUMMARY_CHARS is a single
+  // budget shared by ALL live orbit nodes, but Posture's node (translate(608 505)) sits
+  // further right than Workloads' (translate(551 238)) -- its own safe-character boundary
+  // is tighter (~25 chars, not ~30). The Workloads-only tests above never exercised this.
+  // ---------------------------------------------------------------------------
+
+  test("Regression: a long finding summary at the Posture node is truncated within Posture's own (tighter) safe-character boundary", async () => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+    const longSummary = 'Unknown mining binary running in pod payments-api-7d9f in prod namespace';
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    act(() => {
+      source.emit('orbit-status', { orbitName: 'Posture', status: 'has-finding', findingSummary: longSummary });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText(longSummary)).toBeNull();
+    });
+    const rendered = screen.getByText((content) => content.endsWith('…') && content.length < longSummary.length);
+    expect(rendered.textContent).not.toBeNull();
+    expect(rendered.textContent!.length).toBeLessThanOrEqual(25);
     expect(longSummary.startsWith(rendered.textContent!.slice(0, -1))).toBe(true);
   });
 
