@@ -2,9 +2,13 @@ import { describe, test, expect, vi, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import * as runModule from './run.js';
 import * as schedulerModule from './scheduler.js';
-import { runInitialAndSchedule, stopSchedulers, startOrbits, exitIfAllOrbitsFailed } from './main.js';
+import {
+  runInitialAndSchedule, stopSchedulers, startOrbits, exitIfAllOrbitsFailed, createInternalAuditListener,
+} from './main.js';
 
 // ---------------------------------------------------------------------------
 // REM-FIX CRITICAL (regression from 44fcdb5's readinessProbe fix): the heartbeat file was
@@ -280,6 +284,62 @@ describe('stopSchedulers', () => {
     expect(secondStop).toHaveBeenCalledTimes(1);
     expect(thirdStop).toHaveBeenCalledTimes(1);
     expect(fourthStop).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 4 (apply-recommendations-with-human-approval plan): `remediation-executor` runs as a
+// separate Pod and cannot share the orchestrator's local `emptyDir` evidence log, so it calls
+// back into this narrow, additive internal HTTP listener to append every approval-lifecycle
+// event to the SAME hash-chained log the scheduler loop already writes to (the one,
+// already-constructed JsonlAuditStore instance -- `store` is already in scope in main()).
+// Defense-in-depth: even though the only real caller is a narrowly-RBAC'd,
+// NetworkPolicy-restricted pod, this validates `body.tool` starts with `remediation.` before
+// ever calling the shared store's append().
+// ---------------------------------------------------------------------------
+describe('createInternalAuditListener', () => {
+  let servers: Server[] = [];
+  afterEach(async () => {
+    await Promise.all(servers.map((s) => new Promise<void>((resolve) => s.close(() => resolve()))));
+    servers = [];
+  });
+
+  async function startListener(store: { append: ReturnType<typeof vi.fn> }): Promise<string> {
+    const server = createInternalAuditListener(store as never);
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    const port = (server.address() as AddressInfo).port;
+    return `http://localhost:${port}`;
+  }
+
+  test('rejects a non-remediation.* tool with 400 and never calls store.append()', async () => {
+    const append = vi.fn();
+    const baseUrl = await startListener({ append });
+
+    const res = await fetch(`${baseUrl}/internal/audit-events`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tool: 'list_pods', timestamp: 't', actor: 'a', args: {}, decision: 'log' }),
+    });
+
+    expect(res.status).toBe(400);
+    expect(append).not.toHaveBeenCalled();
+  });
+
+  test('accepts a remediation.* tool, calls the shared store.append() with the exact body, and returns the appended entry', async () => {
+    const appendedEntry = { seq: 1, hash: 'h', prevHash: 'p', timestamp: 't', actor: 'a', tool: 'remediation.requested', args: {}, decision: 'require_approval' };
+    const append = vi.fn().mockResolvedValue(appendedEntry);
+    const baseUrl = await startListener({ append });
+    const inputBody = { tool: 'remediation.requested', timestamp: 't', actor: 'a', args: {}, decision: 'require_approval' };
+
+    const res = await fetch(`${baseUrl}/internal/audit-events`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(inputBody),
+    });
+
+    expect(res.status).toBe(200);
+    expect(append).toHaveBeenCalledWith(inputBody);
+    const body = await res.json();
+    expect(body).toEqual(appendedEntry);
   });
 });
 

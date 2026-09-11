@@ -15,6 +15,7 @@
   "dependencies": {
     "@ai-craft/agent-llm": "0.1.1",
     "@ai-craft/agent-observer": "0.1.0",
+    "@kubernetes/client-node": "^2.0.0",
     "@orbital/core": "workspace:*",
     "@orbital/orbit-identity": "workspace:*",
     "@orbital/orbit-network": "workspace:*",

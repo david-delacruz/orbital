@@ -56,3 +56,10 @@ session, not assumed.
   its methods.
 - **Alternatives considered:** `kubectl` shell-out, hand-rolled REST client (both rejected
   above).
+
+## Addendum — packages/orchestrator
+
+`packages/orchestrator`'s new `src/remediation/` subsystem (this plan) also depends on
+`@kubernetes/client-node@^2.0.0` for the identical reasons already accepted in this ADR (typed
+client, no shell-injection surface) — same library, new consuming package, no new alternatives
+evaluated.

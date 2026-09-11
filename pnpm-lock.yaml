@@ -162,6 +162,9 @@ importers:
       '@ai-craft/agent-observer':
         specifier: 0.1.0
         version: 0.1.0(patch_hash=f0ea67b7cc0870d2cee016d38ffcf24fe9d4e13880ab95ddaaef116dfdbe2ec0)
+      '@kubernetes/client-node':
+        specifier: ^2.0.0
+        version: 2.0.0
       '@orbital/core':
         specifier: workspace:*
         version: link:../core

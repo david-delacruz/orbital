@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
+import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
 import { createOpenAI } from '@ai-craft/agent-llm';
-import { JsonlAuditStore, createRunObserver } from '@orbital/core';
+import { JsonlAuditStore, createRunObserver, type AuditAppender } from '@orbital/core';
 import {
   createKubeClients, createTriageClient, createWorkloadsTrustedRegistry,
   createListPodsTool, createListDeploymentsTool, createListEventsTool,
@@ -102,6 +103,59 @@ function buildPostureRegistry() {
   );
 }
 
+function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendInternalListenerJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+/**
+ * `remediation-executor` runs as a second Pod and cannot share this orchestrator Pod's local
+ * `emptyDir` evidence log, so it calls back into this narrow, NetworkPolicy-scoped internal
+ * endpoint to append every approval-lifecycle event to the SAME hash-chained log via the SAME
+ * `store.append()` the scheduler loop already uses. Validates `body.tool` starts with
+ * `remediation.` (defense-in-depth even though the only real caller is a narrowly-RBAC'd,
+ * NetworkPolicy-restricted pod) -- rejects anything else with 400 before ever calling append().
+ * Extracted as its own exported function so this validation has a direct unit test (main()'s own
+ * body stays untestable in isolation, per this file's existing header caveat).
+ */
+export function createInternalAuditListener(store: AuditAppender): Server {
+  return createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    if (req.method !== 'POST' || req.url !== '/internal/audit-events') {
+      sendInternalListenerJson(res, 404, { error: 'not_found' });
+      return;
+    }
+    try {
+      const body = (await readJsonBody(req)) as Record<string, unknown>;
+      if (typeof body.tool !== 'string' || !body.tool.startsWith('remediation.')) {
+        sendInternalListenerJson(res, 400, { error: 'invalid_tool' });
+        return;
+      }
+      const entry = await store.append(body as Parameters<AuditAppender['append']>[0]);
+      sendInternalListenerJson(res, 200, entry);
+    } catch (err) {
+      console.error('[orchestrator] internal audit-append listener error:', err);
+      sendInternalListenerJson(res, 400, { error: 'bad_request' });
+    }
+  });
+}
+
 async function main(): Promise<void> {
   const namespace = requiredEnv('ORBITAL_WATCH_NAMESPACE');
   const localBaseUrl = requiredEnv('ORBITAL_MODEL_LOCAL_BASE_URL');
@@ -124,6 +178,12 @@ async function main(): Promise<void> {
   });
 
   const store = new JsonlAuditStore(process.env.ORBITAL_AUDIT_LOG_PATH ?? '/data/evidence.jsonl');
+  const internalAuditPort = optionalNumericEnv('ORBITAL_INTERNAL_AUDIT_PORT', 9091);
+  const internalAuditListener = createInternalAuditListener(store);
+  internalAuditListener.listen(internalAuditPort, () => {
+    console.log(`[orchestrator] internal audit-append listener on port ${internalAuditPort}`);
+  });
+
   const slackWebhookUrl = process.env.ORBITAL_SLACK_WEBHOOK_URL;
   const webhookUrl = process.env.ORBITAL_WEBHOOK_URL;
 

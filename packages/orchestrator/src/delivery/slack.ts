@@ -23,7 +23,7 @@ const DELIVERY_TIMEOUT_MS = 10_000;
  *  later replacements would themselves get their `&` doubly-escaped. Unescaped `<...>` is
  *  Slack's link/special-mention syntax -- e.g. `<!channel>` triggers a mass notification and
  *  `<https://evil.example|label>` renders an arbitrary clickable link. */
-function escapeSlackText(text: string): string {
+export function escapeSlackText(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
