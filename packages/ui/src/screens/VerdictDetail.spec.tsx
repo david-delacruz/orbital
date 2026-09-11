@@ -719,6 +719,39 @@ describe('VerdictDetail', () => {
     expect(screen.queryByRole('button', { name: /start over/i })).toBeNull();
   });
 
+  // ---------------------------------------------------------------------------
+  // REM-FIX cycle 7, Fix 1 (HIGH): a stale applyNetworkError flag (set by a network-failure
+  // Approve/Reject click while applyPhase stays 'pending') must not coexist with a terminal
+  // state delivered afterward by a remediation-status SSE event -- e.g. the same approval
+  // resolving via Slack/webhook, or the click actually having reached the server despite the
+  // response being lost in transit.
+  // ---------------------------------------------------------------------------
+
+  test('an SSE remediation-status update clears a stale network-error message instead of showing both', async () => {
+    const respondSpy = await renderPendingApproval();
+    respondSpy.mockResolvedValue(undefined);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(screen.getByText(/couldn't reach the server/i)).toBeInTheDocument());
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    act(() => {
+      source.emit('remediation-status', {
+        type: 'approved',
+        approvalId: 'APR-1',
+        verdictId: 'VRD-0142',
+        action: withRemediation.remediationAction,
+        timestamp: '2026-09-11T14:10:00.000Z',
+        channel: 'ui',
+      });
+    });
+
+    await waitFor(() => expect(screen.getByText(/^approved$/i)).toBeInTheDocument());
+    expect(screen.queryByText(/couldn't reach the server/i)).toBeNull();
+  });
+
   test('closes its SSE subscription on unmount', async () => {
     vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(fixture);
 

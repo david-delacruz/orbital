@@ -139,7 +139,15 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
       if (event.verdictId !== id) return;
       if (event.type === 'requested') {
         setApplyPhase('pending');
-      } else if (event.type === 'outcome') {
+        return;
+      }
+      // REM-FIX cycle 7, Fix 1 (HIGH): a stale applyNetworkError/applyResponseError from an
+      // earlier failed Approve/Reject click (applyPhase stayed 'pending') must not coexist with
+      // a terminal state delivered here -- e.g. the click actually reached the server despite the
+      // response being lost, or the same approval resolved via Slack/webhook in the meantime.
+      setApplyNetworkError(false);
+      setApplyResponseError(undefined);
+      if (event.type === 'outcome') {
         setApplyPhase(event.outcome === 'success' ? 'outcome:success' : 'outcome:failure');
       } else {
         setApplyPhase(event.type);
@@ -211,6 +219,7 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
     setApprovalId(undefined);
     setConfirmationCode(undefined);
     setRespondInFlight(false);
+    setApplyInFlight(false);
     setApplyNetworkError(false);
     setApplyResponseError(undefined);
   }
