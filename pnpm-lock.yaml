@@ -121,6 +121,21 @@ importers:
         specifier: ^4.5.4
         version: 4.5.4
 
+  packages/orbit-posture:
+    dependencies:
+      '@ai-craft/agent-llm':
+        specifier: 0.1.1
+        version: 0.1.1(patch_hash=55d6ce1e0ffb97e7a6a74a978488a4382aefecea9438928f3189b79eb1eb1d8f)(react@19.3.0)(ws@8.21.3)(zod@4.5.4)
+      '@kubernetes/client-node':
+        specifier: ^2.0.0
+        version: 2.0.0
+      '@orbital/core':
+        specifier: workspace:*
+        version: link:../core
+      zod:
+        specifier: ^4.5.4
+        version: 4.5.4
+
   packages/orbit-workloads:
     dependencies:
       '@ai-craft/agent-llm':
