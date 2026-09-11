@@ -2,6 +2,108 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## 2026-09-11 — Posture orbit (Orbital's 4th and FINAL v1.1 orbit) — BUILD COMPLETE, 6/6 PHASES — v1.1 SCOPE FULLY SHIPPED
+
+**What was done:**
+Third and final piece of v1.1 scope per `plan_v1.md` line 68 — Network, Identity, and now Posture
+are all live. Brainstormed against a real constraint: none of `docs/foundation-v0.1.md`'s literal
+Posture signals (CIS benchmarks, Git-vs-live drift, policy exceptions) are achievable without a
+new dependency this project doesn't have, so the orbit instead ships 2 K8s-native configuration-
+drift investigations explicitly deferred from the Identity orbit's own scope during its own
+brainstorming. Planned (`docs/plans/2026-09-11-posture-orbit-plan.md`, 2 automatic fresh-review
+passes — pass 1 found a real BLOCKING cross-orbit stub-collision risk in the plan's own new
+`EmptyResultRule` mechanism, fixed via a re-plan cycle before pass 2 passed clean, confidence 73),
+then built in 6 phases:
+
+- **P1** (`74986cd` + `0637fe6` lockfile fix, reviewed CHANGES_REQUESTED→APPROVE + hunted CLEAN):
+  new `packages/orbit-posture` package mirroring the 3 existing orbit packages — 5 read-only
+  tools (`list_pods`, `list_role_bindings`, `list_roles`, `list_cluster_roles`,
+  `list_network_policies`), a new 3-client `kube-client.ts` shape (`{core, rbac, networking}`,
+  the first orbit needing all three), populated denylist test. Review caught a missing
+  `pnpm-lock.yaml` commit (would have broken CI's `--frozen-lockfile` install) — fixed directly.
+- **P2** (`dda1061` + 1 REM-FIX — `e2632f9`, both real evidence-integrity defects): the 2 real
+  investigations (`orphaned-powerful-serviceaccount`: wildcard Role/ClusterRole bound to a
+  ServiceAccount referenced by ZERO live pods — the mirror-image of Identity orbit's own
+  `excessive-permission-binding`, which only flags when a pod DOES reference the SA;
+  `missing-default-deny-networkpolicy`: a namespace with zero NetworkPolicy objects at all). The
+  REM-FIX fixed (a) a dropped `roleKind`-reporting prompt instruction that made the ported
+  Role/ClusterRole collision-safety code unreachable in real model traffic; (b) an unguarded
+  `undefined === undefined` in `referencingPodCount`'s pod-matching filter that could silently
+  miscount pods on the implicit default ServiceAccount.
+- **P3** (`cebc97d`, reviewed APPROVE + hunted CLEAN): orchestrator generalized from 3 orbits to
+  4 — `startOrbits()`/`stopSchedulers()`/`exitIfAllOrbitsFailed()` extended to 4 handles (exits
+  only when all 4 are undefined; new test coverage for every 3-of-4 partial-failure permutation),
+  and — finally — both stale orbit-count comments deferred across the Network and Identity orbit
+  builds (the cost-cap explanation, the `sweepState` JSDoc) are fixed in this same commit.
+- **P4** (verification-only, zero file changes): confirmed the existing 7-rule Role / 2-rule
+  ClusterRole already grant every resource type this orbit's 5 tools need — independently
+  re-derived the tool-to-rule cross-reference rather than trusting the plan's own table; `helm
+  lint`/`kubeconform` both pass unchanged.
+- **P5** (`d509954`, reviewed APPROVE + hunted CLEAN, 0 REM-FIX cycles needed): planted-incident
+  fixtures + the real live-`kind`-cluster exit gate, plus a genuinely novel `local-triage-stub.ts`
+  extension (`KeyRule.present` widened to
+  `string | string[]`; a new `EmptyResultRule` + zero-candidate fallback tier for
+  `missing-default-deny-networkpolicy`'s absence-based trigger, which has no K8s object to attach
+  an eval-harness correlation label to). The PLAN-stage fresh review already caught and fixed the
+  headline risk here (a cross-orbit collision between Posture's own absence-based rule and Network
+  orbit's own `unrestricted-egress-networkpolicy`, via a new `ownerPreambleSubstring` disambiguator
+  sourced from each orbit's fixed triage-prompt preamble) — reviewed APPROVE (with a manual
+  red-green regression check proving the fix genuinely works) + hunted CLEAN before the live run.
+  **First live-cluster attempt: full PASS, 8/8 scenarios** — both investigations' verdicts
+  independently confirmed at 3 layers (contract test, `/api/verdicts`, raw `evidence.jsonl` inside
+  the pod), and — critically — the cross-orbit collision fix was proven correct on a REAL cluster,
+  not just unit tests: Network orbit's own live investigation, run under the same "zero
+  NetworkPolicy objects" ambient condition Posture's absence-check needs, consistently failed
+  closed (`Inconclusive`/`Orchestrator`-tagged) rather than misattributing Posture's canned
+  narrative, across all 11 observed scheduling ticks.
+- **P6** (`ed23009` + 2 REM-FIX cycles — `f79d099`/`bfe383e`, both user-approved past the
+  circuit-breaker threshold): `OrbitalView.tsx` renders Posture as the fourth and FINAL live orbit
+  node; `UNBUILT_ORBITS` becomes `[]` and the entire unbuilt-orbit rendering path (block + CSS +
+  the now-unreferenced constant itself) is genuinely removed, not left dark. First REM-FIX fixed a
+  real `FLOW_TARGETS.Posture`/node-position mismatch (the flow line would have visibly pointed to
+  empty space near the core instead of the actual node) and added a generic all-4-orbits
+  coordinate-invariant test. Second REM-FIX fixed a real, independently-discovered defect from an
+  adversarial closing sweep: the shared finding-summary truncation budget was calibrated only for
+  Workloads' node position, unsafe for Posture's tighter (further-right) margin — recalibrated
+  30→25 with a dedicated Posture truncation test. Human-verify checkpoint satisfied via a real
+  `scripts/demo.sh` run (207s, 20 verdicts) viewed live in a browser: four independent,
+  non-overlapping live orbit nodes (Workloads/Network/Identity/Posture), zero dim "not built"
+  nodes remaining anywhere, "4 orbit(s) watching" topbar copy, no console errors.
+
+**Verification:**
+- `pnpm typecheck && pnpm lint && pnpm test` (full workspace) → exit 0 throughout every phase;
+  final full-workspace regression 739/739 tests green across 9 packages.
+- 2 real live-`kind`-cluster runs total this workflow (1 for Phase 5's own exit gate, which passed
+  on the FIRST attempt; 1 `scripts/demo.sh` run for Phase 6's visual check) — both confirmed
+  `thaamiru-sandbox` byte-for-byte/structurally untouched before and after.
+- 4 REM-FIX cycles total (Phase 2 ×1, Phase 6 ×2, plus the Phase 1 lockfile fix applied directly),
+  circuit breaker correctly gated user approval for cycle 4 (Phase 6's 2nd fix); every fix
+  independently re-reviewed/re-hunted before phase exit, with 2 fixes specifically verified via
+  manual RED/GREEN reproduction (reverting the fix in a scratch copy and confirming the exact
+  regression test fails) rather than trusting the builder's own claim.
+- The PLAN-stage fresh review process itself caught 1 genuine BLOCKING architectural risk before
+  any code was written — the highest-value moment for this project's phase-gated discipline to
+  intervene, since it prevented an entire REM-FIX cycle's worth of live-cluster debugging.
+
+**Deferred (non-blocking, tracked):**
+- The generic "all 4 orbits" `FLOW_TARGETS` invariant test added during Phase 6's first REM-FIX
+  hardcodes its own orbit-name list rather than importing `LIVE_ORBIT_NAMES` (which isn't
+  exported) — won't auto-extend to a hypothetical 5th orbit, though none is planned for v1.1.
+- A pre-existing Workloads-only truncation test (`OrbitalView.spec.tsx`) still asserts against the
+  OLD 30-char budget rather than the current 25 — trivially true today, would not catch a future
+  regression if the shared constant were widened back toward 26-30.
+- A pre-existing doc comment overstates the SVG's overflow-clipping mechanics (claims text
+  "bleeds into the right-rail panel"; the SVG root actually clips at its own edge) — cosmetic,
+  doesn't affect the truncation logic's correctness.
+- `scripts/demo.sh` still doesn't plant Identity's or Posture's own incident-specific fixtures
+  (same deferred status as the Network orbit's own still-outstanding demo.sh update) — during
+  Phase 6's own visual check this meant Posture's node showed an ambient/existing finding rather
+  than a purpose-built one, which is expected, not a defect (Phase 5's live exit gate already
+  proved Posture's own investigations correct with the real planted/absence-based fixtures).
+- `packages/orbit-identity/diag-scratch.mjs` — a harmless leftover diagnostic file from the
+  Identity orbit build — is still untracked and unremoved; blocked from deletion by a safety hook
+  for both agents and the router across two separate build workflows now. Needs manual `rm`.
+
 ## 2026-09-11 — Identity orbit (Orbital's 3rd orbit, v1.1 scope) — BUILD COMPLETE, 6/6 PHASES
 
 **What was done:**
