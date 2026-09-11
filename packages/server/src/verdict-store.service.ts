@@ -1,7 +1,7 @@
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import {
-  JsonlAuditStore, parseVerdictFromEntry, DEFAULT_INVESTIGATION_TIMEOUT_MS,
-  type Verdict, type ReadStats, type AuditEntry,
+  JsonlAuditStore, parseVerdictFromEntry, parseApprovalEventFromEntry, DEFAULT_INVESTIGATION_TIMEOUT_MS,
+  type Verdict, type ReadStats, type AuditEntry, type ApprovalLifecycleEvent,
 } from '@orbital/core';
 
 export interface OrbitStatus {
@@ -38,6 +38,7 @@ export type VerdictStoreEvent =
   | { type: 'verdict'; verdict: Verdict }
   | { type: 'orbit-status'; status: OrbitStatus }
   | { type: 'orchestrator-health'; health: OrchestratorHealth }
+  | { type: 'remediation-status'; event: ApprovalLifecycleEvent }
   | { type: 'error'; message: string };
 
 const UNRESOLVED_STATUSES = new Set(['Open', 'Investigating']);
@@ -260,6 +261,13 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
         this.lastSeq = entry.seq;
         this.lastHash = entry.hash;
         this.lastEntryAt = entry.timestamp;
+        // Phase 6: approval-lifecycle entries (remediation.requested/approved/...) are a
+        // parallel entry kind alongside verdict.append -- relay them to subscribers (the SSE
+        // channel) independent of the verdict-specific handling below.
+        const approvalEvent = parseApprovalEventFromEntry(entry);
+        if (approvalEvent) {
+          for (const listener of this.listeners) listener({ type: 'remediation-status', event: approvalEvent });
+        }
         if (entry.tool !== 'verdict.append') continue;
         let verdict: Verdict;
         try {

@@ -97,6 +97,39 @@ describe('EventsController', () => {
     expect(event).toEqual({ type: 'orchestrator-health', data: health });
   });
 
+  // ---------------------------------------------------------------------------
+  // Phase 6: 'remediation-status' must reach subscriber.next() -- the direct regression proof
+  // that the new branch is wired as another `else if`, strictly before the catch-all `else`
+  // that errors the SSE observable for any unmatched event type.
+  // ---------------------------------------------------------------------------
+
+  test('forwards a remediation-status event emitted by the store, via next() not error()', async () => {
+    let capturedListener: ((e: VerdictStoreEvent) => void) | undefined;
+    const fakeStore = {
+      list: () => [] as Verdict[],
+      currentOrbitStatus: () => ({ orbitName: 'Workloads', status: 'clear', findingSummary: 'no open findings' }) as OrbitStatus,
+      subscribe: (fn: (e: VerdictStoreEvent) => void) => {
+        capturedListener = fn;
+        return () => { capturedListener = undefined; };
+      },
+    } as unknown as VerdictStoreService;
+
+    const controller = new EventsController(fakeStore);
+    const stream = controller.stream();
+    const resultPromise = firstValueFrom(stream.pipe(take(1), toArray()));
+
+    await new Promise((r) => setTimeout(r, 0));
+    const approvalEvent = {
+      type: 'requested', approvalId: 'apr-1', verdictId: 'VRD-1',
+      action: { type: 'DeleteResource', resourceKind: 'ClusterRoleBinding', name: 'bad-binding' },
+      timestamp: '2026-09-09T00:00:00.000Z',
+    };
+    capturedListener?.({ type: 'remediation-status', event: approvalEvent as never });
+
+    const [event] = await resultPromise;
+    expect(event).toEqual({ type: 'remediation-status', data: approvalEvent });
+  });
+
   test('forwards a store error by erroring the SSE observable, not calling next()', async () => {
     let capturedListener: ((e: VerdictStoreEvent) => void) | undefined;
     const fakeStore = {

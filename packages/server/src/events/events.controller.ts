@@ -30,6 +30,10 @@ export class EventsController {
         // 'feed degraded' indicator OrbitalView already has (P4.6 REM-FIX) -- this is the
         // pipeline itself going stale, not the browser's connection to the server.
         else if (event.type === 'orchestrator-health') subscriber.next({ type: 'orchestrator-health', data: event.health });
+        // Phase 6: relay approval-lifecycle events (requested/approved/rejected/...) to any
+        // connected UI client. MUST stay before the catch-all `else` below -- landing after it
+        // would make every remediation-status event kill the SSE connection instead.
+        else if (event.type === 'remediation-status') subscriber.next({ type: 'remediation-status', data: event.event });
         else {
           // REM-FIX HIGH: a non-ENOENT VerdictStore read error must close the
           // SSE connection via the Observable's error() path (Nest's SSE

@@ -2,7 +2,10 @@ import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { JsonlAuditStore, appendVerdict, DEFAULT_INVESTIGATION_TIMEOUT_MS, type Verdict } from '@orbital/core';
+import {
+  JsonlAuditStore, appendVerdict, appendApprovalEvent, DEFAULT_INVESTIGATION_TIMEOUT_MS,
+  type Verdict, type RemediationAction,
+} from '@orbital/core';
 import {
   VerdictStoreService, deriveOrbitStatus, computeOrchestratorHealth, type VerdictStoreEvent,
 } from './verdict-store.service.js';
@@ -364,6 +367,51 @@ describe('VerdictStoreService', () => {
     expect(counts.get('VRD-after-3')).toBe(1);
 
     fs.rmSync(`${auditLogPath}.archived.rotated.jsonl`, { force: true }); // extra file — not covered by the shared afterEach
+  });
+
+  // ---------------------------------------------------------------------------
+  // Phase 6: relay approval-lifecycle entries (remediation.requested/approved/...) alongside
+  // the existing verdict.append handling, so `server` can surface them over SSE.
+  // ---------------------------------------------------------------------------
+
+  test('poll() emits a remediation-status event for an approval-lifecycle entry in the evidence log', async () => {
+    await store.onModuleInit();
+    const writer = new JsonlAuditStore(auditLogPath);
+    const events: VerdictStoreEvent[] = [];
+    const unsubscribe = store.subscribe((e) => events.push(e));
+
+    const action: RemediationAction = { type: 'DeleteResource', resourceKind: 'ClusterRoleBinding', name: 'bad-binding' };
+    await appendApprovalEvent(writer, {
+      type: 'requested', approvalId: 'apr-1', verdictId: 'VRD-1', action,
+      timestamp: '2026-09-09T00:00:00.000Z',
+    });
+
+    await new Promise((r) => setTimeout(r, 150)); // > 1 poll interval (50ms)
+    unsubscribe();
+
+    const remediationEvents = events.filter((e) => e.type === 'remediation-status');
+    expect(remediationEvents).toHaveLength(1);
+    expect(remediationEvents[0]).toEqual({
+      type: 'remediation-status',
+      event: {
+        type: 'requested', approvalId: 'apr-1', verdictId: 'VRD-1', action,
+        timestamp: '2026-09-09T00:00:00.000Z',
+        by: undefined, outcome: undefined, errorMessage: undefined, channel: undefined,
+      },
+    });
+  });
+
+  test('poll() does not emit remediation-status for an ordinary verdict.append entry', async () => {
+    await store.onModuleInit();
+    const writer = new JsonlAuditStore(auditLogPath);
+    const events: VerdictStoreEvent[] = [];
+    const unsubscribe = store.subscribe((e) => events.push(e));
+
+    await appendVerdict(writer, makeVerdict({ id: 'VRD-1' }));
+    await new Promise((r) => setTimeout(r, 150));
+    unsubscribe();
+
+    expect(events.some((e) => e.type === 'remediation-status')).toBe(false);
   });
 });
 

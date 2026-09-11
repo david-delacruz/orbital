@@ -1,0 +1,170 @@
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
+import { Test } from '@nestjs/testing';
+import type { INestApplication } from '@nestjs/common';
+import request from 'supertest';
+import type { Verdict, RemediationAction } from '@orbital/core';
+import { ApplyController } from './apply.controller.js';
+import { VerdictStoreService } from '../verdict-store.service.js';
+
+const remediationAction: RemediationAction = {
+  type: 'DeleteResource', resourceKind: 'ClusterRoleBinding', name: 'bad-binding',
+};
+
+function makeVerdict(id: string, overrides: Partial<Verdict> = {}): Verdict {
+  return {
+    id, severity: 'HIGH', confidence: 0.8, confidenceRationale: 'test',
+    status: 'Open', issuedAt: '2026-09-09T00:00:00.000Z', title: 'test', whatHappened: 'test',
+    timeline: [], evidence: [], checked: [],
+    recommendation: { action: 'none', suggestedManifests: [], blastRadius: 'none', reversibility: 'reversible' },
+    affectedAsset: {}, investigationTrace: { durationSeconds: 1, costEur: 0.01, steps: [] },
+    relatedVerdicts: [],
+    ...overrides,
+  };
+}
+
+describe('ApplyController', () => {
+  let app: INestApplication;
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+  const fakeStore = {
+    getById: (id: string) =>
+      id === 'VRD-1' ? makeVerdict('VRD-1', { remediationAction }) : id === 'VRD-NO-ACTION' ? makeVerdict('VRD-NO-ACTION') : undefined,
+  };
+
+  beforeEach(async () => {
+    process.env.ORBITAL_REMEDIATION_BASE_URL = 'http://remediation-executor.internal';
+    const moduleRef = await Test.createTestingModule({
+      controllers: [ApplyController],
+      providers: [{ provide: VerdictStoreService, useValue: fakeStore }],
+    }).compile();
+    app = moduleRef.createNestApplication();
+    await app.init();
+  });
+
+  afterEach(async () => {
+    await app.close();
+    fetchSpy?.mockRestore();
+  });
+
+  describe('POST /api/verdicts/:id/apply', () => {
+    test('relays a 202 with the upstream approvalId and confirmationCode', async () => {
+      fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ approvalId: 'apr-1', confirmationCode: 'code-1' }), { status: 202 }),
+      );
+
+      const res = await request(app.getHttpServer()).post('/api/verdicts/VRD-1/apply');
+
+      expect(res.status).toBe(202);
+      expect(res.body).toEqual({ approvalId: 'apr-1', confirmationCode: 'code-1' });
+      expect(fetchSpy).toHaveBeenCalledWith(
+        'http://remediation-executor.internal/apply',
+        expect.objectContaining({ method: 'POST' }),
+      );
+      const [, options] = fetchSpy.mock.calls[0] as [string, RequestInit];
+      expect(JSON.parse(options.body as string)).toEqual({ verdict: makeVerdict('VRD-1', { remediationAction }) });
+    });
+
+    test('returns 404 when the verdict does not exist', async () => {
+      const res = await request(app.getHttpServer()).post('/api/verdicts/does-not-exist/apply');
+      expect(res.status).toBe(404);
+    });
+
+    test('returns 400 when the verdict has no remediationAction', async () => {
+      const res = await request(app.getHttpServer()).post('/api/verdicts/VRD-NO-ACTION/apply');
+      expect(res.status).toBe(400);
+    });
+  });
+
+  describe('POST /api/verdicts/:id/apply/respond', () => {
+    test('relays a 200 on approve, proxying the confirmationCode unchanged and NO token/callbackToken field', async () => {
+      fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ accepted: true }), { status: 200 }),
+      );
+
+      const res = await request(app.getHttpServer())
+        .post('/api/verdicts/VRD-1/apply/respond')
+        .send({ approvalId: 'apr-1', outcome: 'approve', by: 'alice', confirmationCode: 'secret-code' });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ accepted: true });
+      const [url, options] = fetchSpy.mock.calls[0] as [string, RequestInit];
+      expect(url).toBe('http://remediation-executor.internal/apply/apr-1/resolve');
+      const proxiedBody = JSON.parse(options.body as string);
+      expect(proxiedBody).toEqual({ outcome: 'approve', by: 'alice', confirmationCode: 'secret-code' });
+      expect(proxiedBody.token).toBeUndefined();
+      expect(proxiedBody.callbackToken).toBeUndefined();
+    });
+
+    test('relays a 200 on reject', async () => {
+      fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ accepted: true }), { status: 200 }),
+      );
+
+      const res = await request(app.getHttpServer())
+        .post('/api/verdicts/VRD-1/apply/respond')
+        .send({ approvalId: 'apr-1', outcome: 'reject', confirmationCode: 'secret-code' });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ accepted: true });
+    });
+
+    test('returns 404 when the verdict does not exist', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/api/verdicts/does-not-exist/apply/respond')
+        .send({ approvalId: 'apr-1', outcome: 'approve', confirmationCode: 'secret-code' });
+      expect(res.status).toBe(404);
+    });
+
+    test('returns 400 when the verdict has no remediationAction', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/api/verdicts/VRD-NO-ACTION/apply/respond')
+        .send({ approvalId: 'apr-1', outcome: 'approve', confirmationCode: 'secret-code' });
+      expect(res.status).toBe(400);
+    });
+
+    test('returns 400 for an invalid outcome', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/api/verdicts/VRD-1/apply/respond')
+        .send({ approvalId: 'apr-1', outcome: 'maybe', confirmationCode: 'secret-code' });
+      expect(res.status).toBe(400);
+    });
+
+    test('returns 400 when confirmationCode is missing, never reaching the proxy fetch', async () => {
+      fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+      const res = await request(app.getHttpServer())
+        .post('/api/verdicts/VRD-1/apply/respond')
+        .send({ approvalId: 'apr-1', outcome: 'approve' });
+
+      expect(res.status).toBe(400);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    test('relays a 409 verbatim when remediation-executor reports already_resolved_or_unknown', async () => {
+      fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ error: 'already_resolved_or_unknown' }), { status: 409 }),
+      );
+
+      const res = await request(app.getHttpServer())
+        .post('/api/verdicts/VRD-1/apply/respond')
+        .send({ approvalId: 'apr-1', outcome: 'approve', confirmationCode: 'secret-code' });
+
+      expect(res.status).toBe(409);
+      expect(res.body).toEqual({ error: 'already_resolved_or_unknown' });
+    });
+
+    test('relays a 403 verbatim when remediation-executor reports an invalid confirmationCode', async () => {
+      fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ error: 'invalid_confirmation_code' }), { status: 403 }),
+      );
+
+      const res = await request(app.getHttpServer())
+        .post('/api/verdicts/VRD-1/apply/respond')
+        .send({ approvalId: 'apr-1', outcome: 'approve', confirmationCode: 'wrong-code' });
+
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ error: 'invalid_confirmation_code' });
+      const [, options] = fetchSpy.mock.calls[0] as [string, RequestInit];
+      expect(JSON.parse(options.body as string).confirmationCode).toBe('wrong-code');
+    });
+  });
+});
