@@ -21,16 +21,14 @@ interface OrchestratorHealth {
   scheduleIntervalMs: number;
 }
 
-/** This session's resolved scope decision: Workloads and Network are the two real, live orbits
- *  (see `docs/screens/orbital-view-fields.md`). Every `orbit-status` payload -- the on-connect
- *  snapshot AND every live SSE event -- is filtered against this before it can reach a live
- *  orbit node; other orbits (e.g. `orbit: 'Orchestrator'`, tagged by
- *  `packages/orchestrator/src/run.ts`'s budget-exhausted path) must never mislabel these nodes. */
-const LIVE_ORBIT_NAMES = ['Workloads', 'Network', 'Identity'] as const;
-
-/** The orbit the design shows as a permanently dim/dashed node -- not built in v1. Purely
- *  decorative label, matching docs/screens/design-canvas-export/Main.dc.html verbatim. */
-const UNBUILT_ORBITS = ['Posture'] as const;
+/** This session's resolved scope decision: Workloads, Network, Identity, and Posture are the
+ *  four real, live orbits (see `docs/screens/orbital-view-fields.md`) -- Posture was the last
+ *  unbuilt orbit, and v1.1 is now feature-complete across all 4 planned orbits. Every
+ *  `orbit-status` payload -- the on-connect snapshot AND every live SSE event -- is filtered
+ *  against this before it can reach a live orbit node; other orbits (e.g. `orbit:
+ *  'Orchestrator'`, tagged by `packages/orchestrator/src/run.ts`'s budget-exhausted path) must
+ *  never mislabel these nodes. */
+const LIVE_ORBIT_NAMES = ['Workloads', 'Network', 'Identity', 'Posture'] as const;
 
 /** Per-orbit target for the core-to-node flow-line/glow effect, keyed by orbit name -- mirrors
  *  each orbit node's own SVG position (see the `translate(...)` on each `renderLiveOrbitNode`
@@ -40,6 +38,7 @@ const FLOW_TARGETS: Record<(typeof LIVE_ORBIT_NAMES)[number], { x: number; y: nu
   Workloads: { x: 551, y: 238, glowX: 424, glowY: 326 },
   Network: { x: 400, y: 560, glowX: 400, glowY: 374 },
   Identity: { x: 246, y: 200, glowX: 352, glowY: 302 },
+  Posture: { x: 400, y: 470, glowX: 400, glowY: 350 },
 };
 
 /** "current findings" for this panel means unresolved verdicts only -- Resolved/Dismissed/
@@ -528,21 +527,12 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
               orbitStatuses['Identity'],
               clickableVerdictFor('Identity'),
             )}
-
-            {/* Unbuilt orbits */}
-            <g transform="translate(608 505)" className="ov-orbit-node ov-orbit-node--unbuilt">
-              <circle r="22" fill="#080b12" stroke="#243049" strokeWidth="1" strokeDasharray="3 4" />
-              <svg x="-10" y="-10" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#3b4a66" strokeWidth="1.6">
-                <path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" />
-                <path d="M9 12l2 2 4-4" />
-              </svg>
-              <text x="34" y="0" fontFamily="Space Grotesk, Arial, sans-serif" fontSize="13" fill="#9fb3c8">
-                {UNBUILT_ORBITS[0]}
-              </text>
-              <text x="34" y="15" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="10" fill="#7f8ba0">
-                not built · after v1
-              </text>
-            </g>
+            {renderLiveOrbitNode(
+              'Posture',
+              'translate(608 505)',
+              orbitStatuses['Posture'],
+              clickableVerdictFor('Posture'),
+            )}
 
             {/* Orchestrator badge */}
             {orchestratorHealth?.degraded ? (
@@ -598,10 +588,6 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
                 </svg>
                 <div className="ov-empty-state__headline">Nothing needs your attention</div>
                 <div className="verdicts-panel__header ov-empty-state__body">no open findings</div>
-                <div className="ov-empty-state__coverage-note mono">
-                  Posture is not built yet — a clean result across the other 3 orbits does
-                  not mean the cluster is clean.
-                </div>
               </div>
             </div>
           ) : (

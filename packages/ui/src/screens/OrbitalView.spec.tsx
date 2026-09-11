@@ -124,8 +124,8 @@ describe('OrbitalView', () => {
     const source = MockEventSource.instances[0];
 
     // A real verdict is present, so the right rail renders the verdicts list (not the empty
-    // state), leaving 'no open findings' unambiguous to the three orbit nodes' own default text.
-    await waitFor(() => expect(screen.getAllByText('no open findings')).toHaveLength(3));
+    // state), leaving 'no open findings' unambiguous to the four orbit nodes' own default text.
+    await waitFor(() => expect(screen.getAllByText('no open findings')).toHaveLength(4));
 
     act(() => {
       source.emit('orbit-status', {
@@ -138,8 +138,8 @@ describe('OrbitalView', () => {
     await waitFor(() => {
       expect(screen.getByText('suspicious egress detected')).toBeDefined();
     });
-    // Workloads and Identity must remain at their clear default -- exactly two left.
-    expect(screen.getAllByText('no open findings')).toHaveLength(2);
+    // Workloads, Identity, and Posture must remain at their clear default -- exactly three left.
+    expect(screen.getAllByText('no open findings')).toHaveLength(3);
     expect(screen.getAllByText('Workloads').length).toBeGreaterThan(0);
     expect(screen.getByText('Network')).toBeDefined();
   });
@@ -169,8 +169,9 @@ describe('OrbitalView', () => {
     await waitFor(() => {
       expect(screen.getByText('port-scan detected')).toBeDefined();
     });
-    // Workloads (explicitly clear) and Identity (default clear) are both still 'no open findings'.
-    expect(screen.getAllByText('no open findings')).toHaveLength(2);
+    // Workloads (explicitly clear), Identity (default clear), and Posture (default clear) are
+    // all still 'no open findings'.
+    expect(screen.getAllByText('no open findings')).toHaveLength(3);
     expect(screen.getAllByText('Workloads').length).toBeGreaterThan(0);
     expect(screen.getByText('Network')).toBeDefined();
   });
@@ -184,8 +185,8 @@ describe('OrbitalView', () => {
     await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
     const source = MockEventSource.instances[0];
 
-    // All 3 live orbits start clear.
-    await waitFor(() => expect(screen.getAllByText('no open findings')).toHaveLength(3));
+    // All 4 live orbits start clear.
+    await waitFor(() => expect(screen.getAllByText('no open findings')).toHaveLength(4));
 
     act(() => {
       source.emit('orbit-status', {
@@ -198,13 +199,44 @@ describe('OrbitalView', () => {
     await waitFor(() => {
       expect(screen.getByText('anomalous privilege escalation')).toBeDefined();
     });
-    // Workloads and Network must remain at their clear default -- exactly two left.
-    expect(screen.getAllByText('no open findings')).toHaveLength(2);
+    // Workloads, Network, and Posture must remain at their clear default -- exactly three left.
+    expect(screen.getAllByText('no open findings')).toHaveLength(3);
     expect(screen.getAllByText('Workloads').length).toBeGreaterThan(0);
     expect(screen.getByText('Network')).toBeDefined();
   });
 
-  test('all three live nodes render simultaneously with independent clear/finding visuals when all three emit distinct statuses', async () => {
+  test('a Posture orbit-status event updates only the Posture node, leaving Workloads/Network/Identity untouched', async () => {
+    const open = makeVerdict({ id: 'VRD-1', status: 'Open', title: 'a real open verdict' });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([open]);
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    // All 4 live orbits start clear.
+    await waitFor(() => expect(screen.getAllByText('no open findings')).toHaveLength(4));
+
+    act(() => {
+      source.emit('orbit-status', {
+        orbitName: 'Posture',
+        status: 'has-finding',
+        findingSummary: 'privileged pod detected',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('privileged pod detected')).toBeDefined();
+    });
+    // Workloads, Network, and Identity must remain at their clear default -- exactly three left.
+    expect(screen.getAllByText('no open findings')).toHaveLength(3);
+    expect(screen.getAllByText('Workloads').length).toBeGreaterThan(0);
+    expect(screen.getByText('Network')).toBeDefined();
+    expect(screen.getByText('Identity')).toBeDefined();
+    expect(screen.getByText('Posture')).toBeDefined();
+  });
+
+  test('all four live nodes render simultaneously with independent clear/finding visuals when all 4 emit distinct statuses', async () => {
     const open = makeVerdict({ id: 'VRD-1', status: 'Open', title: 'a real open verdict' });
     vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([open]);
 
@@ -221,16 +253,33 @@ describe('OrbitalView', () => {
         status: 'has-finding',
         findingSummary: 'impossible travel login',
       });
+      source.emit('orbit-status', {
+        orbitName: 'Posture',
+        status: 'has-finding',
+        findingSummary: 'privileged pod detected',
+      });
     });
 
     await waitFor(() => {
       expect(screen.getByText('port-scan detected')).toBeDefined();
     });
     expect(screen.getByText('impossible travel login')).toBeDefined();
+    expect(screen.getByText('privileged pod detected')).toBeDefined();
     // Workloads is the only one still clear -- unique text now.
     expect(screen.getByText('no open findings')).toBeDefined();
     expect(screen.getAllByText('Workloads').length).toBeGreaterThan(0);
     expect(screen.getByText('Network')).toBeDefined();
+    expect(screen.getByText('Identity')).toBeDefined();
+    expect(screen.getByText('Posture')).toBeDefined();
+  });
+
+  test('Regression: the rendered DOM contains zero unbuilt-orbit nodes now that Posture is live', async () => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+
+    const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(screen.getByText('Nothing needs your attention')).toBeDefined());
+    expect(container.querySelectorAll('.ov-orbit-node--unbuilt')).toHaveLength(0);
   });
 
   test('when only Network has a finding, the aggregate hasFinding drives the orchestrator badge and exactly one flow line targets the Network node', async () => {
