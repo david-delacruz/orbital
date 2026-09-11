@@ -7,11 +7,13 @@ export interface StubServerHandle {
 }
 
 /**
- * A candidate id matches a rule when its `present` key's quoted name appears in the
- * requesting investigation's own clusterData JSON, AND (if `absent` is set) that other key's
- * quoted name does NOT appear. The `absent` clause exists only for entries whose `present` key
- * is no longer exclusive to that one incident once a newer incident's investigation fetches a
- * superset of the same tools — see cluster-admin-sa's entry below for the concrete case.
+ * A candidate id matches a rule when its `present` key is a GENUINE top-level key of the
+ * requesting investigation's own parsed clusterData object, AND (if `absent` is set) that other
+ * key is NOT a top-level key. Never a substring search over serialized JSON — see
+ * keyRuleMatches's own doc comment for why that failure mode was live-cluster-reproduced. The
+ * `absent` clause exists only for entries whose `present` key is no longer exclusive to that one
+ * incident once a newer incident's investigation fetches a superset of the same tools — see
+ * cluster-admin-sa's entry below for the concrete case.
  */
 interface KeyRule {
   present: string;
@@ -52,12 +54,42 @@ const DISAMBIGUATING_KEY: Record<string, string | KeyRule | null> = {
   'excessive-permission-binding': 'roles',
 };
 
-function keyRuleMatches(rule: string | KeyRule | null, content: string): boolean {
+/**
+ * Parses the clusterData object out of a triage request's last message content so
+ * disambiguation can check its GENUINE top-level keys, mirroring byo-verdict-stub.ts's own
+ * "parse from the first '{' onward, then read a structural field" discipline (see that file's
+ * selectIncidentId doc comment). Real triage requests (buildTriagePrompt, P2.6 step 4) prefix
+ * the JSON with a fixed "## Cluster-provided data ..." header; the eval harness's own unit
+ * specs send pure JSON with no header — both are handled by starting the parse at the first
+ * '{'. Returns undefined (never throws) on anything unparsable, so a malformed/absent body
+ * degrades to "no top-level keys known" rather than crashing the stub.
+ */
+function parseClusterData(content: string): Record<string, unknown> | undefined {
+  const jsonStart = content.indexOf('{');
+  if (jsonStart === -1) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(content.slice(jsonStart));
+    return parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Checks presence/absence against the GENUINE top-level keys of the parsed clusterData object
+ * — never a substring search over its serialized JSON. A substring search over the whole blob
+ * false-matches nested, unrelated data: a real cluster's list_cluster_roles returns ~71
+ * built-in ClusterRoles, several of whose PolicyRule.resources arrays contain the literal
+ * string "deployments" nested many levels deep — which a substring search on
+ * `"deployments"` would wrongly treat as if `deployments` were itself a top-level clusterData
+ * key (reproduced deterministically on 2 independent live kind clusters — REM-FIX #4).
+ */
+function keyRuleMatches(rule: string | KeyRule | null, clusterDataKeys: ReadonlySet<string>): boolean {
   if (rule == null) return false;
   const presentKey = typeof rule === 'string' ? rule : rule.present;
-  if (!content.includes(`"${presentKey}"`)) return false;
+  if (!clusterDataKeys.has(presentKey)) return false;
   const absentKey = typeof rule === 'string' ? undefined : rule.absent;
-  if (absentKey != null && content.includes(`"${absentKey}"`)) return false;
+  if (absentKey != null && clusterDataKeys.has(absentKey)) return false;
   return true;
 }
 
@@ -78,7 +110,9 @@ function keyRuleMatches(rule: string | KeyRule | null, content: string): boolean
 function selectIncidentId(lastContent: string, responseIds: string[]): string | undefined {
   const candidates = responseIds.filter((id) => lastContent.includes(id));
   if (candidates.length <= 1) return candidates[0];
-  const withKey = candidates.find((id) => keyRuleMatches(DISAMBIGUATING_KEY[id], lastContent));
+  const clusterData = parseClusterData(lastContent);
+  const clusterDataKeys = new Set(clusterData ? Object.keys(clusterData) : []);
+  const withKey = candidates.find((id) => keyRuleMatches(DISAMBIGUATING_KEY[id], clusterDataKeys));
   if (withKey) return withKey;
   return candidates.find((id) => DISAMBIGUATING_KEY[id] === null);
 }

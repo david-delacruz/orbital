@@ -115,6 +115,57 @@ describe('local triage stub server', () => {
     expect(parsedContent.subject.incidentId).toBe('excessive-permission-binding');
   });
 
+  test('does not let crash-loop-new-image\'s "deployments" disambiguating key substring-match against a real built-in ClusterRole\'s nested PolicyRule.resources array, stealing excessive-permission-binding\'s own response', async () => {
+    // Reproduces the SECOND live-kind-cluster bug (REM-FIX #4): on a real cluster,
+    // list_cluster_roles (called by investigateExcessivePermissionBinding) returns ~71 real
+    // built-in ClusterRoles, several of which (e.g. system:controller:deployment-controller)
+    // have PolicyRule.resources arrays containing the literal string "deployments" — the exact
+    // string crash-loop-new-image's DISAMBIGUATING_KEY is keyed on. A substring search over the
+    // whole serialized clusterData blob (rather than a genuine top-level-key check) false-matches
+    // crash-loop-new-image's rule against excessive-permission-binding's own request, BEFORE
+    // excessive-permission-binding's own correct rule ('roles') is ever reached in candidate
+    // order.
+    const stub = await startLocalTriageStub({
+      'crash-loop-new-image': CRASH_LOOP_RESPONSE,
+      'excessive-permission-binding': EXCESSIVE_PERMISSION_RESPONSE,
+    });
+    close = stub.close;
+
+    const clusterData = {
+      pods: {
+        pods: [
+          { name: 'checkout-7d9', labels: { app: 'checkout', 'orbital.dev/incident-id': 'crash-loop-new-image' } },
+          { name: 'overbroad-role-user', labels: { app: 'overbroad-role-user', 'orbital.dev/incident-id': 'excessive-permission-binding' } },
+        ],
+      },
+      roleBindings: { roleBindings: [{ name: 'overbroad-role-binding' }] },
+      clusterRoleBindings: { clusterRoleBindings: [] },
+      roles: { roles: [{ name: 'everything-role', rules: [{ apiGroups: ['*'], resources: ['*'], verbs: ['*'] }] }] },
+      // Real built-in ClusterRole shape (as returned by a live cluster's list_cluster_roles,
+      // ~71 entries) — its PolicyRule.resources array contains "deployments" as a substring
+      // within a larger real-shaped rule, NOT as a top-level clusterData key.
+      clusterRoles: {
+        clusterRoles: [
+          {
+            name: 'system:controller:deployment-controller',
+            rules: [
+              { apiGroups: ['apps', 'extensions'], resources: ['deployments', 'deployments/status', 'deployments/finalizers'], verbs: ['get', 'list', 'watch', 'update'] },
+            ],
+          },
+        ],
+      },
+    };
+    const res = await fetch(`${stub.url}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'stub-model', messages: [{ role: 'system', content: 'preamble' }, { role: 'user', content: JSON.stringify(clusterData) }] }),
+    });
+    const body = await res.json();
+    const parsedContent = JSON.parse(body.choices[0].message.content);
+    expect(parsedContent.summary).toContain('everything-role');
+    expect(parsedContent.subject.incidentId).toBe('excessive-permission-binding');
+  });
+
   test('binds to an explicit port when opts.port is provided (needed for the in-cluster stub Deployment, which must listen on a fixed, known port)', async () => {
     const requestedPort = 41823;
     const stub = await startLocalTriageStub({ 'crash-loop-new-image': CRASH_LOOP_RESPONSE }, { port: requestedPort });
