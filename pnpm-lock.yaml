@@ -168,6 +168,9 @@ importers:
       '@orbital/orbit-network':
         specifier: workspace:*
         version: link:../orbit-network
+      '@orbital/orbit-posture':
+        specifier: workspace:*
+        version: link:../orbit-posture
       '@orbital/orbit-workloads':
         specifier: workspace:*
         version: link:../orbit-workloads

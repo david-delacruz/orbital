@@ -3,6 +3,7 @@ import { PolicyArtifactSchema, type PolicyArtifact } from '@orbital/core';
 import { WORKLOADS_POLICY } from '@orbital/orbit-workloads';
 import { NETWORK_POLICY } from '@orbital/orbit-network';
 import { IDENTITY_POLICY } from '@orbital/orbit-identity';
+import { POSTURE_POLICY } from '@orbital/orbit-posture';
 
 /** Reads the ConfigMap-mounted, values.yaml-derived policy.json (Durable Decision 5). An
  *  unset path, a missing file, or an empty `{}` (the chart's own "unconfigured" default) all
@@ -57,6 +58,25 @@ export function loadIdentityPolicyArtifact(policyPath: string | undefined): Poli
   }
   const parsed = JSON.parse(raw) as Record<string, unknown>;
   if (Object.keys(parsed).length === 0) return IDENTITY_POLICY;
+  // Validate at the load boundary — see PolicyArtifactSchema's doc comment for why an
+  // unchecked cast here is a silent, fail-closed-forever security bug, not just a type gap.
+  return PolicyArtifactSchema.parse(parsed) as PolicyArtifact;
+}
+
+/** Phase 3 (posture orbit): identical body to loadIdentityPolicyArtifact() above, but falling
+ *  back to POSTURE_POLICY instead of IDENTITY_POLICY. A 4th copy-paste, matching the
+ *  already-established 3-copy pattern -- not a new convention. */
+export function loadPosturePolicyArtifact(policyPath: string | undefined): PolicyArtifact {
+  if (!policyPath) return POSTURE_POLICY;
+  let raw: string;
+  try {
+    raw = fs.readFileSync(policyPath, 'utf8');
+  } catch (err) {
+    console.warn(`[orchestrator] posture policy file "${policyPath}" not readable, falling back to POSTURE_POLICY:`, err);
+    return POSTURE_POLICY;
+  }
+  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  if (Object.keys(parsed).length === 0) return POSTURE_POLICY;
   // Validate at the load boundary — see PolicyArtifactSchema's doc comment for why an
   // unchecked cast here is a silent, fail-closed-forever security bug, not just a type gap.
   return PolicyArtifactSchema.parse(parsed) as PolicyArtifact;

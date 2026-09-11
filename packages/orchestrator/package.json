@@ -18,6 +18,7 @@
     "@orbital/core": "workspace:*",
     "@orbital/orbit-identity": "workspace:*",
     "@orbital/orbit-network": "workspace:*",
+    "@orbital/orbit-posture": "workspace:*",
     "@orbital/orbit-workloads": "workspace:*"
   },
   "devDependencies": {}

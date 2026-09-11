@@ -16,15 +16,24 @@ import {
   createListClusterRoleBindingsTool as createIdentityListClusterRoleBindingsTool,
   createListRolesTool, createListClusterRolesTool, runIdentityInvestigation,
 } from '@orbital/orbit-identity';
+import {
+  createKubeClients as createPostureKubeClients, createPostureTrustedRegistry,
+  createListPodsTool as createPostureListPodsTool, createListRoleBindingsTool as createPostureListRoleBindingsTool,
+  createListRolesTool as createPostureListRolesTool, createListClusterRolesTool as createPostureListClusterRolesTool,
+  createListNetworkPoliciesTool as createPostureListNetworkPoliciesTool, runPostureInvestigation,
+} from '@orbital/orbit-posture';
 // Imported directly from their source modules (not via './index.js') so unit tests can
 // vi.spyOn(runModule, 'triggerRun') / vi.spyOn(schedulerModule, 'startScheduler') and have the
 // spy actually observed by the code below -- re-export bindings through a barrel file are not
 // reliably interceptable the same way (see scheduler.spec.ts for the same direct-import pattern).
 import { triggerRun, type RunConfig } from './run.js';
 import { startScheduler, type SchedulerHandle } from './scheduler.js';
-import { loadPolicyArtifact, loadNetworkPolicyArtifact, loadIdentityPolicyArtifact, optionalNumericEnv } from './load-config.js';
+import {
+  loadPolicyArtifact, loadNetworkPolicyArtifact, loadIdentityPolicyArtifact, loadPosturePolicyArtifact,
+  optionalNumericEnv,
+} from './load-config.js';
 import { touchHeartbeat, DEFAULT_HEARTBEAT_PATH } from './heartbeat.js';
-import { NETWORK_ORBIT, IDENTITY_ORBIT } from './orbit-registry.js';
+import { NETWORK_ORBIT, IDENTITY_ORBIT, POSTURE_ORBIT } from './orbit-registry.js';
 
 const DAY_MS = 1000 * 60 * 60 * 24;
 const HOUR_MS = 1000 * 60 * 60;
@@ -71,6 +80,23 @@ function buildIdentityRegistry() {
     [
       createIdentityListPodsTool(core), createIdentityListRoleBindingsTool(rbac),
       createIdentityListClusterRoleBindingsTool(rbac), createListRolesTool(rbac), createListClusterRolesTool(rbac),
+    ],
+    policy,
+  );
+}
+
+/** Phase 3 (posture orbit): mirrors buildIdentityRegistry() above for the posture orbit's own
+ *  kube clients/tools/policy. `ORBITAL_POSTURE_POLICY_PATH` falls back to
+ *  @orbital/orbit-posture's POSTURE_POLICY when unset, mirroring ORBITAL_IDENTITY_POLICY_PATH's
+ *  existing fallback-to-IDENTITY_POLICY behavior exactly (see loadPosturePolicyArtifact()). */
+function buildPostureRegistry() {
+  const { core, rbac, networking } = createPostureKubeClients();
+  const policy = loadPosturePolicyArtifact(process.env.ORBITAL_POSTURE_POLICY_PATH);
+  return createPostureTrustedRegistry(
+    [
+      createPostureListPodsTool(core), createPostureListRoleBindingsTool(rbac),
+      createPostureListRolesTool(rbac), createPostureListClusterRolesTool(rbac),
+      createPostureListNetworkPoliciesTool(networking),
     ],
     policy,
   );
@@ -128,6 +154,11 @@ async function main(): Promise<void> {
     registry: buildIdentityRegistry(),
     orbit: { ...IDENTITY_ORBIT, runInvestigation: runIdentityInvestigation },
   };
+  const postureRunConfig: RunConfig = {
+    ...sharedRunConfigFields,
+    registry: buildPostureRegistry(),
+    orbit: { ...POSTURE_ORBIT, runInvestigation: runPostureInvestigation },
+  };
 
   const intervalMs = optionalNumericEnv('ORBITAL_SCHEDULE_INTERVAL_MS', 60_000);
   const retentionMaxAgeDays = optionalNumericEnv('ORBITAL_RETENTION_MAX_AGE_DAYS', 0);
@@ -143,17 +174,17 @@ async function main(): Promise<void> {
   // REM-FIX HIGH (network-orbit REM-FIX finding 2): maxUsdPerRun is enforced by a brand-new
   // BudgetGate constructed independently inside every triggerRun() call (see run.ts) -- each
   // orbit enforces the SAME configured cap on its own, so real worst-case combined spend per
-  // interval window is up to 2x a single orbit's cap once a second orbit is active. This does not
+  // interval window is up to 4x a single orbit's cap now that 4 orbits are active. This does not
   // silently change the cap's semantics (each orbit's own per-run cap is unchanged); it only makes
   // the real, combined exposure visible to whoever configures ORBITAL_MAX_USD_PER_RUN.
   if (sharedRunConfigFields.maxUsdPerRun !== undefined) {
     console.log(
       `[orchestrator] cost cap: ${sharedRunConfigFields.maxUsdPerRun} USD per orbit per run, ` +
-      `${3 * sharedRunConfigFields.maxUsdPerRun} USD worst-case combined across 3 active orbits`,
+      `${4 * sharedRunConfigFields.maxUsdPerRun} USD worst-case combined across 4 active orbits`,
     );
   }
   console.log(`[orchestrator] starting scheduler: namespace=${namespace} intervalMs=${intervalMs} retentionMaxAgeDays=${retentionMaxAgeDays || 'disabled'}`);
-  // Three independent orbits, fanned out as three independent runInitialAndSchedule() loops in
+  // Four independent orbits, fanned out as four independent runInitialAndSchedule() loops in
   // this one process/pod (Durable Decision: OPEN-1 Option C -- same pod/process, same
   // ServiceAccount, extended Role; no new Deployment). All loops share the same
   // heartbeatPath/retention: safe,
@@ -169,23 +200,25 @@ async function main(): Promise<void> {
   // `store`) internally chains every append() onto a private per-instance mutex, serializing
   // writes regardless of caller order. No orbit's initial run needs to wait for another's to
   // settle before starting its own scheduler loop, and running them via startOrbits()'s
-  // Promise.allSettled() means an operator sees all three orbits' progress logs interleaved
+  // Promise.allSettled() means an operator sees all four orbits' progress logs interleaved
   // instead of one long silent gap while the first (potentially slow, on a large cluster)
   // orbit's initial run is still in flight.
   const sharedSweepState = { lastSweepAt: 0 };
   console.log('[orchestrator] starting workloads orbit initial run + scheduler loop');
   console.log('[orchestrator] starting network orbit initial run + scheduler loop');
   console.log('[orchestrator] starting identity orbit initial run + scheduler loop');
-  const { workloadsHandle, networkHandle, identityHandle } = await startOrbits(
+  console.log('[orchestrator] starting posture orbit initial run + scheduler loop');
+  const { workloadsHandle, networkHandle, identityHandle, postureHandle } = await startOrbits(
     runInitialAndSchedule(intervalMs, workloadsRunConfig, undefined, retention, sharedSweepState),
     runInitialAndSchedule(intervalMs, networkRunConfig, undefined, retention, sharedSweepState),
     runInitialAndSchedule(intervalMs, identityRunConfig, undefined, retention, sharedSweepState),
+    runInitialAndSchedule(intervalMs, postureRunConfig, undefined, retention, sharedSweepState),
   );
-  exitIfAllOrbitsFailed(workloadsHandle, networkHandle, identityHandle);
+  exitIfAllOrbitsFailed(workloadsHandle, networkHandle, identityHandle, postureHandle);
 
   const shutdown = (signal: string): void => {
     console.log(`[orchestrator] received ${signal}, stopping scheduler`);
-    stopSchedulers(workloadsHandle, networkHandle, identityHandle);
+    stopSchedulers(workloadsHandle, networkHandle, identityHandle, postureHandle);
     process.exit(0);
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));
@@ -224,8 +257,8 @@ export async function runInitialAndSchedule(
   // REM-FIX HIGH (network-orbit REM-FIX finding 1): optional, externally-owned retention-sweep
   // throttle state, forwarded straight through to startScheduler(). Additive -- omitted by every
   // existing single-orbit call site, which keeps getting a fresh per-call sweepState from
-  // startScheduler()'s own default. main() below passes ONE shared sweepState into both of its
-  // runInitialAndSchedule() calls so the two orbit loops throttle their retention sweep together
+  // startScheduler()'s own default. main() below passes ONE shared sweepState into all of its
+  // runInitialAndSchedule() calls so all four orbit loops throttle their retention sweep together
   // against the one shared evidence log, instead of each independently halving the real sweep
   // interval.
   sweepState?: Parameters<typeof startScheduler>[4],
@@ -238,14 +271,14 @@ export async function runInitialAndSchedule(
 /**
  * REM-FIX MEDIUM (re-hunt after REM-FIX #1, commit 51d55cf): runs all orbit-startup
  * runInitialAndSchedule() calls with fail isolation (extended from 2 to 3 orbits by Phase 3's
- * identity orbit wiring). A plain `Promise.all()` (what REM-FIX #1 introduced) has no
- * fail-isolation between the calls -- if any genuinely rejects, `Promise.all()`'s fail-fast
- * behavior propagates straight to main()'s own `.catch(() => process.exit(1))`, killing the
- * ENTIRE process, including any OTHER orbit's scheduler loop that may have already started
- * successfully and is running fine. `Promise.allSettled()` waits for all to settle and never
- * rejects itself; each settlement is inspected individually so one orbit's failure is logged
- * (naming which orbit failed) without ever preventing another orbit's already-resolved handle
- * from being returned and used.
+ * identity orbit wiring, and from 3 to 4 orbits by Phase 3's posture orbit wiring). A plain
+ * `Promise.all()` (what REM-FIX #1 introduced) has no fail-isolation between the calls -- if any
+ * genuinely rejects, `Promise.all()`'s fail-fast behavior propagates straight to main()'s own
+ * `.catch(() => process.exit(1))`, killing the ENTIRE process, including any OTHER orbit's
+ * scheduler loop that may have already started successfully and is running fine.
+ * `Promise.allSettled()` waits for all to settle and never rejects itself; each settlement is
+ * inspected individually so one orbit's failure is logged (naming which orbit failed) without
+ * ever preventing another orbit's already-resolved handle from being returned and used.
  *
  * Currently unreachable in practice (touchHeartbeat() never throws, triggerRun() has an inline
  * .catch()), but this keeps the invariant enforced and unit-tested for when that changes.
@@ -256,13 +289,15 @@ export async function startOrbits(
   workloadsPromise: Promise<SchedulerHandle>,
   networkPromise: Promise<SchedulerHandle>,
   identityPromise: Promise<SchedulerHandle>,
+  posturePromise: Promise<SchedulerHandle>,
 ): Promise<{
   workloadsHandle: SchedulerHandle | undefined;
   networkHandle: SchedulerHandle | undefined;
   identityHandle: SchedulerHandle | undefined;
+  postureHandle: SchedulerHandle | undefined;
 }> {
-  const [workloadsResult, networkResult, identityResult] = await Promise.allSettled([
-    workloadsPromise, networkPromise, identityPromise,
+  const [workloadsResult, networkResult, identityResult, postureResult] = await Promise.allSettled([
+    workloadsPromise, networkPromise, identityPromise, posturePromise,
   ]);
 
   if (workloadsResult.status === 'rejected') {
@@ -274,34 +309,39 @@ export async function startOrbits(
   if (identityResult.status === 'rejected') {
     console.error('[orchestrator] identity orbit failed to start:', identityResult.reason);
   }
+  if (postureResult.status === 'rejected') {
+    console.error('[orchestrator] posture orbit failed to start:', postureResult.reason);
+  }
 
   return {
     workloadsHandle: workloadsResult.status === 'fulfilled' ? workloadsResult.value : undefined,
     networkHandle: networkResult.status === 'fulfilled' ? networkResult.value : undefined,
     identityHandle: identityResult.status === 'fulfilled' ? identityResult.value : undefined,
+    postureHandle: postureResult.status === 'fulfilled' ? postureResult.value : undefined,
   };
 }
 
 /**
  * REM-FIX CRITICAL (3rd re-hunt, correlated all-orbits-fail blind spot; extended from 2 to 3
- * orbits by Phase 3's identity orbit wiring): startOrbits() isolates failure between the orbit
- * loops -- a single rejecting call never tears down another, already-started orbit's handle (see
- * startOrbits()'s own doc comment). But all of main()'s runInitialAndSchedule() calls share the
- * SAME default heartbeatPath (each passes `heartbeatPath: undefined`, falling through to the same
+ * orbits by Phase 3's identity orbit wiring, and from 3 to 4 orbits by Phase 3's posture orbit
+ * wiring): startOrbits() isolates failure between the orbit loops -- a single rejecting call
+ * never tears down another, already-started orbit's handle (see startOrbits()'s own doc
+ * comment). But all of main()'s runInitialAndSchedule() calls share the SAME default
+ * heartbeatPath (each passes `heartbeatPath: undefined`, falling through to the same
  * ORBITAL_HEARTBEAT_PATH/DEFAULT_HEARTBEAT_PATH), so a single underlying cause -- e.g. a
  * filesystem failure on that shared path -- is a plausible correlated cause that can make ALL
  * runInitialAndSchedule() promises reject simultaneously, not just one. If that happens,
  * startOrbits() returns { workloadsHandle: undefined, networkHandle: undefined, identityHandle:
- * undefined }: without this check, main() would log error lines for each and then proceed past
- * that point to register signal handlers and return normally -- the process stays alive
- * indefinitely (the Prometheus /metrics listener keeps the event loop alive) doing ZERO orbit
- * work, with no immediate crash to trigger a faster pod restart. Detection would then depend
- * entirely on the heartbeat going stale and the Kubernetes liveness probe eventually restarting
- * the pod -- real, but much slower than a direct signal.
+ * undefined, postureHandle: undefined }: without this check, main() would log error lines for
+ * each and then proceed past that point to register signal handlers and return normally -- the
+ * process stays alive indefinitely (the Prometheus /metrics listener keeps the event loop alive)
+ * doing ZERO orbit work, with no immediate crash to trigger a faster pod restart. Detection would
+ * then depend entirely on the heartbeat going stale and the Kubernetes liveness probe eventually
+ * restarting the pod -- real, but much slower than a direct signal.
  *
  * This intentionally does NOT change the "some succeed, some fail" case -- a partial start (any
  * handle defined) keeps running exactly as startOrbits() already handles it; this check fires
- * only when ALL THREE handles are undefined (a 2-of-3 failure must NOT exit). Extracted as its
+ * only when ALL FOUR handles are undefined (a 3-of-4 failure must NOT exit). Extracted as its
  * own exported function so this all-or-nothing exit condition has a direct unit test (main()'s
  * own body stays untestable in isolation, per this file's existing header caveat).
  */
@@ -309,10 +349,14 @@ export function exitIfAllOrbitsFailed(
   workloadsHandle: SchedulerHandle | undefined,
   networkHandle: SchedulerHandle | undefined,
   identityHandle: SchedulerHandle | undefined,
+  postureHandle: SchedulerHandle | undefined,
 ): void {
-  if (workloadsHandle === undefined && networkHandle === undefined && identityHandle === undefined) {
+  if (
+    workloadsHandle === undefined && networkHandle === undefined &&
+    identityHandle === undefined && postureHandle === undefined
+  ) {
     console.error(
-      '[orchestrator] FATAL: all workloads, network, and identity orbits failed to start -- no scheduler is running, exiting',
+      '[orchestrator] FATAL: all workloads, network, identity, and posture orbits failed to start -- no scheduler is running, exiting',
     );
     process.exit(1);
   }
@@ -320,11 +364,12 @@ export function exitIfAllOrbitsFailed(
 
 /**
  * REM-FIX MEDIUM (network-orbit REM-FIX finding 4): stops all orbit schedulers with isolation
- * (extended from 2 to 3 orbits by Phase 3's identity orbit wiring) -- a throw from any handle's
- * stop() must not prevent the others' stop() from being called. stop() is just clearInterval()
- * today and cannot throw, but this stays latent-safe if stop() is ever extended. Extracted as
- * its own exported function so this isolation property has a direct unit test (main()'s own
- * body stays untestable in isolation, per this file's existing caveat).
+ * (extended from 2 to 3 orbits by Phase 3's identity orbit wiring, and from 3 to 4 orbits by
+ * Phase 3's posture orbit wiring) -- a throw from any handle's stop() must not prevent the
+ * others' stop() from being called. stop() is just clearInterval() today and cannot throw, but
+ * this stays latent-safe if stop() is ever extended. Extracted as its own exported function so
+ * this isolation property has a direct unit test (main()'s own body stays untestable in
+ * isolation, per this file's existing caveat).
  *
  * Any handle may be `undefined` if startOrbits() above already logged that orbit's startup
  * failure and never produced a handle to stop.
@@ -333,6 +378,7 @@ export function stopSchedulers(
   workloadsHandle: SchedulerHandle | undefined,
   networkHandle: SchedulerHandle | undefined,
   identityHandle: SchedulerHandle | undefined,
+  postureHandle: SchedulerHandle | undefined,
 ): void {
   try {
     workloadsHandle?.stop();
@@ -348,6 +394,12 @@ export function stopSchedulers(
         identityHandle?.stop();
       } catch (err) {
         console.error('[orchestrator] identity scheduler stop() failed:', err);
+      } finally {
+        try {
+          postureHandle?.stop();
+        } catch (err) {
+          console.error('[orchestrator] posture scheduler stop() failed:', err);
+        }
       }
     }
   }
