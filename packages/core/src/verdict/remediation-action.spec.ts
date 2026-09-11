@@ -44,4 +44,23 @@ describe('RemediationActionSchema', () => {
   test('RemediationResourceKindSchema has exactly the 2 documented kinds', () => {
     expect(RemediationResourceKindSchema.options).toEqual(['RoleBinding', 'ClusterRoleBinding']);
   });
+
+  test('rejects a RoleBinding action missing a namespace', () => {
+    const action = {
+      type: 'DeleteResource',
+      resourceKind: 'RoleBinding',
+      name: 'grant-admin',
+    };
+    expect(() => RemediationActionSchema.parse(action)).toThrow();
+  });
+
+  test('rejects a ClusterRoleBinding action that carries a namespace', () => {
+    const action = {
+      type: 'DeleteResource',
+      resourceKind: 'ClusterRoleBinding',
+      name: 'default-cluster-admin',
+      namespace: 'prod',
+    };
+    expect(() => RemediationActionSchema.parse(action)).toThrow();
+  });
 });

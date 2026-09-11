@@ -1,5 +1,6 @@
+import { z } from 'zod';
 import type { AuditEntry, AuditEntryInput } from '../audit-log/types.js';
-import type { RemediationAction } from '../verdict/remediation-action.js';
+import { RemediationActionSchema, type RemediationAction } from '../verdict/remediation-action.js';
 
 /** Minimal structural subset of AuditStore — lets a remote HTTP-backed adapter (no read()/
  *  verifyChain()) satisfy this without a real AuditStore instance. audit-log/types.ts stays
@@ -24,6 +25,21 @@ export interface ApprovalLifecycleEvent {
   // 'approved'/'rejected' events; undefined for 'requested'/'timed_out'/'executed'/'outcome'.
   channel?: 'ui' | 'external';
 }
+
+// Validates the reconstructed shape of an ApprovalLifecycleEvent recovered from
+// AuditEntry.args (Record<string, unknown>, sourced from JSON.parse() of on-disk JSONL --
+// see jsonl-store.ts's documented corruption modes). Matches parseVerdictFromEntry's
+// (verdict-log.ts) contract: throw on malformed data rather than return a partially-garbage
+// object.
+const ApprovalLifecycleEventArgsSchema = z.object({
+  approvalId: z.string(),
+  verdictId: z.string(),
+  action: RemediationActionSchema,
+  by: z.string().optional(),
+  outcome: z.enum(['success', 'failure']).optional(),
+  errorMessage: z.string().optional(),
+  channel: z.enum(['ui', 'external']).optional(),
+});
 
 const APPROVAL_TOOL_PREFIX = 'remediation.';
 const APPROVAL_ACTOR = 'orbital-remediation-executor';
@@ -52,13 +68,13 @@ export async function appendApprovalEvent(
 export function parseApprovalEventFromEntry(entry: AuditEntry): ApprovalLifecycleEvent | undefined {
   if (!entry.tool.startsWith(APPROVAL_TOOL_PREFIX)) return undefined;
   const type = entry.tool.slice(APPROVAL_TOOL_PREFIX.length) as ApprovalLifecycleEventType;
-  const args = entry.args as Record<string, unknown>;
+  const args = ApprovalLifecycleEventArgsSchema.parse(entry.args);
   return {
-    type, approvalId: args.approvalId as string, verdictId: args.verdictId as string,
-    action: args.action as RemediationAction, timestamp: entry.timestamp,
-    by: args.by as string | undefined,
-    outcome: args.outcome as 'success' | 'failure' | undefined,
-    errorMessage: args.errorMessage as string | undefined,
-    channel: args.channel as 'ui' | 'external' | undefined,
+    type, approvalId: args.approvalId, verdictId: args.verdictId,
+    action: args.action, timestamp: entry.timestamp,
+    by: args.by,
+    outcome: args.outcome,
+    errorMessage: args.errorMessage,
+    channel: args.channel,
   };
 }
