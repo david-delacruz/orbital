@@ -589,13 +589,3 @@
   font-size: 13px;
   color: var(--ob-text-secondary-alt);
 }
-
-.ov-empty-state__coverage-note {
-  font-size: 11px;
-  color: var(--ob-text-muted-2);
-  line-height: 1.5;
-  border: 1px dashed var(--ob-border);
-  border-radius: 8px;
-  padding: 12px 14px;
-  margin-top: 20px;
-}

@@ -314,6 +314,72 @@ describe('OrbitalView', () => {
     expect(flowLines[0].getAttribute('y2')).toBe('560');
   });
 
+  test('when only Posture has a finding, exactly one flow line targets the Posture node\'s own position (translate(608 505)), not the plan\'s stale first-pass estimate', async () => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+
+    const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    act(() => {
+      source.emit('orbit-status', {
+        orbitName: 'Posture',
+        status: 'has-finding',
+        findingSummary: 'default-deny gap detected',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('default-deny gap detected')).toBeDefined();
+    });
+
+    // Exactly one flow line renders, and it targets the Posture node's own rendered
+    // position (translate(608 505)), matching FLOW_TARGETS.Posture.{x,y}.
+    const flowLines = container.querySelectorAll('line.flow');
+    expect(flowLines).toHaveLength(1);
+    expect(flowLines[0].getAttribute('x2')).toBe('608');
+    expect(flowLines[0].getAttribute('y2')).toBe('505');
+  });
+
+  test('Regression: FLOW_TARGETS for every live orbit matches that orbit\'s own rendered translate(...) position', async () => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+
+    const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    for (const orbitName of ['Workloads', 'Network', 'Identity', 'Posture']) {
+      act(() => {
+        source.emit('orbit-status', {
+          orbitName,
+          status: 'has-finding',
+          findingSummary: `${orbitName} regression finding`,
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText(`${orbitName} regression finding`)).toBeDefined();
+      });
+
+      const node = Array.from(container.querySelectorAll('g.ov-orbit-node')).find((n) =>
+        n.textContent?.includes(orbitName),
+      );
+      expect(node).toBeDefined();
+      const match = node!.getAttribute('transform')?.match(/translate\((\d+) (\d+)\)/);
+      expect(match).not.toBeNull();
+      const [, expectedX, expectedY] = match!;
+
+      // Other orbits from earlier loop iterations may still be has-finding, so assert a
+      // matching flow line EXISTS rather than that exactly one line renders.
+      const matchingLine = Array.from(container.querySelectorAll('line.flow')).find(
+        (line) => line.getAttribute('x2') === expectedX && line.getAttribute('y2') === expectedY,
+      );
+      expect(matchingLine).toBeDefined();
+    }
+  });
+
   test('filters the verdicts panel to Open/Investigating, excluding Resolved and Dismissed', async () => {
     const open = makeVerdict({ id: 'VRD-1', status: 'Open', title: 'open finding' });
     const investigating = makeVerdict({ id: 'VRD-2', status: 'Investigating', title: 'investigating finding' });

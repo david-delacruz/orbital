@@ -38,7 +38,7 @@ const FLOW_TARGETS: Record<(typeof LIVE_ORBIT_NAMES)[number], { x: number; y: nu
   Workloads: { x: 551, y: 238, glowX: 424, glowY: 326 },
   Network: { x: 400, y: 560, glowX: 400, glowY: 374 },
   Identity: { x: 246, y: 200, glowX: 352, glowY: 302 },
-  Posture: { x: 400, y: 470, glowX: 400, glowY: 350 },
+  Posture: { x: 608, y: 505, glowX: 424, glowY: 374 },
 };
 
 /** "current findings" for this panel means unresolved verdicts only -- Resolved/Dismissed/
