@@ -1,13 +1,17 @@
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
-import type { ApprovalBroker, AuditAppender, Verdict } from '@orbital/core';
+import { VerdictSchema } from '@orbital/core';
+import type { ApprovalBroker, AuditAppender } from '@orbital/core';
 import type { RbacAuthorizationV1Api } from '@kubernetes/client-node';
 import { handleApplyRequest } from './approval-flow.js';
 import type { ResolutionChannelTracker, ConfirmationCodeStore } from './custody-store.js';
 
 /** Narrow structural subset of CustodyCapturingNotificationSink -- lets a fake satisfy this in
- *  tests without constructing a real notifier chain. */
+ *  tests without constructing a real notifier chain. `discard` is required alongside `take`
+ *  because this same dependency is forwarded into handleApplyRequest's resolution continuation
+ *  for post-resolution cleanup, not just used for the /resolve route's token handoff. */
 export interface CustodySink {
   take(approvalId: string): string | undefined;
+  discard(approvalId: string): void;
 }
 
 export interface HttpServerDeps {
@@ -57,14 +61,25 @@ export function createRemediationHttpServer(deps: HttpServerDeps): Server {
       const url = req.url ?? '';
 
       if (req.method === 'POST' && url === '/apply') {
-        const body = (await readJsonBody(req)) as { verdict?: Verdict };
-        if (!body.verdict?.remediationAction) {
+        const body = (await readJsonBody(req)) as { verdict?: unknown };
+        // Real runtime validation, not a bare cast: `remediationAction`'s allowed resourceKind
+        // values and the RoleBinding/ClusterRoleBinding namespace invariant are enforced by
+        // VerdictSchema itself (via RemediationActionSchema's superRefine) -- a single
+        // safeParse() here covers both "malformed remediationAction shape" and "remediationAction
+        // absent" (the latter parses fine since remediationAction is optional).
+        const parsed = VerdictSchema.safeParse(body.verdict);
+        if (!parsed.success) {
+          sendJson(res, 400, { error: 'invalid_verdict', issues: parsed.error.issues });
+          return;
+        }
+        if (!parsed.data.remediationAction) {
           sendJson(res, 400, { error: 'missing_remediation_action' });
           return;
         }
-        const result = await handleApplyRequest(body.verdict, {
+        const result = await handleApplyRequest(parsed.data, {
           broker: deps.broker, auditAppender: deps.auditAppender, rbac: deps.rbac, now: deps.now,
           resolutionChannels: deps.resolutionChannels, confirmationCodes: deps.confirmationCodes,
+          custodySink: deps.custodySink,
         });
         sendJson(res, 202, result);
         return;

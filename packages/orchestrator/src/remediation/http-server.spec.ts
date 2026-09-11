@@ -39,6 +39,7 @@ async function startServer(overrides: {
   };
   const custodySink: CustodySink = {
     take: vi.fn().mockReturnValue('captured-token-abc'),
+    discard: vi.fn(),
     ...overrides.custodySink,
   };
   const resolutionChannels = overrides.resolutionChannels ?? new ResolutionChannelTracker();
@@ -91,6 +92,42 @@ describe('createRemediationHttpServer', () => {
     });
 
     expect(res.status).toBe(400);
+  });
+
+  test('POST /apply with a resourceKind outside the allowed enum -> 400, broker.request never called', async () => {
+    const requestSpy = vi.fn().mockReturnValue(new Promise(() => {}));
+    const { server, baseUrl } = await startServer({ broker: { request: requestSpy } });
+    servers.push(server);
+    const verdict = {
+      ...fakeVerdict(false),
+      remediationAction: { type: 'DeleteResource', resourceKind: 'RoleBindingTypo', name: 'evil', namespace: 'ns1' },
+    };
+
+    const res = await fetch(`${baseUrl}/apply`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ verdict }),
+    });
+
+    expect(res.status).toBe(400);
+    expect(requestSpy).not.toHaveBeenCalled();
+  });
+
+  test('POST /apply with a RoleBinding remediationAction missing namespace -> 400, broker.request never called', async () => {
+    const requestSpy = vi.fn().mockReturnValue(new Promise(() => {}));
+    const { server, baseUrl } = await startServer({ broker: { request: requestSpy } });
+    servers.push(server);
+    const verdict = {
+      ...fakeVerdict(false),
+      remediationAction: { type: 'DeleteResource', resourceKind: 'RoleBinding', name: 'evil' },
+    };
+
+    const res = await fetch(`${baseUrl}/apply`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ verdict }),
+    });
+
+    expect(res.status).toBe(400);
+    expect(requestSpy).not.toHaveBeenCalled();
   });
 
   test('POST /approvals/:id/respond -> records channel "external", calls broker.respond with the exact body fields, 200 on true', async () => {
@@ -205,7 +242,7 @@ describe('createRemediationHttpServer', () => {
   test('synthetic race: custodySink.take() called directly first while the confirmationCode is still valid -> /resolve with that code returns 404 {error: no_pending_approval}, and the code IS consumed', async () => {
     const confirmationCodes = new ConfirmationCodeStore();
     const code = confirmationCodes.issue('approval-1');
-    const custodySink: CustodySink = { take: vi.fn() };
+    const custodySink: CustodySink = { take: vi.fn(), discard: vi.fn() };
     const respondSpy = vi.fn().mockReturnValue(true);
     const { server, baseUrl } = await startServer({
       broker: { respond: respondSpy }, confirmationCodes, custodySink,
@@ -231,7 +268,7 @@ describe('createRemediationHttpServer', () => {
 
   test('POST /apply/:approvalId/resolve for an approvalId that was never notified (no code ever issued) -> 403 (confirmation-code check fails first, before custody/404 is ever reached)', async () => {
     const confirmationCodes = new ConfirmationCodeStore();
-    const custodySink: CustodySink = { take: vi.fn() };
+    const custodySink: CustodySink = { take: vi.fn(), discard: vi.fn() };
     const respondSpy = vi.fn().mockReturnValue(true);
     const { server, baseUrl } = await startServer({ broker: { respond: respondSpy }, confirmationCodes, custodySink });
     servers.push(server);
@@ -249,7 +286,7 @@ describe('createRemediationHttpServer', () => {
   test('POST /apply/:approvalId/resolve with an invalid outcome value -> 400, without touching the confirmation-code or custody store at all', async () => {
     const confirmationCodes = new ConfirmationCodeStore();
     const consumeSpy = vi.spyOn(confirmationCodes, 'consumeIfValid');
-    const custodySink: CustodySink = { take: vi.fn() };
+    const custodySink: CustodySink = { take: vi.fn(), discard: vi.fn() };
     const { server, baseUrl } = await startServer({ confirmationCodes, custodySink });
     servers.push(server);
 

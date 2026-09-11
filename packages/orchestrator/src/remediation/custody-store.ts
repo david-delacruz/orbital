@@ -19,6 +19,12 @@ export class CustodyCapturingNotificationSink implements NotificationSink {
     this.custody.delete(approvalId);
     return token;
   }
+  /** Cleanup alias for take() for call sites that only need the entry gone, not the token
+   *  itself (e.g. once an approval has resolved via any surface). Same delete-on-read behavior
+   *  as take(); safe no-op if the entry is already gone or was never captured. */
+  discard(approvalId: string): void {
+    this.take(approvalId);
+  }
 }
 
 /** Tracks which surface (UI vs. Slack/webhook) resolved a given pending approval, purely for
@@ -60,5 +66,12 @@ export class ConfirmationCodeStore {
     const matches = a.length === b.length && crypto.timingSafeEqual(a, b);
     if (matches) this.codes.delete(approvalId);
     return matches;
+  }
+  /** Unconditional cleanup, unlike consumeIfValid(): removes the issued code for an approvalId
+   *  regardless of whether it was ever consumed (e.g. once an approval resolves via a
+   *  non-UI path, so the entry doesn't leak in this long-lived process). Safe no-op if the
+   *  entry is already gone or was never issued. */
+  discard(approvalId: string): void {
+    this.codes.delete(approvalId);
   }
 }

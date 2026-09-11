@@ -14,6 +14,10 @@ export interface HandleApplyRequestDeps {
   now: () => string;
   resolutionChannels: ResolutionChannelTracker;
   confirmationCodes: ConfirmationCodeStore;
+  /** Narrow structural subset satisfied by CustodyCapturingNotificationSink -- only the
+   *  cleanup method is needed here, since the resolution continuation never needs the raw
+   *  custody token itself, only to ensure the entry doesn't leak. */
+  custodySink: { discard(approvalId: string): void };
 }
 
 /** Wraps appendApprovalEvent() in try/catch + console.error, per the audit-client's own
@@ -57,6 +61,12 @@ export async function handleApplyRequest(
     // Read back which surface resolved it (undefined for a real timeout -- no HTTP route ever
     // called record() in that case).
     const channel = outcome.timedOut ? undefined : deps.resolutionChannels.take(approvalId);
+    // Regardless of which surface resolved this approval (timeout, external/Slack, or UI --
+    // the UI's own /resolve route already consumes both via the HTTP layer, so this is a safe
+    // no-op in that case), clean up both stores now so they don't leak unboundedly in this
+    // long-lived process.
+    deps.confirmationCodes.discard(approvalId);
+    deps.custodySink.discard(approvalId);
     await safeAppend(deps.auditAppender, {
       type: outcome.timedOut ? 'timed_out' : outcome.outcome === 'approve' ? 'approved' : 'rejected',
       approvalId, verdictId: verdict.id, action: remediationAction, timestamp: resolvedAt, by: outcome.by, channel,

@@ -37,6 +37,23 @@ describe('CustodyCapturingNotificationSink', () => {
 
     expect(sink.take('never-notified')).toBeUndefined();
   });
+
+  test('discard() removes a captured entry so a subsequent take() returns undefined', async () => {
+    const inner: NotificationSink = { notify: vi.fn().mockResolvedValue(undefined) };
+    const sink = new CustodyCapturingNotificationSink(inner);
+    await sink.notify(fakeRequest('a1'));
+
+    sink.discard('a1');
+
+    expect(sink.take('a1')).toBeUndefined();
+  });
+
+  test('discard() on an approvalId that was never notified is a safe no-op', () => {
+    const inner: NotificationSink = { notify: vi.fn().mockResolvedValue(undefined) };
+    const sink = new CustodyCapturingNotificationSink(inner);
+
+    expect(() => sink.discard('never-notified')).not.toThrow();
+  });
 });
 
 describe('ResolutionChannelTracker', () => {
@@ -91,5 +108,20 @@ describe('ConfirmationCodeStore', () => {
     store.issue('a1');
 
     expect(store.consumeIfValid('a1', undefined)).toBe(false);
+  });
+
+  test('discard() removes an issued code so a subsequent consumeIfValid() with the correct code returns false', () => {
+    const store = new ConfirmationCodeStore();
+    const code = store.issue('a1');
+
+    store.discard('a1');
+
+    expect(store.consumeIfValid('a1', code)).toBe(false);
+  });
+
+  test('discard() on an approvalId that was never issued a code is a safe no-op', () => {
+    const store = new ConfirmationCodeStore();
+
+    expect(() => store.discard('never-issued')).not.toThrow();
   });
 });

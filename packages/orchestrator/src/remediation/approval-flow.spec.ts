@@ -52,6 +52,10 @@ function fakeRbac(): RbacAuthorizationV1Api {
   return {} as unknown as RbacAuthorizationV1Api;
 }
 
+function fakeCustodySink(): { discard: (approvalId: string) => void } {
+  return { discard: vi.fn((_approvalId: string) => {}) };
+}
+
 /** Flushes the entire microtask queue (not just a fixed number of ticks) by yielding to a real
  *  macrotask -- the approve path chains several sequential `await`s (safeAppend x3 +
  *  executeDeleteResource), so a fixed small number of Promise.resolve() hops is not reliably
@@ -70,6 +74,7 @@ describe('handleApplyRequest', () => {
       handleApplyRequest(fakeVerdict({ remediationAction: undefined }), {
         broker, auditAppender: appender, rbac, now: () => '2026-01-01T00:00:00Z',
         resolutionChannels: new ResolutionChannelTracker(), confirmationCodes: new ConfirmationCodeStore(),
+        custodySink: fakeCustodySink(),
       }),
     ).rejects.toThrow(/remediationAction/);
   });
@@ -82,6 +87,7 @@ describe('handleApplyRequest', () => {
     const result = await handleApplyRequest(fakeVerdict(), {
       broker, auditAppender: appender, rbac, now: () => '2026-01-01T00:00:00Z',
       resolutionChannels: new ResolutionChannelTracker(), confirmationCodes: new ConfirmationCodeStore(),
+      custodySink: fakeCustodySink(),
     });
 
     expect(result.approvalId).toBeDefined();
@@ -99,6 +105,7 @@ describe('handleApplyRequest', () => {
     const { approvalId } = await handleApplyRequest(fakeVerdict(), {
       broker, auditAppender: appender, rbac, now: () => '2026-01-01T00:00:01Z',
       resolutionChannels, confirmationCodes: new ConfirmationCodeStore(),
+      custodySink: fakeCustodySink(),
     });
 
     resolutionChannels.record(approvalId, 'ui');
@@ -125,6 +132,7 @@ describe('handleApplyRequest', () => {
     await handleApplyRequest(fakeVerdict(), {
       broker, auditAppender: appender, rbac, now: () => '2026-01-01T00:00:01Z',
       resolutionChannels: new ResolutionChannelTracker(), confirmationCodes: new ConfirmationCodeStore(),
+      custodySink: fakeCustodySink(),
     });
 
     resolveOutcome({ outcome: 'reject', by: 'bob', at: '2026-01-01T00:05:00Z' });
@@ -149,6 +157,7 @@ describe('handleApplyRequest', () => {
     await handleApplyRequest(fakeVerdict(), {
       broker, auditAppender: appender, rbac, now: () => '2026-01-01T00:00:01Z',
       resolutionChannels, confirmationCodes: new ConfirmationCodeStore(),
+      custodySink: fakeCustodySink(),
     });
 
     resolveOutcome({ outcome: 'reject', timedOut: true, at: '2026-01-01T00:15:00Z' });
@@ -158,6 +167,29 @@ describe('handleApplyRequest', () => {
     const timedOutEvent = entries.find((e) => e.tool === 'remediation.timed_out');
     expect(timedOutEvent?.args).toMatchObject({ channel: undefined });
     expect(takeSpy).not.toHaveBeenCalled();
+
+    executeSpy.mockRestore();
+  });
+
+  test('timeout outcome -> cleans up the confirmationCode and custody-sink entries for that approvalId (no unbounded leak)', async () => {
+    const executeSpy = vi.spyOn(executeDeleteResourceModule, 'executeDeleteResource');
+    const { broker, resolveOutcome } = fakeBroker();
+    const { appender } = fakeAuditAppender();
+    const rbac = fakeRbac();
+    const confirmationCodes = new ConfirmationCodeStore();
+    const discardCodeSpy = vi.spyOn(confirmationCodes, 'discard');
+    const custodySink = fakeCustodySink();
+
+    const { approvalId } = await handleApplyRequest(fakeVerdict(), {
+      broker, auditAppender: appender, rbac, now: () => '2026-01-01T00:00:01Z',
+      resolutionChannels: new ResolutionChannelTracker(), confirmationCodes, custodySink,
+    });
+
+    resolveOutcome({ outcome: 'reject', timedOut: true, at: '2026-01-01T00:15:00Z' });
+    await flushMicrotasks();
+
+    expect(discardCodeSpy).toHaveBeenCalledWith(approvalId);
+    expect(custodySink.discard).toHaveBeenCalledWith(approvalId);
 
     executeSpy.mockRestore();
   });
@@ -172,6 +204,7 @@ describe('handleApplyRequest', () => {
     await handleApplyRequest(fakeVerdict(), {
       broker, auditAppender: appender, rbac, now: () => '2026-01-01T00:00:01Z',
       resolutionChannels: new ResolutionChannelTracker(), confirmationCodes: new ConfirmationCodeStore(),
+      custodySink: fakeCustodySink(),
     });
 
     resolveOutcome({ outcome: 'approve', by: 'alice', at: '2026-01-01T00:05:00Z' });
