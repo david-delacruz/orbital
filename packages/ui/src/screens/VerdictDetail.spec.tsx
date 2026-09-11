@@ -752,6 +752,183 @@ describe('VerdictDetail', () => {
     expect(screen.queryByText(/couldn't reach the server/i)).toBeNull();
   });
 
+  // ---------------------------------------------------------------------------
+  // REM-FIX cycle 8 (root-cause pass): every one of the 4 prior REM-FIX cycles on this file
+  // fixed one direction of the same race between direct HTTP responses and the
+  // remediation-status SSE stream. This pass replaces the ad-hoc fixes with a single
+  // approvalId/applyPhase-ref-tracked reconciliation used consistently by every
+  // state-mutating path (SSE handler, applyVerdict() success/failure, handleApplyResponse()).
+  // ---------------------------------------------------------------------------
+
+  test('REM-FIX cycle 8, Fix 1 (HIGH): an SSE requested event that arrives before a lost applyVerdict response leaves the pending state intact instead of reverting to a bare Apply button', async () => {
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withRemediation);
+    let resolveApply!: (v: undefined) => void;
+    vi.spyOn(apiClient, 'applyVerdict').mockReturnValue(
+      new Promise((resolve) => {
+        resolveApply = resolve;
+      }),
+    );
+
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+    act(() => {
+      source.emit('remediation-status', {
+        type: 'requested',
+        approvalId: 'APR-1',
+        verdictId: 'VRD-0142',
+        action: withRemediation.remediationAction,
+        timestamp: '2026-09-11T14:10:00.000Z',
+      });
+    });
+    await waitFor(() => expect(screen.getByText(/awaiting approval/i)).toBeInTheDocument());
+
+    // The direct HTTP response is now lost (undefined) -- but the request DID reach the server,
+    // proven by the SSE 'requested' event above -- so the pending state must survive.
+    await act(async () => {
+      resolveApply(undefined);
+    });
+
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
+    expect(screen.getByText(/awaiting approval/i)).toBeInTheDocument();
+    expect(screen.queryByText(/couldn't reach the server/i)).toBeNull();
+  });
+
+  test('REM-FIX cycle 8, Fix 2 (HIGH): an SSE requested event alone renders disabled Approve/Reject buttons in a "still confirming" state until confirmationCode arrives from the direct response', async () => {
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withRemediation);
+    let resolveApply!: (v: { approvalId: string; confirmationCode: string }) => void;
+    vi.spyOn(apiClient, 'applyVerdict').mockReturnValue(
+      new Promise((resolve) => {
+        resolveApply = resolve;
+      }),
+    );
+
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+    act(() => {
+      source.emit('remediation-status', {
+        type: 'requested',
+        approvalId: 'APR-1',
+        verdictId: 'VRD-0142',
+        action: withRemediation.remediationAction,
+        timestamp: '2026-09-11T14:10:00.000Z',
+      });
+    });
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeDisabled();
+    expect(screen.getByText(/still confirming/i)).toBeInTheDocument();
+
+    await act(async () => {
+      resolveApply({ approvalId: 'APR-1', confirmationCode: 'code-xyz' });
+    });
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve' })).not.toBeDisabled());
+    expect(screen.queryByText(/still confirming/i)).toBeNull();
+  });
+
+  test('REM-FIX cycle 8, Fix 3 (HIGH): a terminal SSE event for an abandoned earlier approval (different approvalId) is ignored, not applied to the current live approval', async () => {
+    const respondSpy = await renderPendingApproval(); // establishes approvalId APR-1
+    respondSpy.mockResolvedValue({ error: 'invalid_confirmation_code' });
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /start over/i })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /start over/i })); // abandons APR-1
+
+    vi.spyOn(apiClient, 'applyVerdict').mockResolvedValue({ approvalId: 'APR-2', confirmationCode: 'code-2' });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument());
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+    act(() => {
+      source.emit('remediation-status', {
+        type: 'timed_out',
+        approvalId: 'APR-1', // stale, abandoned approval -- not the live APR-2
+        verdictId: 'VRD-0142',
+        action: withRemediation.remediationAction,
+        timestamp: '2026-09-11T14:10:00.000Z',
+      });
+    });
+
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+    expect(screen.queryByText(/timed out/i)).toBeNull();
+  });
+
+  test('REM-FIX cycle 8, Fix 4 (HIGH): an outcome:failure SSE event with errorMessage renders it alongside "Apply failed"', async () => {
+    await renderPendingApproval(); // establishes approvalId APR-1
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const source = MockEventSource.instances[0];
+
+    act(() => {
+      source.emit('remediation-status', {
+        type: 'outcome',
+        approvalId: 'APR-1',
+        verdictId: 'VRD-0142',
+        outcome: 'failure',
+        errorMessage: 'RBAC denied: cannot delete RoleBinding sa-admin-binding',
+        action: withRemediation.remediationAction,
+        timestamp: '2026-09-11T14:10:00.000Z',
+      });
+    });
+
+    expect(screen.getByText(/apply failed/i)).toBeInTheDocument();
+    expect(screen.getByText(/RBAC denied: cannot delete RoleBinding sa-admin-binding/)).toBeInTheDocument();
+  });
+
+  test('REM-FIX cycle 8, MEDIUM 2: the Cancel button disables while applyVerdict is in flight, matching the Continue button', async () => {
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withRemediation);
+    vi.spyOn(apiClient, 'applyVerdict').mockReturnValue(new Promise(() => {})); // never resolves
+
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+
+    expect(screen.getByRole('button', { name: /cancel/i })).toBeDisabled();
+  });
+
+  test('REM-FIX cycle 8, MEDIUM 2: a late applyVerdict success after Start Over resets tracking does not resurrect the pending flow', async () => {
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withRemediation);
+    let resolveApply!: (v: { approvalId: string; confirmationCode: string }) => void;
+    vi.spyOn(apiClient, 'applyVerdict').mockReturnValue(
+      new Promise((resolve) => {
+        resolveApply = resolve;
+      }),
+    );
+
+    const { rerender } = render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+
+    // Simulate the user backing out of this attempt entirely (e.g. via a fresh Start Over path)
+    // by navigating away and back to the same id, which resets the local Apply-flow state.
+    rerender(<VerdictDetail id="VRD-9999" onBack={() => {}} />);
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withRemediation);
+    rerender(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply' })).toBeInTheDocument());
+
+    await act(async () => {
+      resolveApply({ approvalId: 'APR-1', confirmationCode: 'code-xyz' });
+    });
+
+    // The late success from the abandoned attempt must not flip the fresh render back to
+    // the pending Approve/Reject flow.
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+  });
+
   test('closes its SSE subscription on unmount', async () => {
     vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(fixture);
 

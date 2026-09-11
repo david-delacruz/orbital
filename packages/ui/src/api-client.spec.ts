@@ -39,10 +39,17 @@ describe('api-client', () => {
     expect(result).toEqual({ approvalId: 'APR-1', confirmationCode: 'code-1' });
   });
 
-  test('applyVerdict() returns undefined on a non-ok response', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 400 }));
+  // REM-FIX cycle 8 (MEDIUM): applyVerdict() previously collapsed both a network failure AND a
+  // non-2xx HTTP response (which may carry a structured {error, detail} body, e.g. a 502) into
+  // the same `undefined` return, unlike its sibling respondToApplyApproval(). Aligned to also
+  // return {error: string} | undefined so the caller can distinguish the two failure modes.
+  test('applyVerdict() returns {error} parsed from the body on a non-ok response (e.g. a 502 with a structured error)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: false, status: 502, json: async () => ({ error: 'upstream_unavailable' }) }),
+    );
     const result = await applyVerdict('VRD-1');
-    expect(result).toBeUndefined();
+    expect(result).toEqual({ error: 'upstream_unavailable' });
   });
 
   test('applyVerdict() returns undefined when fetch itself rejects (network failure)', async () => {

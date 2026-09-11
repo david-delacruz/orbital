@@ -14,19 +14,22 @@ export async function fetchVerdictById(id: string): Promise<Verdict | undefined>
 
 /** Kicks off the approval-lifecycle flow for a verdict's `remediationAction` -- proxied by
  *  `server` into `remediation-executor` (packages/server/src/verdicts/apply.controller.ts).
- *  Returns undefined on both a non-ok response and a network failure (fetch itself rejecting),
- *  never throws -- callers only need to distinguish "started" from "didn't". */
+ *  Mirrors `respondToApplyApproval()`'s convention below: returns `{error}` (parsed from the
+ *  response body) on a non-2xx status -- e.g. a 502 carrying a structured `{error, detail}`
+ *  body -- so the caller can distinguish that from `undefined` on a hard network-level failure
+ *  (fetch itself rejecting). Never throws. */
 export async function applyVerdict(
   id: string,
-): Promise<{ approvalId: string; confirmationCode: string } | undefined> {
+): Promise<{ approvalId: string; confirmationCode: string } | { error: string } | undefined> {
   let res: Response;
   try {
     res = await fetch(`/api/verdicts/${id}/apply`, { method: 'POST' });
   } catch {
     return undefined;
   }
-  if (!res.ok) return undefined;
-  return res.json();
+  const body = await res.json();
+  if (!res.ok) return { error: body.error };
+  return body;
 }
 
 /** Mirrors the Slack/webhook approval-response request shape

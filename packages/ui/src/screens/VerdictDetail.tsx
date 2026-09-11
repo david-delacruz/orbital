@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 // orbitsInvolved is a real value import; pull it from the browser-safe '@orbital/core/verdict'
 // subpath instead of the package root -- the root barrel transitively re-exports
 // prometheus-sink.ts (node:http) and audit-log (fs), which Vite cannot load client-side.
@@ -85,6 +85,23 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
   // dead end -- no SSE update is ever coming) from a 409 already_resolved_or_unknown response
   // (an SSE update is imminent), so only the former gets a "Start over" recovery path.
   const [applyResponseError, setApplyResponseError] = useState<string | undefined>();
+  // REM-FIX cycle 8, Fix 4: the real errorMessage carried by an 'outcome' SSE event with
+  // outcome: 'failure' (populated end-to-end from executeDeleteResource()'s result) -- rendered
+  // alongside the generic "Apply failed" label instead of being discarded.
+  const [applyErrorMessage, setApplyErrorMessage] = useState<string | undefined>();
+
+  // REM-FIX cycle 8 (root-cause reconciliation): approvalId and applyPhase are the two pieces
+  // of state every async continuation below (applyVerdict()'s and respondToApplyApproval()'s
+  // own .then, running well after the click that started them) must re-check against the
+  // LATEST value, not a stale closure snapshot from when the promise was created -- the same
+  // problem the initial-fetch effect's `cancelled` flag solves for that effect's own async
+  // continuation. Kept in sync on every render (unconditionally, before any early return) so a
+  // continuation reading `*Ref.current` always sees whatever the SSE handler (or a Cancel/Start
+  // Over click) most recently did, however that most recent write got there.
+  const approvalIdRef = useRef(approvalId);
+  approvalIdRef.current = approvalId;
+  const applyPhaseRef = useRef(applyPhase);
+  applyPhaseRef.current = applyPhase;
 
   useEffect(() => {
     let cancelled = false;
@@ -103,6 +120,7 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
     setApplyInFlight(false);
     setApplyNetworkError(false);
     setApplyResponseError(undefined);
+    setApplyErrorMessage(undefined);
 
     fetchVerdictById(id)
       .then((v) => {
@@ -138,9 +156,20 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
       const event: ApprovalLifecycleEvent = JSON.parse((e as MessageEvent).data);
       if (event.verdictId !== id) return;
       if (event.type === 'requested') {
+        // REM-FIX cycle 8, Fix 2 (HIGH): ApprovalLifecycleEvent.approvalId is present on every
+        // event, including 'requested' (packages/core/src/hitl/approval-log.ts) -- this is the
+        // approval-identity source of truth. A fresh 'requested' always wins here (a genuinely
+        // new approval, e.g. after Start Over, must supersede whatever was tracked before).
+        setApprovalId(event.approvalId);
         setApplyPhase('pending');
         return;
       }
+      // REM-FIX cycle 8, Fix 3 (HIGH): a verdict can have more than one approval over its
+      // lifetime (Start Over after a 403 starts a new one) -- a stale terminal event for an
+      // abandoned, earlier approval must not silently overwrite the display for a new,
+      // currently-live approval on the same verdict. Only 'requested' (handled above) is exempt
+      // from this check, since it establishes which approval IS current.
+      if (event.approvalId !== approvalIdRef.current) return;
       // REM-FIX cycle 7, Fix 1 (HIGH): a stale applyNetworkError/applyResponseError from an
       // earlier failed Approve/Reject click (applyPhase stayed 'pending') must not coexist with
       // a terminal state delivered here -- e.g. the click actually reached the server despite the
@@ -149,6 +178,8 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
       setApplyResponseError(undefined);
       if (event.type === 'outcome') {
         setApplyPhase(event.outcome === 'success' ? 'outcome:success' : 'outcome:failure');
+        // REM-FIX cycle 8, Fix 4 (HIGH): render the real errorMessage instead of discarding it.
+        setApplyErrorMessage(event.outcome === 'failure' ? event.errorMessage : undefined);
       } else {
         setApplyPhase(event.type);
       }
@@ -195,12 +226,31 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
 
   // REM-FIX cycle 6, Fixes 2 & 3: shared handler for Approve/Reject so both call sites log +
   // surface the same network-failure feedback and 403-vs-409 handling.
+  // REM-FIX cycle 8, Fix 2 (HIGH): confirmationCode may still be missing here even though this
+  // is reachable -- the Approve/Reject buttons are now disabled whenever it's absent (see JSX),
+  // so a real click can't invoke this branch; the guard stays as a logged safety net instead of
+  // a silent no-op, matching the "don't silently no-op" instruction.
   async function handleApplyResponse(outcome: 'approve' | 'reject') {
-    if (!approvalId || !confirmationCode) return;
+    if (!approvalId || !confirmationCode) {
+      console.error(
+        'attempted to respond to apply approval before approvalId/confirmationCode were available',
+        verdict!.id, approvalId, confirmationCode,
+      );
+      return;
+    }
     setRespondInFlight(true);
     setApplyNetworkError(false);
     setApplyResponseError(undefined);
     const result = await respondToApplyApproval(verdict!.id, approvalId, outcome, confirmationCode);
+    // REM-FIX cycle 8 (root-cause item 4): if the SSE stream already moved the phase to a
+    // terminal state while this request was in flight (the same approval resolved via
+    // Slack/webhook, or this very click reached the server despite the response being lost),
+    // this response is stale -- don't paint a network/response error over the fresher,
+    // SSE-delivered state.
+    if (applyPhaseRef.current !== 'pending') {
+      setRespondInFlight(false);
+      return;
+    }
     if (result === undefined) {
       console.error('failed to respond to apply approval', verdict!.id, approvalId, outcome);
       setApplyNetworkError(true);
@@ -222,6 +272,48 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
     setApplyInFlight(false);
     setApplyNetworkError(false);
     setApplyResponseError(undefined);
+    setApplyErrorMessage(undefined);
+  }
+
+  // REM-FIX cycle 8, Fix 1 + root-cause item 2 + MEDIUM 2: reconciles applyVerdict()'s own
+  // response against whatever the SSE stream (or a Cancel click) has done to applyPhase/
+  // approvalId while the request was in flight, instead of unconditionally trusting this
+  // response as the only source of truth.
+  async function handleContinueApply() {
+    setApplyInFlight(true);
+    setApplyNetworkError(false);
+    const result = await applyVerdict(verdict!.id);
+    setApplyInFlight(false);
+
+    if (result === undefined || 'error' in result) {
+      console.error('failed to apply verdict', verdict!.id, result);
+      // REM-FIX cycle 8, Fix 1 (HIGH): only reset to 'idle' if no approval has been established
+      // in the meantime -- if SSE's 'requested' event already arrived (applyPhase advanced past
+      // 'confirming'), the request DID succeed server-side; only this HTTP response was lost, so
+      // leave that state alone instead of reverting to a bare "Apply" button. Symmetrically, if
+      // the user already cancelled (phase reset to 'idle'), there's nothing left to reset.
+      if (applyPhaseRef.current === 'confirming' && approvalIdRef.current === undefined) {
+        setApplyNetworkError(true);
+        setApplyPhase('idle');
+      }
+      return;
+    }
+
+    // MEDIUM 2: the user backed out of this attempt (Cancel, or navigating away and back)
+    // while the request was in flight -- don't resurrect the pending flow for an attempt
+    // that's no longer being tracked.
+    if (applyPhaseRef.current === 'idle') return;
+
+    // This response is authoritative for confirmationCode (SSE never carries it) and, the
+    // first time only, for approvalId -- keep whichever was set first (SSE's 'requested' event
+    // may have already set it to this exact value; setting it again is idempotent).
+    setConfirmationCode(result.confirmationCode);
+    setApprovalId((current) => current ?? result.approvalId);
+    // Only advance the phase to 'pending' if SSE hasn't already moved it further (e.g. a
+    // 'requested' event already did, or -- rarer -- a terminal event arrived first).
+    if (applyPhaseRef.current === 'confirming') {
+      setApplyPhase('pending');
+    }
   }
 
   const orbits = orbitsInvolved(verdict);
@@ -431,19 +523,29 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
                     <div className="verdict-detail__apply-actions">
                       <button
                         className="verdict-detail__action-btn verdict-detail__action-btn--primary"
-                        disabled={respondInFlight}
+                        disabled={respondInFlight || !confirmationCode}
                         onClick={() => handleApplyResponse('approve')}
                       >
                         Approve
                       </button>
                       <button
                         className="verdict-detail__action-btn verdict-detail__action-btn--reject"
-                        disabled={respondInFlight}
+                        disabled={respondInFlight || !confirmationCode}
                         onClick={() => handleApplyResponse('reject')}
                       >
                         Reject
                       </button>
                     </div>
+                    {/* REM-FIX cycle 8, Fix 2 (HIGH): an SSE 'requested' event alone (arriving
+                        before applyVerdict()'s own response) sets approvalId but never
+                        confirmationCode -- only the original /apply response ever carries it, by
+                        design (a security safeguard, never broadcast over SSE). Disable rather
+                        than silently no-op while it's still in transit. */}
+                    {!confirmationCode && (
+                      <p className="verdict-detail__apply-status mono" data-apply-status="confirming">
+                        Still confirming…
+                      </p>
+                    )}
                     {applyResponseError === 'invalid_confirmation_code' && (
                       <div className="verdict-detail__apply-recovery">
                         <p className="verdict-detail__apply-error-message" role="alert">
@@ -460,6 +562,10 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
                 {applyPhase !== 'idle' && applyPhase !== 'confirming' && applyPhase !== 'pending' && (
                   <p className="verdict-detail__apply-status mono" data-apply-status={applyPhase}>
                     {APPLY_STATUS_LABEL[applyPhase]}
+                    {/* REM-FIX cycle 8, Fix 4 (HIGH): render the real errorMessage instead of
+                        discarding it -- populated end-to-end by executeDeleteResource()'s
+                        result. */}
+                    {applyPhase === 'outcome:failure' && applyErrorMessage ? `: ${applyErrorMessage}` : ''}
                   </p>
                 )}
 
@@ -658,28 +764,19 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
               cannot be undone from here. Continue?
             </p>
             <div className="verdict-detail__modal-actions">
-              <button className="verdict-detail__action-btn" onClick={() => setApplyPhase('idle')}>
+              {/* REM-FIX cycle 8, MEDIUM 2: mirrors Continue's own disabled={applyInFlight}
+                  guard -- previously Cancel had none, so it stayed clickable while a request was
+                  still in flight. handleContinueApply()'s own success/failure paths additionally
+                  re-check applyPhaseRef before mutating state, so a Cancel (or a navigate-away)
+                  that manages to land during the request is never resurrected by a late
+                  response either. */}
+              <button className="verdict-detail__action-btn" disabled={applyInFlight} onClick={() => setApplyPhase('idle')}>
                 Cancel
               </button>
               <button
                 className="verdict-detail__action-btn verdict-detail__action-btn--primary"
                 disabled={applyInFlight}
-                onClick={async () => {
-                  setApplyInFlight(true);
-                  setApplyNetworkError(false);
-                  const result = await applyVerdict(verdict.id);
-                  if (!result) {
-                    console.error('failed to apply verdict', verdict.id);
-                    setApplyNetworkError(true);
-                    setApplyInFlight(false);
-                    setApplyPhase('idle');
-                    return;
-                  }
-                  setApprovalId(result.approvalId);
-                  setConfirmationCode(result.confirmationCode);
-                  setApplyPhase('pending');
-                  setApplyInFlight(false);
-                }}
+                onClick={handleContinueApply}
               >
                 Continue
               </button>
