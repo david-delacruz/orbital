@@ -2,6 +2,98 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## 2026-09-11 — Identity orbit (Orbital's 3rd orbit, v1.1 scope) — BUILD COMPLETE, 6/6 PHASES
+
+**What was done:**
+Second piece of v1.1 scope per `plan_v1.md` line 68. Brainstormed against a real scoping question
+(`packages/orbit-workloads`'s existing `service-account-cluster-admin` investigation already
+covers the literal cluster-admin case, so what does a dedicated Identity orbit add?), planned
+(`docs/plans/2026-09-10-identity-orbit-plan.md`, 2 automatic fresh-review passes, both clean —
+0 blocking findings, confidence 74), then built in 6 phases:
+
+- **P1** (`63fab9c`, reviewed APPROVE + hunted CLEAN): new `packages/orbit-identity` package
+  mirroring `packages/orbit-workloads`/`packages/orbit-network` — 5 read-only tools (`list_pods`,
+  `list_role_bindings`, `list_cluster_role_bindings`, `list_roles`, `list_cluster_roles`, the last
+  2 new — rule-set-bearing objects), populated `TrustedToolRegistry` denylist test (36/36 tests).
+- **P2** (`7e007f2` + 2 REM-FIX cycles — `0336726`/`fe9e8b4`, both real evidence-integrity
+  defects independently found by both reviewer and hunter): the 2 real investigations
+  (`excessive-permission-binding`: wildcard Role/ClusterRole bound to a live pod's SA;
+  `cross-namespace-role-binding`: RoleBinding subject SA in a different namespace). First
+  REM-FIX fixed (a) `cross-namespace-role-binding` filtering evidence by the eval-only
+  `subject.incidentId` field instead of the real `subject.roleBindingName` — meant every
+  real-world verdict shipped with empty evidence; (b) `excessive-permission-binding`'s
+  `matchedRole` lookup scanning a combined `[...roles, ...clusterRoles]` array with no
+  `roleRef.kind` disambiguation — a real Role/ClusterRole name collision could silently resolve
+  to the wrong object. Second REM-FIX closed a residual gap the first fix's own re-hunt found:
+  the new `roleKind`-absent fallback branch still resolved a real collision silently with zero
+  warning; fixed to warn on ambiguity even when the model omits `roleKind`. Final adversarial
+  re-hunt: CLEAN, 0 critical/high.
+- **P3** (`42ddbf2`, reviewed APPROVE + hunted CLEAN): orchestrator generalized from 2 orbits to
+  3 — `startOrbits()`/`stopSchedulers()` extended to 3 handles, `exitIfBothOrbitsFailed()` renamed
+  `exitIfAllOrbitsFailed()` (exits only when all 3 are undefined; explicit new test coverage for
+  every 1-of-3 and 2-of-3 partial-failure permutation), shared `sweepState` confirmed
+  orbit-count-agnostic. `run.ts`/`scheduler.ts` confirmed zero-diff throughout (never touched).
+- **P4** (`5a549fc`, fast-pathed): Helm RBAC — `role.yaml` 6→7 rules (namespaced `roles`),
+  `clusterrole.yaml` 1→2 rules (cluster-scoped `clusterroles`), `helm lint`/`kubeconform` both
+  pass, zero write verbs.
+- **P5** (`6f0dc5a` + 2 REM-FIX cycles — `be01623`/`37ef02b`, both user-approved past the
+  circuit-breaker threshold): planted-incident fixtures + the real live-`kind`-cluster exit gate.
+  First live-cluster attempt FAILed: `evals/src/stub-servers/local-triage-stub.ts`'s
+  `DISAMBIGUATING_KEY` map had no entry for `excessive-permission-binding`, and its key set was
+  a strict subset of `cluster-admin-sa`'s, so `cluster-admin-sa`'s canned response was served
+  instead — fixed via a `present`+`absent` `KeyRule`. Second live-cluster attempt FAILed on a
+  DIFFERENT, deeper bug in the same file: `keyRuleMatches()` substring-searched the entire
+  serialized `clusterData` blob rather than checking genuine top-level keys, so a real cluster's
+  ~71 built-in ClusterRoles (whose `PolicyRule.resources` arrays contain the literal string
+  `"deployments"`) false-matched `crash-loop-new-image`'s key — fixed by reworking matching to
+  check `Object.keys(clusterData)`, mirroring `byo-verdict-stub.ts`'s already-correct exact-field
+  discipline. Third attempt: full PASS, 7/7 scenarios, both incidents' verdicts independently
+  confirmed at 3 layers (contract test, `/api/verdicts`, raw `evidence.jsonl` inside the pod),
+  RBAC re-check clean, `thaamiru-sandbox` confirmed untouched via full detail comparison across
+  all 3 attempts.
+- **P6** (`2f458c5`, reviewed APPROVE + hunted CLEAN): `OrbitalView.tsx` renders Identity as a
+  third live orbit node; `FLOW_TARGETS`'s typing debt (flagged during the Network orbit build)
+  closed — `Record<string,{...}>` → `Record<(typeof LIVE_ORBIT_NAMES)[number],{...}>`, empirically
+  proven via a deliberate typo injection (`tsc` fails with `TS2561`, not a silent blank render).
+  Human-verify checkpoint satisfied via a real `scripts/demo.sh` run (241s, 16 verdicts) viewed
+  live in a browser: three independent, non-overlapping live orbit nodes (Workloads/Network/
+  Identity), Posture correctly reduced to the sole dim "not built" node, "3 orbit(s) watching"
+  topbar copy, no console errors.
+
+**Verification:**
+- `pnpm typecheck && pnpm lint && pnpm test` (full workspace) → exit 0 throughout every phase;
+  final full-workspace regression 652/652 tests green across 8 packages.
+- 4 real live-`kind`-cluster runs total this workflow (3 for Phase 5's own exit gate across its
+  2 REM-FIXes, 1 `scripts/demo.sh` run for Phase 6's visual check) — every one confirmed
+  `thaamiru-sandbox` byte-for-byte/structurally untouched before and after.
+- 4 REM-FIX cycles total (Phase 2 ×2, Phase 5 ×2), circuit breaker correctly gated user approval
+  for cycles 3 and 4; every fix independently re-reviewed/re-hunted before phase exit — REM-FIX
+  #4's re-review was deliberately adversarial (rebuilt the pre-fix state and reproduced the exact
+  live-cluster failure mode from scratch, rather than trusting a synthetic simulation, per the
+  lesson learned from REM-FIX #3's re-review having missed the deeper bug).
+
+**Deferred (non-blocking, tracked):**
+- `orbitStatuses`/`INITIAL_ORBIT_STATUSES` in `OrbitalView.tsx` remain `Record<string, OrbitStatus>`
+  — the same typing-debt class `FLOW_TARGETS` just closed persists here; empirically confirmed a
+  typo'd literal key does NOT fail to compile (unlike `FLOW_TARGETS`), though no live bug exists
+  today since all current literals are correct.
+- `evals/src/stub-servers/local-triage-stub.ts`'s `candidates` filter (`responseIds.filter(id =>
+  lastContent.includes(id))`) still substring-searches the full serialized blob for incident-id
+  slugs — low risk (project-invented hyphenated slugs, unlikely to collide with real cluster data)
+  and structurally mitigated by the now-fixed `keyRuleMatches` gate, but same shape as the fixed
+  bug class; worth a hardening pass if more incidents are added.
+- No test exercises `local-triage-stub.ts`'s full 8-incident merged registry (the shape
+  `serve.ts` actually uses in a live run) — every existing spec test registers only 1-2 incidents
+  at a time.
+- `scripts/demo.sh` does not plant the 2 new Identity-orbit incident fixtures (same deferred
+  status as the Network orbit's own still-outstanding demo.sh update) — during the Phase 6 visual
+  check this caused the Identity node to display a mismatched `privileged-pod-appeared` finding
+  (the eval stub's null-ruled fallback path, not a defect — Phase 5's live exit gate already
+  proved Identity's own investigations correct with the real planted fixtures).
+- `evals/Dockerfile`'s "new workspace package needs its own Dockerfile COPY line" bug class did
+  NOT recur this build (proactively added in Phase 5's own authoring step) — the automated
+  lint/CI check suggested by the Network orbit's own deferred note is still not built.
+
 ## 2026-09-10 — Network orbit (Orbital's 2nd orbit, v1.1 scope) — BUILD COMPLETE, 6/6 PHASES
 
 **What was done:**
