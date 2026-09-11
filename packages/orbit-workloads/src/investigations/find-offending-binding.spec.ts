@@ -1,4 +1,5 @@
 import { describe, test, expect, vi } from 'vitest';
+import { RemediationActionSchema } from '@orbital/core';
 import { findOffendingBinding } from './find-offending-binding.js';
 
 describe('findOffendingBinding', () => {
@@ -15,6 +16,7 @@ describe('findOffendingBinding', () => {
     });
 
     expect(result).toEqual({ type: 'DeleteResource', resourceKind: 'ClusterRoleBinding', name: 'suspicious-sa-cluster-admin' });
+    expect(RemediationActionSchema.safeParse(result).success).toBe(true);
   });
 
   test('synthetic namespaced-RoleBinding case resolves to a DeleteResource RoleBinding action with namespace populated', () => {
@@ -36,6 +38,46 @@ describe('findOffendingBinding', () => {
       name: 'suspicious-role-binding',
       namespace: 'orbital-evals',
     });
+    expect(RemediationActionSchema.safeParse(result).success).toBe(true);
+  });
+
+  test('malformed cluster data: sole matching ClusterRoleBinding has undefined name refuses to attach and warns', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const clusterRoleBindings = [{
+      name: undefined,
+      roleRef: { kind: 'ClusterRole', name: 'cluster-admin' },
+      subjects: [{ kind: 'ServiceAccount', name: 'suspicious-sa', namespace: 'orbital-evals' }],
+    }];
+
+    const result = findOffendingBinding([], clusterRoleBindings, {
+      serviceAccount: 'suspicious-sa',
+      namespace: 'orbital-evals',
+    });
+
+    expect(result).toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    warnSpy.mockRestore();
+  });
+
+  test('malformed cluster data: sole matching RoleBinding has undefined namespace refuses to attach and warns', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const roleBindings = [{
+      name: 'suspicious-role-binding',
+      namespace: undefined,
+      roleRef: { kind: 'ClusterRole', name: 'cluster-admin' },
+      subjects: [{ kind: 'ServiceAccount', name: 'suspicious-sa', namespace: 'orbital-evals' }],
+    }];
+
+    const result = findOffendingBinding(roleBindings, [], {
+      serviceAccount: 'suspicious-sa',
+      namespace: 'orbital-evals',
+    });
+
+    expect(result).toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    warnSpy.mockRestore();
   });
 
   test('zero matches returns undefined', () => {

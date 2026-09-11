@@ -1,4 +1,4 @@
-import type { RemediationAction } from '@orbital/core';
+import { RemediationActionSchema, type RemediationAction } from '@orbital/core';
 
 export interface BindingSubject { kind?: string; name?: string; namespace?: string; }
 export interface RoleBindingSummary { name?: string; namespace?: string; roleRef: { kind?: string; name?: string }; subjects: BindingSubject[]; }
@@ -42,9 +42,17 @@ export function findOffendingBinding(
     }
     return undefined;
   }
-  if (matchingClusterRoleBindings[0]) {
-    return { type: 'DeleteResource', resourceKind: 'ClusterRoleBinding', name: matchingClusterRoleBindings[0].name! };
+  const candidate = matchingClusterRoleBindings[0]
+    ? { type: 'DeleteResource' as const, resourceKind: 'ClusterRoleBinding' as const, name: matchingClusterRoleBindings[0].name }
+    : { type: 'DeleteResource' as const, resourceKind: 'RoleBinding' as const, name: matchingRoleBindings[0]!.name, namespace: matchingRoleBindings[0]!.namespace };
+
+  const parsed = RemediationActionSchema.safeParse(candidate);
+  if (!parsed.success) {
+    console.warn(
+      '[findOffendingBinding] resolved binding failed RemediationActionSchema validation ' +
+      '(malformed name/namespace in cluster data) -- refusing to attach.',
+    );
+    return undefined;
   }
-  const rb = matchingRoleBindings[0]!;
-  return { type: 'DeleteResource', resourceKind: 'RoleBinding', name: rb.name!, namespace: rb.namespace! };
+  return parsed.data;
 }
