@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import { execSync } from 'node:child_process';
-import { createServer, type Server } from 'node:http';
+import { type Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import * as crypto from 'node:crypto';
 import * as os from 'node:os';
@@ -153,13 +153,20 @@ async function waitFor<T>(fn: () => T | undefined, timeoutMs = 5000, intervalMs 
   }
 }
 
+/** Only a 404 (real "not found yet") is a retryable/expected condition here -- anything else
+ *  (RBAC denial, network failure, auth expiry, ...) is a real error and must surface immediately
+ *  rather than being swallowed behind a generic wait-loop timeout. */
+function isNotFoundError(err: unknown): boolean {
+  return (err as { code?: number }).code === 404;
+}
+
 async function expectClusterRoleBindingDeleted(rbac: Rbac, name: string, timeoutMs = 8000): Promise<void> {
   const start = Date.now();
   for (;;) {
     try {
       await rbac.readClusterRoleBinding({ name });
     } catch (err) {
-      if ((err as { code?: number }).code === 404) return;
+      if (isNotFoundError(err)) return;
       throw err;
     }
     if (Date.now() - start >= timeoutMs) throw new Error(`ClusterRoleBinding ${name} still exists after ${timeoutMs}ms`);
@@ -169,6 +176,21 @@ async function expectClusterRoleBindingDeleted(rbac: Rbac, name: string, timeout
 
 async function expectClusterRoleBindingExists(rbac: Rbac, name: string): Promise<void> {
   await rbac.readClusterRoleBinding({ name }); // throws if missing
+}
+
+/** Read-after-write wait: retries only on a real "not found yet" (404); any other error
+ *  (RBAC denial, network failure, ...) rethrows immediately instead of hiding behind the
+ *  wait-loop timeout. Mirrors expectClusterRoleBindingDeleted's fail-fast pattern. */
+async function waitForClusterRoleBindingToExist(rbac: Rbac, name: string, timeoutMs = 10_000): Promise<void> {
+  await waitFor(async () => {
+    try {
+      await rbac.readClusterRoleBinding({ name });
+      return true;
+    } catch (err) {
+      if (isNotFoundError(err)) return undefined;
+      throw err;
+    }
+  }, timeoutMs);
 }
 
 async function readApprovalEvents(store: JsonlAuditStore): Promise<ApprovalLifecycleEvent[]> {
@@ -224,14 +246,7 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
     plantFixture();
     // Read-after-write safety margin: confirm the ClusterRoleBinding is genuinely visible via
     // the same client the investigation and executor will use before any scenario runs.
-    await waitFor(async () => {
-      try {
-        await rbac.readClusterRoleBinding({ name: CRB_NAME });
-        return true;
-      } catch {
-        return undefined;
-      }
-    }, 10_000);
+    await waitForClusterRoleBindingToExist(rbac, CRB_NAME);
   }, 60_000);
 
   afterAll(async () => {
@@ -243,6 +258,10 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
   });
 
   test('Scenario 1: approve via an external (Slack/webhook-style) channel deletes the ClusterRoleBinding', async () => {
+    // Precondition: beforeAll planted this fixture and confirmed it visible. Assert again here so
+    // a violated precondition fails immediately with an attributable message.
+    await expectClusterRoleBindingExists(rbac, CRB_NAME);
+
     const verdict = await runClusterAdminInvestigation();
     expect(verdict.remediationAction).toEqual({ type: 'DeleteResource', resourceKind: 'ClusterRoleBinding', name: CRB_NAME });
 
@@ -260,13 +279,15 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
     expect(respondBody).toEqual({ accepted: true });
 
     await expectClusterRoleBindingDeleted(rbac, CRB_NAME);
+    await closeServer(server);
   }, 30_000);
 
   test('Scenario 2: reject via an external (Slack/webhook-style) channel leaves the ClusterRoleBinding untouched', async () => {
+    // Precondition: Scenario 1 must have genuinely deleted the binding before we re-plant.
+    await expectClusterRoleBindingDeleted(rbac, CRB_NAME, 2000);
+
     plantFixture(); // re-plant: Scenario 1 genuinely deleted the binding
-    await waitFor(async () => {
-      try { await rbac.readClusterRoleBinding({ name: CRB_NAME }); return true; } catch { return undefined; }
-    }, 10_000);
+    await waitForClusterRoleBindingToExist(rbac, CRB_NAME);
 
     const verdict = await runClusterAdminInvestigation();
     const capturingSink = new CapturingNotificationSink();
@@ -281,9 +302,13 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
 
     await new Promise((r) => setTimeout(r, 500)); // grace period: prove nothing async deletes it
     await expectClusterRoleBindingExists(rbac, CRB_NAME);
+    await closeServer(server);
   }, 30_000);
 
   test('Scenario 3: an unanswered approval times out fail-closed — binding untouched, timed_out event recorded', async () => {
+    // Precondition: Scenario 2 rejected, leaving the binding in place.
+    await expectClusterRoleBindingExists(rbac, CRB_NAME);
+
     const verdict = await runClusterAdminInvestigation();
     const capturingSink = new CapturingNotificationSink();
     const deps = buildExecutorDeps({ store, rbac, externalSink: capturingSink, timeoutMsOverride: 500 });
@@ -300,9 +325,13 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
 
     await new Promise((r) => setTimeout(r, 300)); // grace period past the timeout firing
     await expectClusterRoleBindingExists(rbac, CRB_NAME);
+    await closeServer(server);
   }, 30_000);
 
   test('Scenario 4: approve via the UI token-free custody path (no Slack/webhook configured) deletes the ClusterRoleBinding', async () => {
+    // Precondition: Scenario 3 timed out fail-closed, leaving the binding in place.
+    await expectClusterRoleBindingExists(rbac, CRB_NAME);
+
     const verdict = await runClusterAdminInvestigation();
     const deps = buildExecutorDeps({ store, rbac }); // no externalSink: the "fresh install" condition
     const { baseUrl, server } = await startExecutorServer(deps);
@@ -316,13 +345,15 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
 
     const approvedEvent = await waitForApprovalEvent(store, (e) => e.type === 'approved' && e.approvalId === approvalId);
     expect(approvedEvent.channel).toBe('ui');
+    await closeServer(server);
   }, 30_000);
 
   test('Scenario 5: reject via the UI token-free custody path leaves the ClusterRoleBinding untouched', async () => {
+    // Precondition: Scenario 4 must have genuinely deleted the binding before we re-plant.
+    await expectClusterRoleBindingDeleted(rbac, CRB_NAME, 2000);
+
     plantFixture(); // re-plant: Scenario 4 genuinely deleted the binding
-    await waitFor(async () => {
-      try { await rbac.readClusterRoleBinding({ name: CRB_NAME }); return true; } catch { return undefined; }
-    }, 10_000);
+    await waitForClusterRoleBindingToExist(rbac, CRB_NAME);
 
     const verdict = await runClusterAdminInvestigation();
     const deps = buildExecutorDeps({ store, rbac });
@@ -338,9 +369,13 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
 
     const rejectedEvent = await waitForApprovalEvent(store, (e) => e.type === 'rejected' && e.approvalId === approvalId);
     expect(rejectedEvent.channel).toBe('ui');
+    await closeServer(server);
   }, 30_000);
 
   test('Scenario 6: replaying an already-consumed confirmationCode is rejected without undoing the real approve', async () => {
+    // Precondition: Scenario 5 rejected, leaving the binding in place.
+    await expectClusterRoleBindingExists(rbac, CRB_NAME);
+
     const verdict = await runClusterAdminInvestigation();
     const deps = buildExecutorDeps({ store, rbac });
     const { baseUrl, server } = await startExecutorServer(deps);
@@ -357,13 +392,16 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
 
     // The no-op replay must not undo the first, successful approve.
     await expectClusterRoleBindingDeleted(rbac, CRB_NAME, 1000);
+    await closeServer(server);
   }, 30_000);
 
   test('Scenario 7: missing/wrong confirmationCode is rejected without touching the cluster or locking out the real follow-up call', async () => {
+    // Precondition: Scenario 6's successful approve must have genuinely deleted the binding
+    // before we re-plant.
+    await expectClusterRoleBindingDeleted(rbac, CRB_NAME, 2000);
+
     plantFixture(); // fresh re-plant, per this scenario's own spec
-    await waitFor(async () => {
-      try { await rbac.readClusterRoleBinding({ name: CRB_NAME }); return true; } catch { return undefined; }
-    }, 10_000);
+    await waitForClusterRoleBindingToExist(rbac, CRB_NAME);
 
     const verdict = await runClusterAdminInvestigation();
     const deps = buildExecutorDeps({ store, rbac });
@@ -398,6 +436,48 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
     for (const e of resolutionEvents) {
       expect(e.timestamp >= beforeCaseC).toBe(true);
     }
+    await closeServer(server);
+  }, 30_000);
+
+  test('Scenario 8: malformed remediationAction is rejected before touching the real cluster', async () => {
+    // Precondition: Scenario 7's Case C successful approve must have genuinely deleted the
+    // binding before this scenario re-plants and asserts it stays untouched.
+    await expectClusterRoleBindingDeleted(rbac, CRB_NAME, 2000);
+
+    plantFixture(); // fresh re-plant so this scenario has a real fixture to prove is untouched
+    await waitForClusterRoleBindingToExist(rbac, CRB_NAME);
+
+    const verdict = await runClusterAdminInvestigation();
+    const deps = buildExecutorDeps({ store, rbac });
+    const { baseUrl, server } = await startExecutorServer(deps);
+    cleanupFns.push(() => closeServer(server));
+
+    // Malformed remediationAction: `resourceKind: 'NotARealKind'` is not one of
+    // RemediationActionSchema's allowed resourceKind values ('RoleBinding' | 'ClusterRoleBinding')
+    // -- this is exactly the unchecked-cast class of bug that commit 80036f5 fixed
+    // (VerdictSchema.safeParse(body.verdict) in http-server.ts). Every other field is the real,
+    // schema-conforming verdict produced by the real investigation, so this parse failure is
+    // attributable specifically to remediationAction validation, not to some unrelated field.
+    // POSTed directly at the real HTTP surface, backed by the real rbac client used by every
+    // other scenario in this file -- not a mocked broker/unit double (unlike http-server.spec.ts's
+    // existing unit coverage, whose fake broker never resolves).
+    const malformedBody = {
+      verdict: {
+        ...verdict,
+        remediationAction: { type: 'DeleteResource', resourceKind: 'NotARealKind', name: CRB_NAME },
+      },
+    };
+    const res = await fetch(`${baseUrl}/apply`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(malformedBody),
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe('invalid_verdict');
+
+    // The real ClusterRoleBinding fixture must be provably untouched by the rejected request.
+    await expectClusterRoleBindingExists(rbac, CRB_NAME);
+    await closeServer(server);
   }, 30_000);
 
   test('the full approval lifecycle event sequence appears in order across all 7 scenarios, and the evidence chain verifies', async () => {

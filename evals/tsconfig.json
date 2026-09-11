@@ -1,7 +1,15 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
-    "rootDir": "src",
+    // rootDir widened to the workspace root (not "src"): exit-gate-apply-recommendations.integration
+    // .spec.ts imports packages/orchestrator/src/remediation/{http-server,custody-store}.ts by
+    // relative path (that package only publishes dist/index.js, not a `remediation` subpath -- see
+    // the spec file's own header comment). A fixed rootDir of "src" (or an inferred rootDir scoped
+    // to "include": ["src"]) rejects those cross-package files with TS6059 even though
+    // `tsc --noEmit` never emits anything. "../" covers both evals/src and packages/*/src, so this
+    // intentional cross-package inclusion typechecks. outDir below is otherwise unused: this
+    // project's `build` script runs tsup, not tsc, and tsc here always runs with --noEmit.
+    "rootDir": "..",
     "outDir": "dist",
     "types": ["node", "vitest/globals"]
   },
