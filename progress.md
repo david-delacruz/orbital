@@ -2,6 +2,97 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## 2026-09-11 — Applying recommendations with human approval (first v2 feature) — BUILD COMPLETE, 8/8 PHASES
+
+**What was done:**
+The first v2-scope feature and the first write-capable capability this project has ever shipped —
+previously every agent/orbit was strictly read-only (`TrustedToolRegistry`, RBAC `get/list/watch`
+only). This feature lets a human approve a deterministically-constructed remediation
+(currently: delete the offending RoleBinding/ClusterRoleBinding from
+`orbit-workloads`'s `service-account-cluster-admin` investigation) from the control-room UI, via
+Slack/webhook, with a fail-closed approval broker and a completely separate write-capable RBAC
+identity. Brainstormed, planned (3 review passes — pass 1 found a genuine BLOCKING gap: the
+original plan let the UI *request* approval but never *resolve* one without Slack/webhook
+configured; user then explicitly chose to harden the UI-resolve path with a second,
+independent `confirmationCode` safeguard beyond the original callback-token design, added via a
+2nd re-plan and verified by a 3rd review pass), then built in 8 phases:
+
+- **P1** (`148f1c3`): `hitl` (shield's fail-closed approval broker) extracted verbatim into
+  `packages/core/src/hitl/`, root-barrel-only (kept out of the browser-safe `verdict` subpath
+  since it imports `node:crypto`).
+- **P2** (`5e7d143` + REM-FIX `02d472e`): additive `Verdict.remediationAction` field +
+  `packages/core/src/hitl/approval-log.ts`'s audit-lifecycle bridge. REM-FIX added zod validation
+  to `parseApprovalEventFromEntry` (was unchecked casts) and a `namespace`/`resourceKind`
+  cross-field invariant to `RemediationActionSchema` via `superRefine`.
+- **P3** (`4b573e6` + REM-FIX `c4c790e`): `findOffendingBinding()`, a fail-closed deterministic
+  resolver (0 or 2+ matches → no remediation attached, never guesses) wired into
+  `service-account-cluster-admin` via a new trailing-optional param. REM-FIX made the resolver
+  self-validate its own output against `RemediationActionSchema` rather than relying on a distant
+  `VerdictSchema.parse()` call to catch a malformed name/namespace.
+- **P4** (`04df401` + REM-FIX `80036f5`): the actual write-capable execution path —
+  `packages/orchestrator/src/remediation/` (approval-flow state machine, custody-token store,
+  confirmation-code store, HTTP server, K8s delete executor). REM-FIX (CRITICAL) added
+  `VerdictSchema.safeParse()` validation to `POST /apply` (was an unchecked cast — could have let a
+  malformed `resourceKind` reach a live delete) and closed an unbounded `ConfirmationCodeStore`/
+  custody-map memory leak on timeout/Slack-resolved approvals.
+- **P5** (`8e060f9` + REM-FIX `ec5dcbc`): Helm chart for a wholly separate `remediation-executor`
+  Deployment/ServiceAccount/Role/ClusterRole (`get`+`delete` only on
+  rolebindings/clusterrolebindings — never reusing the shared read-only orbit ServiceAccount).
+  REM-FIX (CRITICAL) added a missing egress NetworkPolicy rule (K8s NetworkPolicy requires both
+  sides; the ingress side alone silently dropped every audit-append call) plus readiness/liveness
+  probes and `securityContext` hardening.
+- **P6** (`00b3a50` + REM-FIX `af77fd2`): `server`'s proxy controllers (`apply.controller.ts`,
+  `approvals.controller.ts`) + SSE `remediation-status` relay. REM-FIX guarded an unguarded
+  `parseApprovalEventFromEntry` call in the SSE poll loop (a malformed entry was killing the SSE
+  connection for *every* connected UI client, not just the remediation panel) and wrapped all 3
+  proxy `fetch()` calls to return 502 instead of an uncaught rejection on network failure.
+- **P7** (`9079d91` + 5 REM-FIX rounds — `f82f598`/`002ada6`/`a448888`/`c290dc7`): UI Apply/Approve/
+  Reject on `VerdictDetail`. This was the hardest phase — 3 successive rounds each fixed one
+  direction of a race between two uncoordinated state sources (direct HTTP responses vs. the SSE
+  stream) before a genuine root-cause fix (ref-based staleness guards, `approvalIdRef`/
+  `applyPhaseRef`) closed it. Also fixed: a real double-submit bug (Apply's Continue button had no
+  in-flight guard, unlike Approve/Reject), silent failure on network errors, a 403 dead-end with no
+  recovery path, and 2 unguarded `res.json()` calls that could permanently freeze all 4 buttons on
+  a non-JSON error body.
+- **P8** (`3255f47` + 2 REM-FIX rounds — `1e8e1dc`/`103c1e5`): live-cluster exit gate,
+  `evals/src/exit-gate-apply-recommendations.integration.spec.ts`, 8 scenarios against a real
+  `kind` cluster (approve/reject/timeout via external channel; approve/reject/replay/negative-code
+  via the UI's token-free path; a malformed-input scenario proving the P4 validation fix holds
+  live). REM-FIX rounds fixed: `pnpm typecheck`/`pnpm lint` both broken by a cross-package
+  `rootDir` violation and an unused import; the harness itself never sent malformed input to the
+  real write path (couldn't have caught a regression of P4's validation fix); 4 wait-loops
+  swallowing all errors instead of just 404; unclosed per-scenario servers; no per-scenario
+  precondition assertions; and finally a genuine bug in the shared `waitFor` test helper itself
+  (never actually awaited async predicates, so it "succeeded" after 1 attempt regardless of
+  resolved value) — fixed at its root, extracted to `evals/src/wait-for.ts` with its own
+  cluster-free unit test proving RED→GREEN.
+
+**REM-FIX total: 11 cycles, 8 explicit user sign-offs past the circuit-breaker threshold**
+(remfix_count hit 3 during P4; every cycle after that was individually presented to and approved
+by the user, including 2 cases where the user chose to fix rather than defer against my own
+recommendation, and one explicit "fix everything, all critical + all high" full-scope approval on
+P8). This is by far the most heavily remediated single feature this project has built — expected,
+given it's the first write-capable path and the first UI screen managing two independent async
+state sources (HTTP + SSE).
+
+**Verification:**
+- `pnpm typecheck && pnpm lint && pnpm test` — green across all 9 workspace packages (core,
+  orbit-workloads, orbit-network, orbit-identity, orbit-posture, orchestrator, server, ui, evals).
+- Live-cluster exit gate: `cd evals && pnpm exec vitest run --config vitest.integration.config.ts
+  exit-gate-apply-recommendations.integration.spec.ts` → 9/9 passed against a real `kind-orbital`
+  cluster (8 scenarios + the cross-scenario evidence-chain/`verifyChain()` check), independently
+  re-run twice more by review passes for confirmation.
+- Cluster safety: `thaamiru-sandbox` (a real, pre-existing, unrelated cluster) confirmed untouched
+  throughout via before/after `kubectl get nodes,ns -o wide` diffs at every phase touching the
+  cluster.
+
+**Architecture landed:** a wholly separate `remediation-executor` Pod/ServiceAccount (never the
+shared read-only orbit identity), gated by `hitl`'s fail-closed approval broker plus a
+user-directed second safeguard (`confirmationCode`) so the UI can resolve an approval without ever
+needing the raw Slack/webhook callback token exposed to the browser. Every lifecycle event
+(requested/approved/rejected/timed_out/executed/outcome) appends to the same hash-chained evidence
+log every verdict already uses.
+
 ## 2026-09-11 — Posture orbit (Orbital's 4th and FINAL v1.1 orbit) — BUILD COMPLETE, 6/6 PHASES — v1.1 SCOPE FULLY SHIPPED
 
 **What was done:**
