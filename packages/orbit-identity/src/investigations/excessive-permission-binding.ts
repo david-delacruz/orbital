@@ -1,6 +1,7 @@
 import type { Verdict } from '@orbital/core';
 import { buildTriagePrompt } from '../prompt/build-triage-prompt.js';
 import { TriageFindingSchema } from '../model-tier/identity-triage-finding-schema.js';
+import { parseModelJson } from '@orbital/core';
 import { findSubjectPod } from './find-subject-pod.js';
 import { dispatchAndParse } from './dispatch-and-parse.js';
 import { assembleAndAppendVerdict } from './assemble-verdict.js';
@@ -85,7 +86,7 @@ function resolveMatchedRole(
  * subject pod and the matched Role/ClusterRole object for evidence-minimization purposes
  * (never dumping the full lists into evidence).
  */
-export async function investigateExcessivePermissionBinding(ctx: InvestigationContext): Promise<Verdict> {
+export async function investigateExcessivePermissionBinding(ctx: InvestigationContext): Promise<Verdict | null> {
   // dispatchAndParse() throws a clear, attributable error if any tool call fails, instead of
   // letting a failed call's {error:'k8s-api-error',...} shape flow through as real data.
   const pods = await dispatchAndParse<{ pods: Array<{ name?: string; labels?: Record<string, string>; [key: string]: unknown }> }>(
@@ -100,7 +101,8 @@ export async function investigateExcessivePermissionBinding(ctx: InvestigationCo
 
   const triageResp = await ctx.triageClient.chat({ messages: buildTriagePrompt(clusterData) });
   const triageText = triageResp.content.find((c) => c.type === 'text')?.text ?? '{}';
-  const triage = TriageFindingSchema.parse(JSON.parse(triageText));
+  const triage = TriageFindingSchema.parse(parseModelJson(triageText));
+  if (!triage.incidentDetected) return null;
 
   const now = (ctx.now ?? (() => new Date().toISOString()))();
   const subjectPod = findSubjectPod(pods.pods, triage.subject);

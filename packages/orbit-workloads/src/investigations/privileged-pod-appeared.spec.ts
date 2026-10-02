@@ -25,6 +25,8 @@ describe('investigatePrivilegedPodAppeared', () => {
 
     const verdict = await investigatePrivilegedPodAppeared(ctx);
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(calls).toEqual(['list_pods', 'list_events']);
     expect(verdict.affectedAsset.pod).toBe('debug-tools');
     expect(verdict.whatHappened).toContain('privileged');
@@ -55,8 +57,8 @@ describe('investigatePrivilegedPodAppeared', () => {
     const verdict = await investigatePrivilegedPodAppeared(ctx);
 
     expect(calls).toEqual(['list_pods', 'list_events']);
-    expect(verdict.checked).toHaveLength(1);
-    expect(verdict.checked[0]).toMatchObject({ reassuring: true });
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
   });
 
   test('throws a clear, attributable error when list_events fails, instead of crashing inside findSubjectPod or silently writing a bad verdict (Fix 1, REM-FIX)', async () => {

@@ -41,6 +41,8 @@ describe('runPostureInvestigation', () => {
 
     const verdict = await runPostureInvestigation('orphaned-powerful-serviceaccount', ctx);
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
     expect(store.append).toHaveBeenCalledTimes(1);
   });
@@ -71,6 +73,8 @@ describe('runPostureInvestigation', () => {
     };
 
     const verdict = await runPostureInvestigation('missing-default-deny-networkpolicy', ctx);
+
+    if (!verdict) throw new Error('expected a verdict, got null');
 
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
     expect(store.append).toHaveBeenCalledTimes(1);

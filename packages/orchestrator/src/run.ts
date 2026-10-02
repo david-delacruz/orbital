@@ -16,7 +16,7 @@ export class TimeoutError extends Error {}
 interface OrbitLike {
   kind: string;
   investigationKinds: readonly string[];
-  runInvestigation(kind: string, ctx: InvestigationContext): Promise<Verdict>;
+  runInvestigation(kind: string, ctx: InvestigationContext): Promise<Verdict | null>;
 }
 
 export interface RunConfig {
@@ -154,7 +154,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
           orbit.runInvestigation(kind, investigationCtx),
           config.investigationTimeoutMs ?? DEFAULT_INVESTIGATION_TIMEOUT_MS,
         );
-        collected.push({ investigationKind: kind, verdict });
+        if (verdict) collected.push({ investigationKind: kind, verdict });
       } catch (err) {
         console.error(`[orchestrator] investigation "${kind}" did not complete:`, err);
         const reason = err instanceof TimeoutError ? 'timeout' : err instanceof ContextGateHaltError ? 'context' : 'error';

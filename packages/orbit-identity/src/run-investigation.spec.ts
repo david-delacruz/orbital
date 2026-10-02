@@ -42,6 +42,8 @@ describe('runIdentityInvestigation', () => {
 
     const verdict = await runIdentityInvestigation('excessive-permission-binding', ctx);
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
     expect(store.append).toHaveBeenCalledTimes(1);
   });
@@ -74,6 +76,8 @@ describe('runIdentityInvestigation', () => {
     };
 
     const verdict = await runIdentityInvestigation('cross-namespace-role-binding', ctx);
+
+    if (!verdict) throw new Error('expected a verdict, got null');
 
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
     expect(store.append).toHaveBeenCalledTimes(1);

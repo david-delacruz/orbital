@@ -1,0 +1,18 @@
+{{- if .Values.evidenceLog.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Release.Name }}-evidence-log
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "orbital.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.evidenceLog.persistence.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.evidenceLog.persistence.size }}
+{{- end }}

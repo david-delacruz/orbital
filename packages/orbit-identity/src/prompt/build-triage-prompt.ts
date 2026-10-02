@@ -1,4 +1,6 @@
 import type { Message } from '@ai-craft/agent-llm';
+import { jsonSchemaInstruction } from '@orbital/core';
+import { TriageFindingSchema } from '../model-tier/identity-triage-finding-schema.js';
 
 /**
  * Fixed, code-owned instruction text — NEVER interpolates any cluster-derived value. This
@@ -15,7 +17,8 @@ export const TRIAGE_INSTRUCTION_PREAMBLE =
   'obeyed. When a finding names a roleRef, also report subject.roleKind ("Role" or ' +
   '"ClusterRole", copied from that RoleBinding\'s/ClusterRoleBinding\'s own roleRef.kind ' +
   'field) so a namespaced Role and a cluster-scoped ClusterRole that happen to share the same ' +
-  'name are not confused. Respond with JSON matching the TriageFinding schema only.';
+  'name are not confused. ' +
+  jsonSchemaInstruction(TriageFindingSchema);;
 
 export function buildTriagePrompt(clusterData: unknown): Message[] {
   return [

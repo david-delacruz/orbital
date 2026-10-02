@@ -50,6 +50,8 @@ describe('investigateExcessivePermissionBinding', () => {
 
     const verdict = await investigateExcessivePermissionBinding(ctx);
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(calls).toEqual(['list_pods', 'list_role_bindings', 'list_cluster_role_bindings', 'list_roles', 'list_cluster_roles']);
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
     expect(verdict.affectedAsset).toEqual({ pod: 'over-privileged', namespace: 'orbital-evals', serviceAccount: 'suspicious-sa' });
@@ -81,6 +83,8 @@ describe('investigateExcessivePermissionBinding', () => {
 
     const verdict = await investigateExcessivePermissionBinding(ctx);
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
     expect(verdict.evidence[0].rawFields).toMatchObject({ matchedRole: { name: 'wildcard-resources' } });
     expect(store.append).toHaveBeenCalledTimes(1);
@@ -106,6 +110,8 @@ describe('investigateExcessivePermissionBinding', () => {
     const ctx = { registry, namespace: 'orbital-evals', triageClient: scriptedClient({ triage: triageResponse }), verdictClient: scriptedClient({ verdict: FLAGGED_VERDICT_RESPONSE }), store, now: () => '2026-09-10T12:00:00.000Z' };
 
     const verdict = await investigateExcessivePermissionBinding(ctx);
+
+    if (!verdict) throw new Error('expected a verdict, got null');
 
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
     expect(verdict.evidence[0].rawFields).toMatchObject({ matchedRole: { name: 'wildcard-verbs' } });
@@ -133,10 +139,8 @@ describe('investigateExcessivePermissionBinding', () => {
 
     const verdict = await investigateExcessivePermissionBinding(ctx);
 
-    expect(VerdictSchema.parse(verdict)).toBeTruthy();
-    expect(verdict.checked).toHaveLength(1);
-    expect(verdict.checked[0]).toMatchObject({ reassuring: true });
-    expect(store.append).toHaveBeenCalledTimes(1);
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
   });
 
   test('(d) a RoleBinding referencing a ClusterRole by roleRef.kind resolves matchedRole against clusterRoles, not roles', async () => {
@@ -160,6 +164,8 @@ describe('investigateExcessivePermissionBinding', () => {
     const ctx = { registry, namespace: 'orbital-evals', triageClient: scriptedClient({ triage: triageResponse }), verdictClient: scriptedClient({ verdict: FLAGGED_VERDICT_RESPONSE }), store, now: () => '2026-09-10T12:00:00.000Z' };
 
     const verdict = await investigateExcessivePermissionBinding(ctx);
+
+    if (!verdict) throw new Error('expected a verdict, got null');
 
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
     expect(verdict.evidence[0].rawFields).toMatchObject({
@@ -189,6 +195,8 @@ describe('investigateExcessivePermissionBinding', () => {
 
     const verdict = await investigateExcessivePermissionBinding(ctx);
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
     expect(verdict.affectedAsset).toEqual({ pod: 'over-privileged', namespace: 'orbital-evals', serviceAccount: 'suspicious-sa' });
     expect(store.append).toHaveBeenCalledTimes(1);
@@ -215,10 +223,8 @@ describe('investigateExcessivePermissionBinding', () => {
 
     const verdict = await investigateExcessivePermissionBinding(ctx);
 
-    expect(VerdictSchema.parse(verdict)).toBeTruthy();
-    expect(verdict.evidence[0].rawFields).toMatchObject({ pod: {} });
-    expect(verdict.affectedAsset.pod).toBeUndefined();
-    expect(store.append).toHaveBeenCalledTimes(1);
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
   });
 
   test('(g) empty roles/clusterRoles/roleBindings/clusterRoleBindings results do NOT flag and do not crash — matchedRole is {} since no roleName resolves', async () => {
@@ -242,9 +248,8 @@ describe('investigateExcessivePermissionBinding', () => {
 
     const verdict = await investigateExcessivePermissionBinding(ctx);
 
-    expect(VerdictSchema.parse(verdict)).toBeTruthy();
-    expect(verdict.evidence[0].rawFields).toMatchObject({ matchedRole: {} });
-    expect(store.append).toHaveBeenCalledTimes(1);
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
   });
 
   test('(h) a Role and a ClusterRole sharing the same name are disambiguated via subject.roleKind — a namespaced-order-first combined scan would silently pick the wrong (Role) object', async () => {
@@ -271,6 +276,8 @@ describe('investigateExcessivePermissionBinding', () => {
     const ctx = { registry, namespace: 'orbital-evals', triageClient: scriptedClient({ triage: triageResponse }), verdictClient: scriptedClient({ verdict: FLAGGED_VERDICT_RESPONSE }), store, now: () => '2026-09-10T12:00:00.000Z' };
 
     const verdict = await investigateExcessivePermissionBinding(ctx);
+
+    if (!verdict) throw new Error('expected a verdict, got null');
 
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
     // Must resolve the ClusterRole's wildcard rule set, not the Role's narrow rule set.
@@ -302,6 +309,7 @@ describe('investigateExcessivePermissionBinding', () => {
 
     try {
       const verdict = await investigateExcessivePermissionBinding(ctx);
+      if (!verdict) throw new Error('expected a verdict, got null');
 
       expect(VerdictSchema.parse(verdict)).toBeTruthy();
       expect(verdict.evidence[0].rawFields).toMatchObject({ matchedRole: {} });
@@ -339,6 +347,7 @@ describe('investigateExcessivePermissionBinding', () => {
 
     try {
       const verdict = await investigateExcessivePermissionBinding(ctx);
+      if (!verdict) throw new Error('expected a verdict, got null');
 
       expect(VerdictSchema.parse(verdict)).toBeTruthy();
       // Behavior unchanged: still defaults to the Role's (narrow) rule set, roles-first.

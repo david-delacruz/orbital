@@ -70,6 +70,7 @@ describe('Phase 2 exit gate — real kind cluster', () => {
       const verdict = await runInvestigation(fixture.investigationKind as InvestigationKind, {
         registry, namespace: NAMESPACE, triageClient, verdictClient, store,
       });
+      if (!verdict) throw new Error(`expected a verdict for ${fixture.investigationKind}, got null`);
       scored.push(scoreVerdict(verdict, fixture));
     }
 

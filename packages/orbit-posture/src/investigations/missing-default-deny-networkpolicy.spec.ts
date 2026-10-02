@@ -46,6 +46,8 @@ describe('investigateMissingDefaultDenyNetworkPolicy', () => {
 
     const verdict = await investigateMissingDefaultDenyNetworkPolicy(ctx);
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(calls).toEqual(['list_network_policies']);
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
     expect(verdict.affectedAsset).toEqual({ namespace: 'orbital-evals' });
@@ -68,6 +70,8 @@ describe('investigateMissingDefaultDenyNetworkPolicy', () => {
     const ctx = { registry, namespace: 'orbital-evals', triageClient: scriptedClient({ triage: triageResponse }), verdictClient: scriptedClient({ verdict: FLAGGED_VERDICT_RESPONSE }), store, now: () => '2026-09-11T12:00:00.000Z' };
 
     const verdict = await investigateMissingDefaultDenyNetworkPolicy(ctx);
+
+    if (!verdict) throw new Error('expected a verdict, got null');
 
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
     expect(verdict.evidence[0].rawFields).toEqual({ networkPolicies: [] });
@@ -94,11 +98,8 @@ describe('investigateMissingDefaultDenyNetworkPolicy', () => {
 
     const verdict = await investigateMissingDefaultDenyNetworkPolicy(ctx);
 
-    expect(VerdictSchema.parse(verdict)).toBeTruthy();
-    expect(verdict.evidence[0].rawFields).toEqual({ networkPolicies: [] });
-    expect(verdict.checked).toHaveLength(1);
-    expect(verdict.checked[0]).toMatchObject({ reassuring: true });
-    expect(store.append).toHaveBeenCalledTimes(1);
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
   });
 
   test('throws a clear, attributable error when list_network_policies fails, instead of crashing or silently writing a bad verdict', async () => {

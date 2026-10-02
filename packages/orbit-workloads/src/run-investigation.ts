@@ -11,7 +11,7 @@ export type InvestigationKind =
   | 'unusual-egress-from-events'
   | 'service-account-cluster-admin';
 
-const DISPATCH: Record<InvestigationKind, (ctx: InvestigationContext) => Promise<Verdict>> = {
+const DISPATCH: Record<InvestigationKind, (ctx: InvestigationContext) => Promise<Verdict | null>> = {
   'crash-loop-new-image': investigateCrashLoopNewImage,
   'privileged-pod-appeared': investigatePrivilegedPodAppeared,
   'unusual-egress-from-events': investigateUnusualEgressFromEvents,
@@ -20,6 +20,6 @@ const DISPATCH: Record<InvestigationKind, (ctx: InvestigationContext) => Promise
 
 /** Phase 3's orchestrator entrypoint into this orbit. Real scheduling/fan-out is Phase 3's
  *  job — see schedule.ts for the explicit stub this replaces. */
-export async function runInvestigation(kind: InvestigationKind, ctx: InvestigationContext): Promise<Verdict> {
+export async function runInvestigation(kind: InvestigationKind, ctx: InvestigationContext): Promise<Verdict | null> {
   return DISPATCH[kind](ctx);
 }

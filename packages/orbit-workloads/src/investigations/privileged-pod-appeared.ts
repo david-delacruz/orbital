@@ -1,5 +1,6 @@
 import type { Verdict } from '@orbital/core';
 import { buildTriagePrompt } from '../prompt/build-triage-prompt.js';
+import { parseModelJson } from '@orbital/core';
 import { TriageFindingSchema } from '../model-tier/triage-finding-schema.js';
 import { findSubjectPod } from './find-subject-pod.js';
 import { dispatchAndParse } from './dispatch-and-parse.js';
@@ -14,7 +15,7 @@ import type { InvestigationContext } from './types.js';
  * the raw list_pods/list_events data — this investigation fetches and bundles that data
  * deterministically, exactly like investigateCrashLoopNewImage (P2.8's canonical pattern).
  */
-export async function investigatePrivilegedPodAppeared(ctx: InvestigationContext): Promise<Verdict> {
+export async function investigatePrivilegedPodAppeared(ctx: InvestigationContext): Promise<Verdict | null> {
   // dispatchAndParse() throws a clear, attributable error if a tool call fails, instead of
   // letting a failed call's {error:'k8s-api-error',...} shape flow through as real data
   // (Fix 1, REM-FIX).
@@ -28,7 +29,8 @@ export async function investigatePrivilegedPodAppeared(ctx: InvestigationContext
 
   const triageResp = await ctx.triageClient.chat({ messages: buildTriagePrompt(clusterData) });
   const triageText = triageResp.content.find((c) => c.type === 'text')?.text ?? '{}';
-  const triage = TriageFindingSchema.parse(JSON.parse(triageText));
+  const triage = TriageFindingSchema.parse(parseModelJson(triageText));
+  if (!triage.incidentDetected) return null;
 
   const now = (ctx.now ?? (() => new Date().toISOString()))();
   const evidence = [{

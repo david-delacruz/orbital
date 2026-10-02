@@ -58,6 +58,8 @@ describe('assembleAndAppendVerdict (identity orbit)', () => {
 
     const verdict = await assembleAndAppendVerdict(ctx, triage, '2026-09-09T12:00:00.000Z', evidence, { namespace: 'orbital-evals', serviceAccount: 'suspicious-sa' });
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(verdict.title).toBe('Excessive permission binding');
     expect(verdict.whatHappened).toBe('ServiceAccount suspicious-sa is bound to a wildcard-granting role.');
     expect(verdict.severity).toBe('HIGH');

@@ -26,6 +26,8 @@ describe('investigateServiceAccountClusterAdmin', () => {
 
     const verdict = await investigateServiceAccountClusterAdmin(ctx);
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(calls).toEqual(['list_pods', 'list_role_bindings', 'list_cluster_role_bindings']);
     expect(verdict.affectedAsset.pod).toBeUndefined();
     expect(verdict.whatHappened).toContain('cluster-admin');
@@ -60,8 +62,8 @@ describe('investigateServiceAccountClusterAdmin', () => {
     const verdict = await investigateServiceAccountClusterAdmin(ctx);
 
     expect(calls).toEqual(['list_pods', 'list_role_bindings', 'list_cluster_role_bindings']);
-    expect(verdict.checked).toHaveLength(1);
-    expect(verdict.checked[0]).toMatchObject({ reassuring: true });
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
   });
 
   test('resolves subject evidence via the PRIMARY real-name matcher (subject.serviceAccount) when the triage response has no incidentId — the production shape, since a real model never populates subject.incidentId (Fresh Review Resolution, MEDIUM finding 2)', async () => {
@@ -87,6 +89,8 @@ describe('investigateServiceAccountClusterAdmin', () => {
     };
 
     const verdict = await investigateServiceAccountClusterAdmin(ctx);
+
+    if (!verdict) throw new Error('expected a verdict, got null');
 
     expect(calls).toEqual(['list_pods', 'list_role_bindings', 'list_cluster_role_bindings']);
     expect(verdict.evidence[0].rawFields).toEqual({ name: 'over-privileged', serviceAccountName: 'suspicious-sa' });

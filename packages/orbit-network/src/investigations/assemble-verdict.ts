@@ -1,5 +1,6 @@
 import * as crypto from 'crypto';
 import type { Evidence, Verdict } from '@orbital/core';
+import { parseModelJson, VerdictNarrativeSchema, VERDICT_MAX_TOKENS } from '@orbital/core';
 import { appendVerdict } from '@orbital/core';
 import { buildVerdictPrompt } from '../prompt/build-verdict-prompt.js';
 import type { TriageFinding } from '../model-tier/network-triage-finding-schema.js';
@@ -34,9 +35,12 @@ export async function assembleAndAppendVerdict(
     time: now, orbit: 'Network' as const, summary: triage.summary, detail: triage.summary, evidenceRef: 'E1',
   }];
 
-  const verdictResp = await ctx.verdictClient.chat({ messages: buildVerdictPrompt(triage, evidence, timeline) });
+  const verdictResp = await ctx.verdictClient.chat({
+    messages: buildVerdictPrompt(triage, evidence, timeline),
+    maxTokens: VERDICT_MAX_TOKENS,
+  });
   const verdictText = verdictResp.content.find((c) => c.type === 'text')?.text ?? '{}';
-  const narrative = JSON.parse(verdictText);
+  const narrative = VerdictNarrativeSchema.parse(parseModelJson(verdictText));
 
   const verdict: Verdict = {
     id: generateVerdictId(now),

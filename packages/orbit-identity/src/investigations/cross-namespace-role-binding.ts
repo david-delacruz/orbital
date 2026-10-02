@@ -1,6 +1,7 @@
 import type { Verdict } from '@orbital/core';
 import { buildTriagePrompt } from '../prompt/build-triage-prompt.js';
 import { TriageFindingSchema } from '../model-tier/identity-triage-finding-schema.js';
+import { parseModelJson } from '@orbital/core';
 import { dispatchAndParse } from './dispatch-and-parse.js';
 import { assembleAndAppendVerdict } from './assemble-verdict.js';
 import type { InvestigationContext } from './types.js';
@@ -21,14 +22,15 @@ interface RoleBindingSummary {
  * orbital.dev/incident-id label — the eval-harness-only correlation key, never populated by
  * a real model), and assembles the verdict.
  */
-export async function investigateCrossNamespaceRoleBinding(ctx: InvestigationContext): Promise<Verdict> {
+export async function investigateCrossNamespaceRoleBinding(ctx: InvestigationContext): Promise<Verdict | null> {
   const { roleBindings } = await dispatchAndParse<{ roleBindings: RoleBindingSummary[] }>(
     ctx.registry, 'list_role_bindings', { namespace: ctx.namespace },
   );
 
   const triageResp = await ctx.triageClient.chat({ messages: buildTriagePrompt({ roleBindings }) });
   const triageText = triageResp.content.find((c) => c.type === 'text')?.text ?? '{}';
-  const triage = TriageFindingSchema.parse(JSON.parse(triageText));
+  const triage = TriageFindingSchema.parse(parseModelJson(triageText));
+  if (!triage.incidentDetected) return null;
 
   const now = (ctx.now ?? (() => new Date().toISOString()))();
   // Evidence-minimization rule (mirrors orbit-network's own NetworkPolicy/Service precedent):

@@ -26,6 +26,8 @@ describe('investigateUnusualEgressFromEvents', () => {
 
     const verdict = await investigateUnusualEgressFromEvents(ctx);
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(calls).toEqual(['list_pods', 'list_events', 'read_pod_logs']);
     expect(verdict.affectedAsset.pod).toBe('checkout-7d9');
     expect(verdict.whatHappened).toContain('unregistered');
@@ -57,8 +59,8 @@ describe('investigateUnusualEgressFromEvents', () => {
     const verdict = await investigateUnusualEgressFromEvents(ctx);
 
     expect(calls).toEqual(['list_pods', 'list_events']);
-    expect(verdict.checked).toHaveLength(1);
-    expect(verdict.checked[0]).toMatchObject({ reassuring: true });
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
   });
 
   test('clean (non-triggering) fixture: produces a ruled-out Checked entry for a pod with unremarkable logs', async () => {
@@ -84,31 +86,44 @@ describe('investigateUnusualEgressFromEvents', () => {
     const verdict = await investigateUnusualEgressFromEvents(ctx);
 
     expect(calls).toEqual(['list_pods', 'list_events', 'read_pod_logs']);
-    expect(verdict.checked).toHaveLength(1);
-    expect(verdict.checked[0]).toMatchObject({ reassuring: true });
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
   });
 
-  test('throws a clear, attributable error when read_pod_logs fails for a pod, instead of crashing inside findSubjectPod or silently writing a bad verdict (Fix 1, REM-FIX)', async () => {
+  test('keeps going when read_pod_logs fails for a pod (e.g. container not started) and hands the failure reason to the triage model as data', async () => {
     const calls: string[] = [];
     const registry = new ToolRegistry([
       jsonTool('list_pods', { pods: [{ name: 'checkout-7d9', labels: {}, containers: [{ name: 'checkout' }] }] }, calls),
       jsonTool('list_events', { events: [] }, calls),
-      errorJsonTool('read_pod_logs', 'pods "checkout-7d9" not found', calls),
+      errorJsonTool('read_pod_logs', 'container "checkout" is waiting to start: trying and failing to pull image', calls),
     ]);
+    const triageResponse = { incidentDetected: true, subject: { namespace: 'orbital-evals', pod: 'checkout-7d9' }, summary: 'checkout-7d9 cannot pull its image.', supportingEvidenceIds: ['E1'], confidence: 0.9 };
+    const verdictResponse = { whatHappened: 'checkout-7d9 is stuck pulling its image.', title: 'Image pull failure', severity: 'MEDIUM', confidenceRationale: 'Container is waiting to start.', checked: [], recommendation: { action: 'Fix the image tag.', suggestedManifests: [], blastRadius: 'checkout pod only.', reversibility: 'reversible' } };
+    const seenTriagePrompts: string[] = [];
+    const triageClient = scriptedClient({ triage: triageResponse });
+    const origChat = triageClient.chat.bind(triageClient);
+    triageClient.chat = async (req) => {
+      seenTriagePrompts.push(JSON.stringify(req.messages));
+      return origChat(req);
+    };
     const store = fakeAuditStore();
     const ctx = {
       registry,
       namespace: 'orbital-evals',
-      triageClient: scriptedClient({}),
-      verdictClient: scriptedClient({}),
+      triageClient,
+      verdictClient: scriptedClient({ verdict: verdictResponse }),
       store,
       now: () => '2026-09-09T12:00:00.000Z',
     };
 
-    await expect(investigateUnusualEgressFromEvents(ctx)).rejects.toThrow(
-      'read_pod_logs failed: pods "checkout-7d9" not found',
-    );
+    const verdict = await investigateUnusualEgressFromEvents(ctx);
+
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(calls).toEqual(['list_pods', 'list_events', 'read_pod_logs']);
-    expect(store.append).not.toHaveBeenCalled();
+    expect(seenTriagePrompts[0]).toContain('logs unavailable');
+    expect(seenTriagePrompts[0]).toContain('failing to pull image');
+    expect(verdict.affectedAsset.pod).toBe('checkout-7d9');
+    expect(store.append).toHaveBeenCalledTimes(1);
   });
 });

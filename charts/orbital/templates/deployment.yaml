@@ -6,6 +6,10 @@ metadata:
   labels: {{- include "orbital.labels" . | nindent 4 }}
 spec:
   replicas: 1
+  {{- if .Values.evidenceLog.persistence.enabled }}
+  # One writer at a time on the persistent evidence log: never overlap old and new pods.
+  strategy: { type: Recreate }
+  {{- end }}
   selector:
     matchLabels: { app: orchestrator }
   template:
@@ -15,7 +19,7 @@ spec:
       serviceAccountName: orbit-workloads
       # Both containers now run as node:22-alpine's built-in non-root `node` user (uid 1000,
       # gid 1000 — see Dockerfile, P4.10 REM-FIX finding #3). fsGroup chowns the evidence-log
-      # emptyDir
+      # volume
       # to gid 1000 and sets the setgid bit at pod creation, and Kubernetes adds gid 1000 as
       # a supplementary group to every container in the pod — the only way a non-root
       # orchestrator container can write to /data (JsonlAuditStore's append) while the
@@ -26,7 +30,11 @@ spec:
       securityContext:
         fsGroup: 1000
       volumes:
+        {{- if .Values.evidenceLog.persistence.enabled }}
+        - { name: evidence-log, persistentVolumeClaim: { claimName: "{{ .Release.Name }}-evidence-log" } }
+        {{- else }}
         - { name: evidence-log, emptyDir: {} }
+        {{- end }}
         - { name: policy-config, configMap: { name: "{{ .Release.Name }}-policy" } }
       containers:
         - name: orchestrator

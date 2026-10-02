@@ -57,6 +57,8 @@ describe('assembleAndAppendVerdict', () => {
 
     const verdict = await assembleAndAppendVerdict(ctx, triage, '2026-09-09T12:00:00.000Z', evidence, { pod: 'checkout', namespace: 'orbital-evals', image: 'checkout:1.3.0' });
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(verdict.title).toBe('Crash loop after new image');
     expect(verdict.whatHappened).toBe('checkout entered CrashLoopBackOff.');
     expect(verdict.severity).toBe('HIGH');

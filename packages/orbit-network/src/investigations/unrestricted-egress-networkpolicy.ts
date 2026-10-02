@@ -1,6 +1,7 @@
 import type { Verdict } from '@orbital/core';
 import { buildTriagePrompt } from '../prompt/build-triage-prompt.js';
 import { TriageFindingSchema } from '../model-tier/network-triage-finding-schema.js';
+import { parseModelJson } from '@orbital/core';
 import { dispatchAndParse } from './dispatch-and-parse.js';
 import { assembleAndAppendVerdict } from './assemble-verdict.js';
 import type { InvestigationContext } from './types.js';
@@ -14,7 +15,7 @@ interface NetworkPolicyRecord {
   egress?: unknown[];
 }
 
-export async function investigateUnrestrictedEgressNetworkPolicy(ctx: InvestigationContext): Promise<Verdict> {
+export async function investigateUnrestrictedEgressNetworkPolicy(ctx: InvestigationContext): Promise<Verdict | null> {
   // Fixed, hardcoded tool-call sequence — depends only on ctx.namespace, never on any
   // previously-fetched tool output (P4: Both investigations' fixed tool-call sequence
   // depends only on ctx.namespace, never on any previously-fetched tool output).
@@ -28,7 +29,8 @@ export async function investigateUnrestrictedEgressNetworkPolicy(ctx: Investigat
 
   const triageResp = await ctx.triageClient.chat({ messages: buildTriagePrompt({ networkPolicies }) });
   const triageText = triageResp.content.find((c) => c.type === 'text')?.text ?? '{}';
-  const triage = TriageFindingSchema.parse(JSON.parse(triageText));
+  const triage = TriageFindingSchema.parse(parseModelJson(triageText));
+  if (!triage.incidentDetected) return null;
 
   const now = (ctx.now ?? (() => new Date().toISOString()))();
   // Filtered to policies whose labels contain orbital.dev/incident-id === triage.subject.

@@ -86,6 +86,30 @@ describe('triggerRun', () => {
     expect(result.delivered).toHaveLength(0); // no slack/webhook configured -- nothing to deliver
   });
 
+  test('an investigation that finds no incident (null) is neither delivered nor recorded as inconclusive', async () => {
+    const { store, filePath } = fakeStore();
+    filePathsToClean.push(filePath);
+    const appendSpy = vi.spyOn(store, 'append');
+    const runInvestigation = vi.fn(async (kind: string) => {
+      if (kind === 'kind-clean') return null;
+      const verdict = fakeVerdict(`VRD-${kind}`, kind);
+      await store.append({ timestamp: verdict.issuedAt, actor: 'orbital-orchestrator', tool: 'verdict.append', args: { verdict }, decision: 'log' });
+      return verdict;
+    });
+
+    const result = await triggerRun({
+      namespace: 'ns', store, registry: EMPTY_REGISTRY,
+      orbit: { kind: 'fake', investigationKinds: ['kind-clean', 'kind-hit'], runInvestigation },
+      triageClient: FAKE_CLIENT, verdictClient: FAKE_CLIENT,
+      webhook: { url: 'http://127.0.0.1:1' },
+    });
+
+    expect(runInvestigation).toHaveBeenCalledTimes(2);
+    expect(appendSpy).toHaveBeenCalledTimes(1);
+    expect(result.inconclusive).toHaveLength(0);
+    expect(result.deliveryFailures.map((f) => f.investigationKind)).toEqual(['kind-hit']);
+  });
+
   test('budget-exhausted: remaining kinds end Inconclusive with the budget reason, run does not throw, chain stays valid', async () => {
     const { store, filePath } = fakeStore();
     filePathsToClean.push(filePath);

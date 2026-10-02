@@ -58,6 +58,8 @@ describe('assembleAndAppendVerdict (posture orbit)', () => {
 
     const verdict = await assembleAndAppendVerdict(ctx, triage, '2026-09-11T12:00:00.000Z', evidence, { namespace: 'orbital-evals', serviceAccount: 'orphaned-sa' });
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(verdict.title).toBe('Orphaned powerful ServiceAccount');
     expect(verdict.whatHappened).toBe('ServiceAccount orphaned-sa is bound to a wildcard-granting role with no referencing pods.');
     expect(verdict.severity).toBe('HIGH');

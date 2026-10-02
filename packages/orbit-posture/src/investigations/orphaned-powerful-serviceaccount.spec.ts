@@ -49,6 +49,8 @@ describe('investigateOrphanedPowerfulServiceAccount', () => {
 
     const verdict = await investigateOrphanedPowerfulServiceAccount(ctx);
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(calls).toEqual(['list_pods', 'list_role_bindings', 'list_roles', 'list_cluster_roles']);
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
     expect(verdict.affectedAsset).toEqual({ namespace: 'orbital-evals', serviceAccount: 'orphaned-sa' });
@@ -74,6 +76,8 @@ describe('investigateOrphanedPowerfulServiceAccount', () => {
     const ctx = { registry, namespace: 'orbital-evals', triageClient: scriptedClient({ triage: triageResponse }), verdictClient: scriptedClient({ verdict: FLAGGED_VERDICT_RESPONSE }), store, now: () => '2026-09-11T12:00:00.000Z' };
 
     const verdict = await investigateOrphanedPowerfulServiceAccount(ctx);
+
+    if (!verdict) throw new Error('expected a verdict, got null');
 
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
     expect(verdict.evidence[0].rawFields).toEqual({
@@ -103,11 +107,8 @@ describe('investigateOrphanedPowerfulServiceAccount', () => {
 
     const verdict = await investigateOrphanedPowerfulServiceAccount(ctx);
 
-    expect(VerdictSchema.parse(verdict)).toBeTruthy();
-    expect(verdict.evidence[0].rawFields).toMatchObject({ referencingPodCount: 1 });
-    expect(verdict.checked).toHaveLength(1);
-    expect(verdict.checked[0]).toMatchObject({ reassuring: true });
-    expect(store.append).toHaveBeenCalledTimes(1);
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
   });
 
   test('(c) a RoleBinding referencing a ClusterRole by roleRef.kind resolves matchedRole against clusterRoles, not roles', async () => {
@@ -130,6 +131,8 @@ describe('investigateOrphanedPowerfulServiceAccount', () => {
     const ctx = { registry, namespace: 'orbital-evals', triageClient: scriptedClient({ triage: triageResponse }), verdictClient: scriptedClient({ verdict: FLAGGED_VERDICT_RESPONSE }), store, now: () => '2026-09-11T12:00:00.000Z' };
 
     const verdict = await investigateOrphanedPowerfulServiceAccount(ctx);
+
+    if (!verdict) throw new Error('expected a verdict, got null');
 
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
     expect(verdict.evidence[0].rawFields).toMatchObject({
@@ -159,11 +162,8 @@ describe('investigateOrphanedPowerfulServiceAccount', () => {
 
     const verdict = await investigateOrphanedPowerfulServiceAccount(ctx);
 
-    expect(VerdictSchema.parse(verdict)).toBeTruthy();
-    expect(verdict.evidence[0].rawFields).toMatchObject({ referencingPodCount: 0 });
-    expect(verdict.checked).toHaveLength(1);
-    expect(verdict.checked[0]).toMatchObject({ reassuring: true });
-    expect(store.append).toHaveBeenCalledTimes(1);
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
   });
 
   test('(e) empty roles/clusterRoles/roleBindings results do NOT flag and do not crash — matchedRole is {} since no roleName resolves', async () => {
@@ -186,9 +186,8 @@ describe('investigateOrphanedPowerfulServiceAccount', () => {
 
     const verdict = await investigateOrphanedPowerfulServiceAccount(ctx);
 
-    expect(VerdictSchema.parse(verdict)).toBeTruthy();
-    expect(verdict.evidence[0].rawFields).toMatchObject({ matchedRole: {}, referencingPodCount: 0 });
-    expect(store.append).toHaveBeenCalledTimes(1);
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
   });
 
   test('(f) triage subject omits serviceAccount (e.g. incidentDetected: false) — pods using the implicit default ServiceAccount (serviceAccountName undefined) must NOT be miscounted via undefined === undefined; referencingPodCount is 0', async () => {
@@ -212,9 +211,8 @@ describe('investigateOrphanedPowerfulServiceAccount', () => {
 
     const verdict = await investigateOrphanedPowerfulServiceAccount(ctx);
 
-    expect(VerdictSchema.parse(verdict)).toBeTruthy();
-    expect(verdict.evidence[0].rawFields).toMatchObject({ referencingPodCount: 0 });
-    expect(store.append).toHaveBeenCalledTimes(1);
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
   });
 
   test('throws a clear, attributable error when list_roles fails, instead of crashing or silently writing a bad verdict', async () => {

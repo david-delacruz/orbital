@@ -58,6 +58,8 @@ describe('assembleAndAppendVerdict (network orbit)', () => {
 
     const verdict = await assembleAndAppendVerdict(ctx, triage, '2026-09-09T12:00:00.000Z', evidence, { namespace: 'orbital-evals' });
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(verdict.title).toBe('Unrestricted egress NetworkPolicy');
     expect(verdict.whatHappened).toBe('NetworkPolicy allow-all-egress permits unrestricted egress.');
     expect(verdict.severity).toBe('HIGH');

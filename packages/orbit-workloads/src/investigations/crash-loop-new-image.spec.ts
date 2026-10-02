@@ -31,6 +31,8 @@ describe('investigateCrashLoopNewImage', () => {
 
     const verdict = await investigateCrashLoopNewImage(ctx);
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(calls).toEqual(['list_pods', 'list_deployments', 'list_events']);
     expect(verdict.affectedAsset.pod).toBe('checkout');
     expect(verdict.whatHappened).toContain('CrashLoopBackOff');
@@ -78,8 +80,8 @@ describe('investigateCrashLoopNewImage', () => {
     const verdict = await investigateCrashLoopNewImage(ctx);
 
     expect(calls).toEqual(['list_pods', 'list_deployments', 'list_events']);
-    expect(verdict.checked).toHaveLength(1);
-    expect(verdict.checked[0]).toMatchObject({ reassuring: true });
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
   });
 
   test('throws a clear, attributable error when list_pods fails, instead of crashing inside findSubjectPod or silently writing a bad verdict (Fix 1, REM-FIX)', async () => {

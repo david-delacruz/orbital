@@ -7,7 +7,7 @@ export type PostureInvestigationKind =
   | 'orphaned-powerful-serviceaccount'
   | 'missing-default-deny-networkpolicy';
 
-const DISPATCH: Record<PostureInvestigationKind, (ctx: InvestigationContext) => Promise<Verdict>> = {
+const DISPATCH: Record<PostureInvestigationKind, (ctx: InvestigationContext) => Promise<Verdict | null>> = {
   'orphaned-powerful-serviceaccount': investigateOrphanedPowerfulServiceAccount,
   'missing-default-deny-networkpolicy': investigateMissingDefaultDenyNetworkPolicy,
 };
@@ -15,6 +15,6 @@ const DISPATCH: Record<PostureInvestigationKind, (ctx: InvestigationContext) => 
 /** Phase 3's orchestrator entrypoint into this orbit (mirrors orbit-identity's/
  *  orbit-workloads'/orbit-network's own run-investigation.ts). Real scheduling/fan-out is
  *  Phase 3's job. */
-export async function runPostureInvestigation(kind: PostureInvestigationKind, ctx: InvestigationContext): Promise<Verdict> {
+export async function runPostureInvestigation(kind: PostureInvestigationKind, ctx: InvestigationContext): Promise<Verdict | null> {
   return DISPATCH[kind](ctx);
 }

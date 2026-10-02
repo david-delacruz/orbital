@@ -35,6 +35,8 @@ describe('investigateExternallyExposedService', () => {
 
     const verdict = await investigateExternallyExposedService(ctx);
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(calls).toEqual(['list_services']);
     expect(() => VerdictSchema.parse(verdict)).not.toThrow();
     expect(verdict.whatHappened).toContain('NodePort');
@@ -73,6 +75,8 @@ describe('investigateExternallyExposedService', () => {
     };
 
     const verdict = await investigateExternallyExposedService(ctx);
+
+    if (!verdict) throw new Error('expected a verdict, got null');
 
     expect(calls).toEqual(['list_services']);
     expect(() => VerdictSchema.parse(verdict)).not.toThrow();
@@ -114,12 +118,8 @@ describe('investigateExternallyExposedService', () => {
     const verdict = await investigateExternallyExposedService(ctx);
 
     expect(calls).toEqual(['list_services']);
-    expect(() => VerdictSchema.parse(verdict)).not.toThrow();
-    expect(verdict.checked).toHaveLength(1);
-    expect(verdict.checked[0]).toMatchObject({ reassuring: true });
-    // No incidentId on the triage subject → evidence is never populated with the full list.
-    expect(verdict.evidence[0]?.rawFields).toEqual({ services: [] });
-    expect(store.append).toHaveBeenCalledTimes(1);
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
   });
 
   test('throws a clear, attributable error when list_services fails, instead of silently writing a bad verdict', async () => {

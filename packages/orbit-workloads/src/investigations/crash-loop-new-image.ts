@@ -1,12 +1,13 @@
 import type { Verdict } from '@orbital/core';
 import { buildTriagePrompt } from '../prompt/build-triage-prompt.js';
+import { parseModelJson } from '@orbital/core';
 import { TriageFindingSchema } from '../model-tier/triage-finding-schema.js';
 import { findSubjectPod } from './find-subject-pod.js';
 import { dispatchAndParse } from './dispatch-and-parse.js';
 import { assembleAndAppendVerdict } from './assemble-verdict.js';
 import type { InvestigationContext } from './types.js';
 
-export async function investigateCrashLoopNewImage(ctx: InvestigationContext): Promise<Verdict> {
+export async function investigateCrashLoopNewImage(ctx: InvestigationContext): Promise<Verdict | null> {
   // Fixed, hardcoded tool-call sequence — depends only on ctx.namespace, never on any
   // previously-fetched tool output (see this plan's Durable Decisions / Provable Property 3).
   // dispatchAndParse() throws a clear, attributable error if any tool call fails, instead of
@@ -24,7 +25,8 @@ export async function investigateCrashLoopNewImage(ctx: InvestigationContext): P
 
   const triageResp = await ctx.triageClient.chat({ messages: buildTriagePrompt(clusterData) });
   const triageText = triageResp.content.find((c) => c.type === 'text')?.text ?? '{}';
-  const triage = TriageFindingSchema.parse(JSON.parse(triageText));
+  const triage = TriageFindingSchema.parse(parseModelJson(triageText));
+  if (!triage.incidentDetected) return null;
 
   const now = (ctx.now ?? (() => new Date().toISOString()))();
   // Filtered to the single subject pod, never the full namespace pod list — see this plan's

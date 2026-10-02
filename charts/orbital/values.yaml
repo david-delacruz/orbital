@@ -26,6 +26,14 @@ remediation:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { cpu: 500m, memory: 512Mi }
 
+evidenceLog:
+  # false = emptyDir (the hash-chained log is lost whenever the pod is replaced).
+  # true = a PersistentVolumeClaim that survives pod replacement and helm upgrades.
+  persistence:
+    enabled: false
+    size: 1Gi
+    storageClassName: ""  # "" = the cluster default StorageClass
+
 retention:
   # Days after which an evidence-log entry is eligible for retention pruning. Pruning never
   # edits an entry in place (see packages/core/src/audit-log/jsonl-store.ts's

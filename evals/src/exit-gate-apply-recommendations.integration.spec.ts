@@ -220,9 +220,11 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
       emergencyFallback: createOpenAI({ apiKey: 'stub', baseUrl: localStub.url, model: 'stub-triage', tier: 'routine' }),
     });
     const verdictClient = createOpenAI({ apiKey: 'stub', baseUrl: byoStub.url, model: 'stub-verdict', tier: 'routine' });
-    return runInvestigation('service-account-cluster-admin', {
+    const verdict = await runInvestigation('service-account-cluster-admin', {
       registry: buildRegistry(), namespace: NAMESPACE, triageClient, verdictClient, store,
     });
+    if (!verdict) throw new Error('expected a verdict, got null');
+    return verdict;
   }
 
   beforeAll(async () => {
@@ -254,6 +256,8 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
     await expectClusterRoleBindingExists(rbac, CRB_NAME);
 
     const verdict = await runClusterAdminInvestigation();
+
+    if (!verdict) throw new Error('expected a verdict, got null');
     expect(verdict.remediationAction).toEqual({ type: 'DeleteResource', resourceKind: 'ClusterRoleBinding', name: CRB_NAME });
 
     const capturingSink = new CapturingNotificationSink();
@@ -281,6 +285,8 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
     await waitForClusterRoleBindingToExist(rbac, CRB_NAME);
 
     const verdict = await runClusterAdminInvestigation();
+
+    if (!verdict) throw new Error('expected a verdict, got null');
     const capturingSink = new CapturingNotificationSink();
     const deps = buildExecutorDeps({ store, rbac, externalSink: capturingSink });
     const { baseUrl, server } = await startExecutorServer(deps);
@@ -301,6 +307,8 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
     await expectClusterRoleBindingExists(rbac, CRB_NAME);
 
     const verdict = await runClusterAdminInvestigation();
+
+    if (!verdict) throw new Error('expected a verdict, got null');
     const capturingSink = new CapturingNotificationSink();
     const deps = buildExecutorDeps({ store, rbac, externalSink: capturingSink, timeoutMsOverride: 500 });
     const { baseUrl, server } = await startExecutorServer(deps);
@@ -324,6 +332,8 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
     await expectClusterRoleBindingExists(rbac, CRB_NAME);
 
     const verdict = await runClusterAdminInvestigation();
+
+    if (!verdict) throw new Error('expected a verdict, got null');
     const deps = buildExecutorDeps({ store, rbac }); // no externalSink: the "fresh install" condition
     const { baseUrl, server } = await startExecutorServer(deps);
     cleanupFns.push(() => closeServer(server));
@@ -347,6 +357,8 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
     await waitForClusterRoleBindingToExist(rbac, CRB_NAME);
 
     const verdict = await runClusterAdminInvestigation();
+
+    if (!verdict) throw new Error('expected a verdict, got null');
     const deps = buildExecutorDeps({ store, rbac });
     const { baseUrl, server } = await startExecutorServer(deps);
     cleanupFns.push(() => closeServer(server));
@@ -368,6 +380,8 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
     await expectClusterRoleBindingExists(rbac, CRB_NAME);
 
     const verdict = await runClusterAdminInvestigation();
+
+    if (!verdict) throw new Error('expected a verdict, got null');
     const deps = buildExecutorDeps({ store, rbac });
     const { baseUrl, server } = await startExecutorServer(deps);
     cleanupFns.push(() => closeServer(server));
@@ -395,6 +409,8 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
     await waitForClusterRoleBindingToExist(rbac, CRB_NAME);
 
     const verdict = await runClusterAdminInvestigation();
+
+    if (!verdict) throw new Error('expected a verdict, got null');
     const deps = buildExecutorDeps({ store, rbac });
     const { baseUrl, server } = await startExecutorServer(deps);
     cleanupFns.push(() => closeServer(server));
@@ -439,6 +455,8 @@ describe('Phase 8 exit gate — apply-recommendations live-cluster proof (real k
     await waitForClusterRoleBindingToExist(rbac, CRB_NAME);
 
     const verdict = await runClusterAdminInvestigation();
+
+    if (!verdict) throw new Error('expected a verdict, got null');
     const deps = buildExecutorDeps({ store, rbac });
     const { baseUrl, server } = await startExecutorServer(deps);
     cleanupFns.push(() => closeServer(server));

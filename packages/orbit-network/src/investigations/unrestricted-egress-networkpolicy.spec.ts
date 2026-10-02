@@ -35,6 +35,8 @@ describe('investigateUnrestrictedEgressNetworkPolicy', () => {
 
     const verdict = await investigateUnrestrictedEgressNetworkPolicy(ctx);
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(calls).toEqual(['list_network_policies']);
     expect(() => VerdictSchema.parse(verdict)).not.toThrow();
     expect(verdict.whatHappened).toContain('No NetworkPolicy restricts egress');
@@ -73,6 +75,8 @@ describe('investigateUnrestrictedEgressNetworkPolicy', () => {
     };
 
     const verdict = await investigateUnrestrictedEgressNetworkPolicy(ctx);
+
+    if (!verdict) throw new Error('expected a verdict, got null');
 
     expect(calls).toEqual(['list_network_policies']);
     expect(() => VerdictSchema.parse(verdict)).not.toThrow();
@@ -119,6 +123,8 @@ describe('investigateUnrestrictedEgressNetworkPolicy', () => {
 
     const verdict = await investigateUnrestrictedEgressNetworkPolicy(ctx);
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(calls).toEqual(['list_network_policies']);
     expect(() => VerdictSchema.parse(verdict)).not.toThrow();
     expect(verdict.whatHappened).toContain('0.0.0.0/0');
@@ -159,12 +165,8 @@ describe('investigateUnrestrictedEgressNetworkPolicy', () => {
     const verdict = await investigateUnrestrictedEgressNetworkPolicy(ctx);
 
     expect(calls).toEqual(['list_network_policies']);
-    expect(() => VerdictSchema.parse(verdict)).not.toThrow();
-    expect(verdict.checked).toHaveLength(1);
-    expect(verdict.checked[0]).toMatchObject({ reassuring: true });
-    // No incidentId on the triage subject → evidence is never populated with the full list.
-    expect(verdict.evidence[0]?.rawFields).toEqual({ networkPolicies: [] });
-    expect(store.append).toHaveBeenCalledTimes(1);
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
   });
 
   test('throws a clear, attributable error when list_network_policies fails, instead of silently writing a bad verdict', async () => {

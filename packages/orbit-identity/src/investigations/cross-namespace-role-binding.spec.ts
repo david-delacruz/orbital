@@ -52,6 +52,8 @@ describe('investigateCrossNamespaceRoleBinding', () => {
 
     const verdict = await investigateCrossNamespaceRoleBinding(ctx);
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(calls).toEqual(['list_role_bindings']);
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
     expect(verdict.affectedAsset).toEqual({ namespace: 'kube-system', owner: 'cross-ns-binding' });
@@ -85,6 +87,8 @@ describe('investigateCrossNamespaceRoleBinding', () => {
 
     const verdict = await investigateCrossNamespaceRoleBinding(ctx);
 
+    if (!verdict) throw new Error('expected a verdict, got null');
+
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
     expect(verdict.affectedAsset).toEqual({ namespace: 'kube-system', owner: 'rb1' });
     expect(store.append).toHaveBeenCalledTimes(1);
@@ -109,10 +113,8 @@ describe('investigateCrossNamespaceRoleBinding', () => {
 
     const verdict = await investigateCrossNamespaceRoleBinding(ctx);
 
-    expect(VerdictSchema.parse(verdict)).toBeTruthy();
-    expect(verdict.checked).toHaveLength(1);
-    expect(verdict.checked[0]).toMatchObject({ reassuring: true });
-    expect(store.append).toHaveBeenCalledTimes(1);
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
   });
 
   test('(c) subject kind User/Group does NOT flag regardless of any namespace value', async () => {
@@ -134,9 +136,8 @@ describe('investigateCrossNamespaceRoleBinding', () => {
 
     const verdict = await investigateCrossNamespaceRoleBinding(ctx);
 
-    expect(VerdictSchema.parse(verdict)).toBeTruthy();
-    expect(verdict.checked).toHaveLength(1);
-    expect(store.append).toHaveBeenCalledTimes(1);
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
   });
 
   test('(d) subject namespace explicitly equal to ctx.namespace does NOT flag', async () => {
@@ -158,9 +159,8 @@ describe('investigateCrossNamespaceRoleBinding', () => {
 
     const verdict = await investigateCrossNamespaceRoleBinding(ctx);
 
-    expect(VerdictSchema.parse(verdict)).toBeTruthy();
-    expect(verdict.checked).toHaveLength(1);
-    expect(store.append).toHaveBeenCalledTimes(1);
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
   });
 
   test('evidence.rawFields.roleBindings resolves via triage.subject.roleBindingName (the real, model-populated field) — the real, non-eval case; incidentId is never populated by a real model and is not required', async () => {
@@ -182,6 +182,8 @@ describe('investigateCrossNamespaceRoleBinding', () => {
     const ctx = { registry, namespace: 'orbital-evals', triageClient: scriptedClient({ triage: triageResponse }), verdictClient: scriptedClient({ verdict: FLAGGED_VERDICT_RESPONSE }), store, now: () => '2026-09-10T12:00:00.000Z' };
 
     const verdict = await investigateCrossNamespaceRoleBinding(ctx);
+
+    if (!verdict) throw new Error('expected a verdict, got null');
 
     expect(verdict.evidence[0].rawFields).toEqual({
       roleBindings: [{
@@ -213,6 +215,7 @@ describe('investigateCrossNamespaceRoleBinding', () => {
 
     try {
       const verdict = await investigateCrossNamespaceRoleBinding(ctx);
+      if (!verdict) throw new Error('expected a verdict, got null');
 
       expect(verdict.evidence[0].rawFields).toEqual({ roleBindings: [] });
       expect(warnSpy).toHaveBeenCalledTimes(1);
