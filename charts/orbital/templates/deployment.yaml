@@ -113,6 +113,20 @@ spec:
             # without guessing at a hardcoded default that might not match the real deployment.
             - { name: ORBITAL_SCHEDULE_INTERVAL_MS, value: "{{ .Values.orchestrator.scheduleIntervalMs }}" }
             - { name: ORBITAL_REMEDIATION_BASE_URL, value: "http://orbital-remediation-internal:{{ .Values.remediation.port }}" }
+            {{- if .Values.cluster.name }}
+            - { name: ORBITAL_CLUSTER_NAME, value: {{ .Values.cluster.name | quote }} }
+            {{- end }}
+            {{- if .Values.cluster.flavour }}
+            - { name: ORBITAL_CLUSTER_FLAVOUR, value: {{ .Values.cluster.flavour | quote }} }
+            {{- end }}
+            {{- if .Values.cluster.nodes }}
+            - { name: ORBITAL_CLUSTER_NODES, value: {{ .Values.cluster.nodes | quote }} }
+            {{- end }}
+            {{- if .Values.server.auth.existingSecret }}
+            - name: ORBITAL_API_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.server.auth.existingSecret | quote }}, key: token }
+            {{- end }}
           ports:
             - { containerPort: {{ .Values.server.port }} }
           volumeMounts:

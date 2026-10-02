@@ -607,3 +607,72 @@ describe('OrbitalView', () => {
     expect(screen.queryByText(/orbital server unreachable/i)).toBeNull();
   });
 });
+
+describe('OrbitalView cluster header, grouping and filters', () => {
+  beforeEach(() => {
+    MockEventSource.instances = [];
+    vi.stubGlobal('EventSource', MockEventSource);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  test('shows the cluster name, flavour and node count from /api/meta, and nothing invented', async () => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({ clusterName: 'ovh-k3s', flavour: 'k3s', nodes: 1 });
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(screen.getAllByText('ovh-k3s').length).toBeGreaterThan(0));
+    expect(screen.getByText(/k3s · 1 node$/)).toBeDefined();
+    expect(screen.queryByText(/pods/)).toBeNull();
+    expect(screen.queryByText(/prod-eu-west/)).toBeNull();
+    expect(screen.queryByText(/AKS/)).toBeNull();
+  });
+
+  test('omits the cluster header entirely when the server reports nothing', async () => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+
+    const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(screen.getByText(/0 open verdicts|open verdicts/)).toBeDefined());
+    expect(container.querySelector('.ov-topbar__cluster')).toBeNull();
+    expect(screen.queryByText(/prod-eu-west/)).toBeNull();
+  });
+
+  test('collapses repeats of the same finding into one row with a count', async () => {
+    const repeats = [1, 2, 3, 4].map((n) =>
+      makeVerdict({ id: 'VRD-R' + n, status: 'Open', title: 'Repeated finding', issuedAt: '2026-09-09T00:0' + n + ':00.000Z' }),
+    );
+    const other = makeVerdict({ id: 'VRD-O', status: 'Open', title: 'Another finding', issuedAt: '2026-09-08T00:00:00.000Z' });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([...repeats, other]);
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await waitFor(() => expect(screen.getByText('Another finding')).toBeDefined());
+    expect(screen.getAllByText('Repeated finding')).toHaveLength(1);
+    expect(screen.getByText('VRD-R4', { exact: false })).toBeDefined();
+    expect(screen.getByText('· ×4', { exact: false })).toBeDefined();
+  });
+
+  test('filter chips expose their state and High includes CRITICAL verdicts', async () => {
+    const critical = makeVerdict({ id: 'VRD-C', status: 'Open', severity: 'CRITICAL', title: 'Critical thing' });
+    const medium = makeVerdict({ id: 'VRD-M', status: 'Open', severity: 'MEDIUM', title: 'Medium thing', issuedAt: '2026-09-08T00:00:00.000Z' });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([critical, medium]);
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    const high = await screen.findByRole('button', { name: 'High' });
+    expect(high.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(high);
+    expect(high.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('Critical thing')).toBeDefined();
+    expect(screen.queryByText('Medium thing')).toBeNull();
+  });
+});

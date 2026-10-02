@@ -303,3 +303,9 @@ h2 {
 .grow {
   animation: grow 1s cubic-bezier(0.2, 0.7, 0.2, 1) 0.2s both;
 }
+
+/* Visible keyboard focus everywhere (mouse clicks do not trigger it). */
+:focus-visible {
+  outline: 2px solid var(--ob-accent-blue);
+  outline-offset: 2px;
+}

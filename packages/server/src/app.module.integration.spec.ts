@@ -40,3 +40,22 @@ describe('AppModule (real Nest DI wiring)', () => {
     await expect(app.close()).resolves.toBeUndefined();
   });
 });
+
+describe('AppModule mutation auth (real wiring)', () => {
+  test('a POST to any mutating route is rejected without the auth header, even when a token is configured', async () => {
+    process.env.ORBITAL_API_AUTH_TOKEN = 'integration-secret';
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const a = moduleRef.createNestApplication();
+    await a.init();
+    try {
+      const { default: request } = await import('supertest');
+      for (const path of ['/api/verdicts/x/apply', '/api/verdicts/x/apply/respond', '/api/approvals/x/respond']) {
+        expect((await request(a.getHttpServer()).post(path).send({})).status).toBe(401);
+      }
+      expect((await request(a.getHttpServer()).get('/api/meta')).status).toBe(200);
+    } finally {
+      await a.close();
+      delete process.env.ORBITAL_API_AUTH_TOKEN;
+    }
+  });
+});

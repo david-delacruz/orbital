@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Verdict, Severity } from '@orbital/core';
-import { fetchVerdicts } from '../api-client.js';
+import { fetchVerdicts, fetchMeta, type ClusterMeta } from '../api-client.js';
 import { formatRelativeTime } from '../format-relative-time.js';
 import './orbital-view.css';
 
@@ -85,9 +85,31 @@ function countBySeverity(verdicts: Verdict[]): Array<[string, number]> {
 
 function matchesSeverityFilter(v: Verdict, filter: SeverityFilter): boolean {
   if (filter === 'all') return true;
-  if (filter === 'high') return v.severity === 'HIGH';
+  // CRITICAL belongs under High: otherwise the most severe verdicts vanish from every filter but All.
+  if (filter === 'high') return v.severity === 'HIGH' || v.severity === 'CRITICAL';
   return v.severity === 'MEDIUM';
 }
+
+/** The orchestrator re-issues the same finding every scheduling tick, so the raw list is mostly
+ *  repeats. Group by normalised title; each group is represented by its newest verdict. */
+interface VerdictGroup {
+  latest: Verdict;
+  count: number;
+}
+
+function groupVerdicts(verdicts: Verdict[]): VerdictGroup[] {
+  const sorted = [...verdicts].sort((a, b) => (a.issuedAt < b.issuedAt ? 1 : a.issuedAt > b.issuedAt ? -1 : 0));
+  const groups = new Map<string, VerdictGroup>();
+  for (const v of sorted) {
+    const key = v.title.trim().toLowerCase();
+    const existing = groups.get(key);
+    if (existing) existing.count += 1;
+    else groups.set(key, { latest: v, count: 1 });
+  }
+  return [...groups.values()];
+}
+
+const GROUPS_PAGE_SIZE = 15;
 
 /** Visual accent per severity -- matches the `--ob-accent-*` tokens in theme.css. */
 function severityAccent(severity: Severity): 'orange' | 'amber' | 'green' | 'blue' {
@@ -112,9 +134,15 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
   const [orchestratorHealth, setOrchestratorHealth] = useState<OrchestratorHealth | null>(null);
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all');
   const [retryToken, setRetryToken] = useState(0);
+  const [meta, setMeta] = useState<ClusterMeta>({});
+  const [orbitMapOpen, setOrbitMapOpen] = useState(false);
+  const [visibleGroups, setVisibleGroups] = useState(GROUPS_PAGE_SIZE);
 
   useEffect(() => {
     let cancelled = false;
+    fetchMeta().then((m) => {
+      if (!cancelled) setMeta(m);
+    });
 
     const loadVerdicts = () =>
       fetchVerdicts()
@@ -201,6 +229,17 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
           (clickableVerdict ? ' ov-orbit-node--clickable' : '')
         }
         role={clickableVerdict ? 'button' : undefined}
+        tabIndex={clickableVerdict ? 0 : undefined}
+        onKeyDown={
+          clickableVerdict
+            ? (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onSelectVerdict(clickableVerdict.id);
+                }
+              }
+            : undefined
+        }
         aria-label={clickableVerdict ? `Open the top ${status.orbitName} verdict` : undefined}
       >
         <circle r="44" fill="transparent" />
@@ -232,6 +271,10 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
   const openVerdicts = verdicts.filter((v) => OPEN_VERDICT_STATUSES.has(v.status));
   const hasFinding = Object.values(orbitStatuses).some((s) => s.status === 'has-finding');
 
+  const nodeLabel = meta.nodes ? meta.nodes + (meta.nodes === 1 ? ' node' : ' nodes') : undefined;
+  const clusterDetails = [meta.flavour, nodeLabel].filter(Boolean).join(' · ');
+  const clusterLabel = meta.clusterName || clusterDetails;
+
   const topBar = (
     <div className="ov-topbar">
       <div className="ov-topbar__brand">
@@ -239,10 +282,15 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
         <span className="ov-topbar__wordmark">ORBITAL</span>
         <span className="ov-topbar__version mono">v1</span>
       </div>
-      <div className="ov-topbar__cluster mono" title="v1 watches a single cluster">
-        <span className="ov-topbar__cluster-name">prod-eu-west</span>
-        <span className="ov-topbar__cluster-meta">· AKS · 24 nodes · 312 pods</span>
-      </div>
+      {clusterLabel ? (
+        <div className="ov-topbar__cluster mono" title="v1 watches a single cluster">
+          <span className="ov-topbar__cluster-name">{meta.clusterName}</span>
+          <span className="ov-topbar__cluster-meta">
+            {meta.clusterName && clusterDetails ? '· ' : ''}
+            {clusterDetails}
+          </span>
+        </div>
+      ) : null}
       {renderStatusIndicator()}
       <div className="ov-topbar__spacer" />
       {loadStatus === 'ready' && (
@@ -408,7 +456,17 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
   }
 
   const filteredOpenVerdicts = openVerdicts.filter((v) => matchesSeverityFilter(v, severityFilter));
-  const [expandedVerdict, ...collapsedVerdicts] = filteredOpenVerdicts;
+  const groups = groupVerdicts(filteredOpenVerdicts);
+  const [expandedGroup, ...collapsedGroups] = groups;
+  const expandedVerdict = expandedGroup?.latest;
+  const shownCollapsedGroups = collapsedGroups.slice(0, visibleGroups);
+  const hiddenGroupCount = collapsedGroups.length - shownCollapsedGroups.length;
+  const filterOptions: Array<{ key: SeverityFilter; label: string }> = [
+    { key: 'all', label: 'All' },
+    { key: 'high', label: 'High' },
+    { key: 'medium', label: 'Medium' },
+  ];
+  const orbitsWithFindings = LIVE_ORBIT_NAMES.filter((n) => orbitStatuses[n].status === 'has-finding').length;
 
   /** The first open verdict whose timeline touches the given orbit -- each live orbit node
    *  navigates only to a verdict that actually concerns it, scoped per node. */
@@ -433,7 +491,18 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
       )}
       <div className="ov-body">
         {sideNav}
-        <div className="ov-canvas">
+        <button
+          className="ov-orbit-toggle"
+          aria-expanded={orbitMapOpen}
+          aria-controls="ov-orbit-map"
+          onClick={() => setOrbitMapOpen((o) => !o)}
+        >
+          <span>Orbit map</span>
+          <span className="mono ov-orbit-toggle__summary">
+            {orbitsWithFindings} of {LIVE_ORBIT_NAMES.length} orbits with findings · {orbitMapOpen ? 'hide' : 'show'}
+          </span>
+        </button>
+        <div id="ov-orbit-map" className={orbitMapOpen ? 'ov-canvas' : 'ov-canvas ov-canvas--collapsed'}>
           <svg viewBox="0 0 800 700" width="100%" height="100%" className="ov-canvas__svg">
             <defs>
               <radialGradient id="ov-core" cx="50%" cy="50%" r="50%">
@@ -509,7 +578,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
                 ),
             )}
             <text x="400" y="418" textAnchor="middle" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="11" fill="#7f8ba0">
-              prod-eu-west
+              {meta.clusterName}
             </text>
 
             {/* Live orbit nodes: Workloads and Network are both real in v1.1. Each node is
@@ -607,25 +676,17 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
                   </span>
                 ))}
               </div>
-              <div className="ov-rail__filters">
-                <button
-                  className={severityFilter === 'all' ? 'ov-chip ov-chip--active' : 'ov-chip'}
-                  onClick={() => setSeverityFilter('all')}
-                >
-                  All
-                </button>
-                <button
-                  className={severityFilter === 'high' ? 'ov-chip ov-chip--active' : 'ov-chip'}
-                  onClick={() => setSeverityFilter('high')}
-                >
-                  High
-                </button>
-                <button
-                  className={severityFilter === 'medium' ? 'ov-chip ov-chip--active' : 'ov-chip'}
-                  onClick={() => setSeverityFilter('medium')}
-                >
-                  Medium
-                </button>
+              <div className="ov-rail__filters" role="group" aria-label="Filter verdicts by severity">
+                {filterOptions.map(({ key, label }) => (
+                  <button
+                    key={key}
+                    className={severityFilter === key ? 'ov-chip ov-chip--active' : 'ov-chip'}
+                    aria-pressed={severityFilter === key}
+                    onClick={() => setSeverityFilter(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
 
               <div className="verdicts-panel__list">
@@ -641,6 +702,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
                       </span>
                       <span className="verdict-card__issued-at mono">
                         {expandedVerdict.id} · {formatRelativeTime(expandedVerdict.issuedAt)}
+                        {expandedGroup && expandedGroup.count > 1 ? ' · ×' + expandedGroup.count : ''}
                       </span>
                     </div>
                     <div className="verdict-card__title">{expandedVerdict.title}</div>
@@ -696,7 +758,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
                   </article>
                 )}
 
-                {collapsedVerdicts.map((v) => (
+                {shownCollapsedGroups.map(({ latest: v, count }) => (
                   <button
                     key={v.id}
                     className="verdict-card verdict-card--collapsed"
@@ -710,8 +772,21 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
                         {formatRelativeTime(v.issuedAt)}
                       </span>
                     </span>
+                    {count > 1 ? (
+                      <span
+                        className="ov-badge ov-badge--outline mono verdict-card__repeat"
+                        title={count + ' similar verdicts; the newest is shown'}
+                      >
+                        {'×' + count}
+                      </span>
+                    ) : null}
                   </button>
                 ))}
+                {hiddenGroupCount > 0 ? (
+                  <button className="ov-btn verdict-card__more" onClick={() => setVisibleGroups((n) => n + GROUPS_PAGE_SIZE)}>
+                    Show {Math.min(hiddenGroupCount, GROUPS_PAGE_SIZE)} more ({hiddenGroupCount} hidden)
+                  </button>
+                ) : null}
               </div>
             </div>
           )}

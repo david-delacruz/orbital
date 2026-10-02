@@ -140,3 +140,23 @@ describe('api-client', () => {
     expect(result).toBeUndefined();
   });
 });
+
+describe('fetchMeta', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  test('returns only well-formed fields', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ clusterName: 'c', flavour: 3, nodes: 2 }), { status: 200 })));
+    const { fetchMeta } = await import('./api-client.js');
+    expect(await fetchMeta()).toEqual({ clusterName: 'c', nodes: 2 });
+  });
+
+  test('returns an empty object on HTTP error or network failure instead of throwing', async () => {
+    const { fetchMeta } = await import('./api-client.js');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('no', { status: 500 })));
+    expect(await fetchMeta()).toEqual({});
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')));
+    expect(await fetchMeta()).toEqual({});
+  });
+});

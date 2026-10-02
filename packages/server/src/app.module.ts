@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { join } from 'node:path';
 import { VerdictsController } from './verdicts/verdicts.controller.js';
@@ -6,6 +7,8 @@ import { ApplyController } from './verdicts/apply.controller.js';
 import { ApprovalsController } from './approvals/approvals.controller.js';
 import { EventsController } from './events/events.controller.js';
 import { HealthController } from './health/health.controller.js';
+import { MetaController } from './meta/meta.controller.js';
+import { MutationAuthGuard } from './auth/mutation-auth.guard.js';
 import { VerdictStoreService } from './verdict-store.service.js';
 
 @Module({
@@ -17,7 +20,10 @@ import { VerdictStoreService } from './verdict-store.service.js';
       exclude: ['/api/{*splat}', '/events', '/health'],
     }),
   ],
-  controllers: [VerdictsController, ApplyController, ApprovalsController, EventsController, HealthController],
-  providers: [{ provide: VerdictStoreService, useFactory: () => new VerdictStoreService() }],
+  controllers: [VerdictsController, ApplyController, ApprovalsController, EventsController, HealthController, MetaController],
+  providers: [
+    { provide: VerdictStoreService, useFactory: () => new VerdictStoreService() },
+    { provide: APP_GUARD, useClass: MutationAuthGuard },
+  ],
 })
 export class AppModule {}

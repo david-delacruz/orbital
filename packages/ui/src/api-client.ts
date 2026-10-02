@@ -6,6 +6,29 @@ export async function fetchVerdicts(): Promise<Verdict[]> {
   return res.json();
 }
 
+export interface ClusterMeta {
+  clusterName?: string;
+  flavour?: string;
+  nodes?: number;
+}
+
+/** Cluster identity for the header (packages/server GET /api/meta). Never throws: an
+ *  unreachable or malformed response yields an empty object so the header omits what is unknown. */
+export async function fetchMeta(): Promise<ClusterMeta> {
+  try {
+    const res = await fetch('/api/meta');
+    if (!res.ok) return {};
+    const body = (await res.json()) as ClusterMeta;
+    const meta: ClusterMeta = {};
+    if (typeof body.clusterName === 'string' && body.clusterName) meta.clusterName = body.clusterName;
+    if (typeof body.flavour === 'string' && body.flavour) meta.flavour = body.flavour;
+    if (typeof body.nodes === 'number' && body.nodes > 0) meta.nodes = body.nodes;
+    return meta;
+  } catch {
+    return {};
+  }
+}
+
 export async function fetchVerdictById(id: string): Promise<Verdict | undefined> {
   const res = await fetch(`/api/verdicts/${id}`);
   if (!res.ok) return undefined;
