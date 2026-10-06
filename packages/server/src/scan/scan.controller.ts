@@ -14,9 +14,21 @@ export interface OrchestratorClient {
   post(body: { orbits?: string[] }): Promise<OrchestratorReply>;
 }
 
-export function createOrchestratorClient(
-  port: number = Number(process.env.ORBITAL_ORCHESTRATOR_INTERNAL_PORT ?? 9091),
-): OrchestratorClient {
+const DEFAULT_ORCHESTRATOR_PORT = 9091;
+
+/** The name is deliberate. Kubernetes injects `<SERVICE_NAME>_PORT=tcp://<ip>:<port>` for every
+ *  Service in the namespace, and the chart has a Service called `orbital-orchestrator-internal`, so
+ *  `ORBITAL_ORCHESTRATOR_INTERNAL_PORT` already exists and holds a URL. Reading it gave a NaN port
+ *  in production. Nothing here reads a variable a Service name could collide with, and anything
+ *  that is not a plain port number falls back to the default. */
+export function resolveOrchestratorPort(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.ORBITAL_SCAN_TARGET_PORT;
+  if (raw === undefined || !/^\d+$/.test(raw)) return DEFAULT_ORCHESTRATOR_PORT;
+  const port = Number(raw);
+  return port >= 1 && port <= 65535 ? port : DEFAULT_ORCHESTRATOR_PORT;
+}
+
+export function createOrchestratorClient(port: number = resolveOrchestratorPort()): OrchestratorClient {
   const url = `http://127.0.0.1:${port}/internal/scan`;
   const reply = async (res: Response): Promise<OrchestratorReply> => ({ status: res.status, body: await res.json() });
   return {

@@ -2,7 +2,28 @@ import { describe, test, expect, beforeEach, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
-import { ScanController, ORCHESTRATOR_CLIENT, type OrchestratorClient } from './scan.controller.js';
+import { ScanController, ORCHESTRATOR_CLIENT, resolveOrchestratorPort, type OrchestratorClient } from './scan.controller.js';
+
+describe('resolveOrchestratorPort', () => {
+  test('defaults to 9091', () => {
+    expect(resolveOrchestratorPort({})).toBe(9091);
+  });
+
+  test('uses an explicit valid port', () => {
+    expect(resolveOrchestratorPort({ ORBITAL_SCAN_TARGET_PORT: '9191' })).toBe(9191);
+  });
+
+  test('ignores a Kubernetes-injected service variable such as ORBITAL_ORCHESTRATOR_INTERNAL_PORT=tcp://10.43.0.9:9091', () => {
+    // Kubernetes injects <SERVICE_NAME>_PORT for every Service in the namespace. The Service is
+    // named orbital-orchestrator-internal, so an env var with that name holds a URL, not a number:
+    // the first version read it and produced http://127.0.0.1:NaN in production.
+    expect(resolveOrchestratorPort({ ORBITAL_ORCHESTRATOR_INTERNAL_PORT: 'tcp://10.43.0.9:9091' })).toBe(9091);
+  });
+
+  test.each(['', 'abc', '0', '70000', '-1', '90.5'])('falls back to 9091 for the invalid value %j', (bad) => {
+    expect(resolveOrchestratorPort({ ORBITAL_SCAN_TARGET_PORT: bad })).toBe(9091);
+  });
+});
 
 describe('ScanController', () => {
   let app: INestApplication;
