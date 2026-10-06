@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Verdict } from '@orbital/core';
-import { fetchInventory, fetchVerdicts, type Inventory } from '../api-client.js';
+import { fetchInventory, fetchVerdicts, type Inventory, type PodInfo } from '../api-client.js';
 import { formatRelativeTime } from '../format-relative-time.js';
 import { indexResourceIssues, resourceKey } from '../resource-issues.js';
 import { severityRank, type VerdictGroup } from '../verdict-groups.js';
 import { SideNav, NavTabs, type View } from '../components/SideNav.js';
 import './resources-view.css';
 
-type Tab = 'pods' | 'deployments' | 'services';
+type Tab = 'pods' | 'deployments' | 'services' | 'jobs';
 type Load = 'loading' | 'ready' | 'error';
 
 const REFRESH_MS = 30_000;
@@ -40,6 +40,42 @@ function Health({ problem, ok }: { problem?: string; ok: string }) {
   );
 }
 
+/** A finished run of a (Cron)Job. These pods exist by design and sit around after they succeed, so
+ *  they are neither "healthy pods" nor noise: they are history, shown under Scheduled jobs. */
+function isCompletedRun(p: PodInfo): boolean {
+  return p.ownerKind === 'Job' && p.phase === 'Succeeded';
+}
+
+interface JobSummary {
+  name: string;
+  runs: number;
+  failed: number;
+  lastRunAt?: string;
+  lastResult: string;
+}
+
+/** One row per CronJob (or one-off Job), derived from the runs the cluster still keeps. */
+function summariseJobs(pods: PodInfo[]): JobSummary[] {
+  const byName = new Map<string, PodInfo[]>();
+  for (const p of pods) {
+    if (p.ownerKind !== 'Job') continue;
+    const name = p.workload ?? p.name;
+    byName.set(name, [...(byName.get(name) ?? []), p]);
+  }
+  return [...byName.entries()]
+    .map(([name, runs]) => {
+      const sorted = [...runs].sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''));
+      return {
+        name,
+        runs: runs.length,
+        failed: runs.filter((r) => r.phase === 'Failed').length,
+        lastRunAt: sorted[0].startedAt,
+        lastResult: sorted[0].phase,
+      };
+    })
+    .sort((a, b) => b.failed - a.failed || a.name.localeCompare(b.name));
+}
+
 export function ResourcesView({
   onSelectVerdict,
   onNavigate,
@@ -53,6 +89,7 @@ export function ResourcesView({
   const [tab, setTab] = useState<Tab>('pods');
   const [query, setQuery] = useState('');
   const [problemsOnly, setProblemsOnly] = useState(false);
+  const [showCompleted, setShowCompleted] = useState(false);
 
   const refresh = useCallback(async () => {
     const [inv, vs] = await Promise.all([fetchInventory(), fetchVerdicts().catch(() => undefined)]);
@@ -121,18 +158,25 @@ export function ResourcesView({
 
   const q = query.trim().toLowerCase();
   const match = (name: string) => !q || name.toLowerCase().includes(q);
-  const pods = inventory.pods.filter((p) => match(p.name) && (!problemsOnly || p.problem));
+  const completedRuns = inventory.pods.filter(isCompletedRun);
+  // Finished job runs are history, not pods that need to be healthy: keep them out of the list
+  // (unless asked for) and out of the health tiles. A FAILED run is never hidden.
+  const livePods = inventory.pods.filter((p) => !isCompletedRun(p));
+  const pods = (showCompleted ? inventory.pods : livePods).filter((p) => match(p.name) && (!problemsOnly || p.problem));
   const deployments = inventory.deployments.filter((d) => match(d.name) && (!problemsOnly || d.problem));
   const services = inventory.services.filter((s) => match(s.name) && (!problemsOnly || s.exposed));
-  const podsRunning = inventory.pods.filter((p) => !p.problem).length;
-  const podsNeedingAttention = inventory.pods.length - podsRunning;
+  const jobSummaries = summariseJobs(inventory.pods);
+  const jobs = jobSummaries.filter((j) => match(j.name) && (!problemsOnly || j.failed > 0));
+  const podsRunning = livePods.filter((p) => !p.problem).length;
+  const podsNeedingAttention = livePods.length - podsRunning;
   const exposed = inventory.services.filter((s) => s.exposed).length;
-  const restarts = inventory.pods.reduce((n, p) => n + p.restarts, 0);
+  const restarts = livePods.reduce((n, p) => n + p.restarts, 0);
 
   const tabs: Array<{ key: Tab; label: string; count: number }> = [
-    { key: 'pods', label: 'Pods', count: inventory.pods.length },
+    { key: 'pods', label: 'Pods', count: livePods.length },
     { key: 'deployments', label: 'Deployments', count: inventory.deployments.length },
     { key: 'services', label: 'Services', count: inventory.services.length },
+    { key: 'jobs', label: 'Scheduled jobs', count: jobSummaries.length },
   ];
   const wide = issues.byKindWide.get(tab);
 
@@ -149,7 +193,7 @@ export function ResourcesView({
         <div className="rv-tile">
           <span className="rv-tile__value">
             {podsRunning}
-            <span className="rv-tile__of"> / {inventory.pods.length}</span>
+            <span className="rv-tile__of"> / {livePods.length}</span>
           </span>
           <span className="rv-tile__label">pods healthy</span>
         </div>
@@ -192,8 +236,14 @@ export function ResourcesView({
         />
         <label className="rv-check">
           <input type="checkbox" checked={problemsOnly} onChange={(e) => setProblemsOnly(e.target.checked)} />
-          {tab === 'services' ? 'Exposed only' : 'Needs attention only'}
+          {tab === 'services' ? 'Exposed only' : tab === 'jobs' ? 'Failed only' : 'Needs attention only'}
         </label>
+        {tab === 'pods' && completedRuns.length > 0 ? (
+          <label className="rv-check">
+            <input type="checkbox" checked={showCompleted} onChange={(e) => setShowCompleted(e.target.checked)} />
+            Show {completedRuns.length} completed job run{completedRuns.length === 1 ? '' : 's'}
+          </label>
+        ) : null}
       </div>
 
       {wide && wide.length > 0 ? (
@@ -228,7 +278,7 @@ export function ResourcesView({
                   <td><Health problem={p.problem} ok={p.phase} /></td>
                   <td className="mono rv-name">{p.name}</td>
                   <td className="mono">{p.workload ?? '—'}</td>
-                  <td className="mono">{p.ready}</td>
+                  <td className="mono">{isCompletedRun(p) ? 'done' : p.ready}</td>
                   <td className="mono">{p.restarts}</td>
                   <td className="mono">{p.startedAt ? formatRelativeTime(p.startedAt) : '—'}</td>
                   <td><IssueBadge groups={issues.byResource.get(resourceKey('pods', p.name))} onSelect={onSelectVerdict} /></td>
@@ -290,7 +340,34 @@ export function ResourcesView({
         </table>
       ) : null}
 
-      {(tab === 'pods' ? pods : tab === 'deployments' ? deployments : services).length === 0 ? (
+      {tab === 'jobs' ? (
+        <table className="rv-table">
+          <thead>
+            <tr>
+              <th>Last result</th>
+              <th>Job</th>
+              <th>Runs seen</th>
+              <th>Failed runs</th>
+              <th>Last run</th>
+            </tr>
+          </thead>
+          <tbody>
+            {jobs.map((j) => (
+              <tr key={j.name}>
+                <td>
+                  <Health problem={j.lastResult === 'Failed' ? 'Failed' : undefined} ok={j.lastResult} />
+                </td>
+                <td className="mono rv-name">{j.name}</td>
+                <td className="mono">{j.runs}</td>
+                <td className="mono">{j.failed}</td>
+                <td className="mono">{j.lastRunAt ? formatRelativeTime(j.lastRunAt) : '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+
+      {(tab === 'pods' ? pods : tab === 'deployments' ? deployments : tab === 'services' ? services : jobs).length === 0 ? (
         <p className="rv-state rv-muted">Nothing matches.</p>
       ) : null}
     </>,

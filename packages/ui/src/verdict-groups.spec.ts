@@ -88,4 +88,43 @@ describe('groupVerdicts', () => {
   test('returns an empty list for no verdicts', () => {
     expect(groupVerdicts([])).toEqual([]);
   });
+
+  describe('fingerprints', () => {
+    const fp = (id: string, title: string, fingerprint?: string, over: Partial<Verdict> = {}) => v(id, title, { fingerprint, ...over });
+
+    test('verdicts sharing a fingerprint are one issue however differently they are titled', () => {
+      const groups = groupVerdicts([
+        fp('1', 'Totally unrelated wording about api', 'fp-aaaaaaaaaaaa'),
+        fp('2', 'Something else the model said', 'fp-aaaaaaaaaaaa'),
+      ]);
+      expect(groups).toHaveLength(1);
+      expect(groups[0].count).toBe(2);
+      expect(groups[0].fingerprinted).toBe(true);
+    });
+
+    test('the same text family but different fingerprints stay separate issues (different workloads)', () => {
+      const groups = groupVerdicts([
+        fp('1', 'Readiness probe failing on pulse-api', 'fp-aaaaaaaaaaaa'),
+        fp('2', 'Readiness probe failing on shield-dashboard', 'fp-bbbbbbbbbbbb'),
+      ]);
+      expect(groups).toHaveLength(2);
+    });
+
+    test('a fingerprinted verdict keeps the readable family headline when its title matches one', () => {
+      const [g] = groupVerdicts([fp('1', 'Readiness probe failing on pulse-api', 'fp-aaaaaaaaaaaa')]);
+      expect(g.headline).toBe('Readiness probe failing');
+      expect(g.hasFamily).toBe(true);
+    });
+
+    test('older verdicts without a fingerprint still fold by family, and never into a fingerprinted group', () => {
+      const groups = groupVerdicts([
+        fp('1', 'Readiness probe failing on a', undefined),
+        fp('2', 'Readiness probe failing on b', undefined),
+        fp('3', 'Readiness probe failing on c', 'fp-cccccccccccc'),
+      ]);
+      expect(groups).toHaveLength(2);
+      expect(groups.find((g) => g.fingerprinted)!.count).toBe(1);
+      expect(groups.find((g) => !g.fingerprinted)!.count).toBe(2);
+    });
+  });
 });

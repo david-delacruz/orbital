@@ -35,6 +35,8 @@ export interface PodInfo {
   ready: string;
   restarts: number;
   workload?: string;
+  /** ReplicaSet, StatefulSet, Job, ... Job-owned pods are runs of a (Cron)Job. */
+  ownerKind?: string;
   node?: string;
   image?: string;
   startedAt?: string;

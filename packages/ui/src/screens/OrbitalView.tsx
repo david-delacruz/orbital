@@ -22,6 +22,15 @@ interface OrchestratorHealth {
   lastEntryAt: string | null;
   msSinceLastEntry: number | null;
   scheduleIntervalMs: number;
+  /** Whether investigations are actually completing. The orchestrator can be alive and busy
+   *  writing failure records (e.g. the model provider out of credit) while finding nothing. */
+  investigations?: {
+    failing: boolean;
+    failedInWindow: number;
+    lastFailureAt: string | null;
+    cause: string | null;
+    lastFindingAt: string | null;
+  };
 }
 
 /** This session's resolved scope decision: Workloads, Network, Identity, and Posture are the
@@ -143,15 +152,16 @@ function SeverityBadge({ severity }: { severity: Severity }) {
 
 /** What the issue is about, as chips: which orbit found it and where it lives. Only fields the
  *  verdict actually carries are shown -- nothing is inferred from the title. The pod chip is
- *  dropped once reports are folded together: the representative's pod would read as if the whole
- *  group were about that one pod. */
+ *  dropped when reports were folded by text similarity (the representative's pod would read as if
+ *  the whole group were about it) but kept for fingerprinted groups, where every member is about
+ *  the same workload by construction. */
 function AssetChips({ group }: { group: VerdictGroup }) {
   const asset = group.latest.affectedAsset;
   return (
     <span className="verdict-card__chips">
       <span className="verdict-card__chip mono">{group.orbit}</span>
       {asset.namespace ? <span className="verdict-card__chip mono">ns/{asset.namespace}</span> : null}
-      {asset.pod && group.count === 1 ? <span className="verdict-card__chip mono">{asset.pod}</span> : null}
+      {asset.pod && (group.count === 1 || group.fingerprinted) ? <span className="verdict-card__chip mono">{asset.pod}</span> : null}
     </span>
   );
 }
@@ -436,6 +446,14 @@ export function OrbitalView({
         </div>
       );
     }
+    if (orchestratorHealth?.investigations?.failing) {
+      return (
+        <div className="ov-topbar__status ov-topbar__status--error">
+          <span className="ov-status-dot ov-status-dot--error blink" />
+          Investigations failing · no new findings
+        </div>
+      );
+    }
     if (feedDegraded) {
       return (
         <div className="ov-topbar__status ov-topbar__status--reconnect">
@@ -545,6 +563,17 @@ export function OrbitalView({
       {feedDegraded && (
         <p role="status" className="orbital-view__feed-degraded-banner ov-banner ov-banner--amber">
           Live feed degraded — reconnecting…
+        </p>
+      )}
+      {orchestratorHealth?.investigations?.failing && (
+        <p role="alert" className="orbital-view__investigations-failing-banner ov-banner ov-banner--amber">
+          <strong>Orbital is not investigating.</strong>{' '}
+          {orchestratorHealth.investigations.cause
+            ? `Cause: ${orchestratorHealth.investigations.cause}.`
+            : 'The cause was not recognised: check the orchestrator logs.'}{' '}
+          {orchestratorHealth.investigations.lastFindingAt
+            ? `The last real finding was ${formatRelativeTime(orchestratorHealth.investigations.lastFindingAt)}, so the issues below may be out of date.`
+            : 'No real finding has been recorded yet.'}
         </p>
       )}
       {orchestratorHealth?.degraded && (

@@ -741,4 +741,56 @@ describe('OrbitalView cluster header, grouping and filters', () => {
     expect(screen.queryByText('pod-one', { selector: '.verdict-card__chip' })).toBeNull();
     expect(screen.queryByText('pod-two', { selector: '.verdict-card__chip' })).toBeNull();
   });
+
+  const FAILING_HEALTH = {
+    degraded: false, lastEntryAt: '2026-10-06T08:38:50.000Z', msSinceLastEntry: 1000, scheduleIntervalMs: 900_000,
+    investigations: {
+      failing: true, failedInWindow: 10, lastFailureAt: '2026-10-06T08:38:50.000Z',
+      cause: 'the model provider account is out of credit (billing)', lastFindingAt: '2026-10-04T20:58:19.000Z',
+    },
+  };
+
+  test('says plainly that Orbital is not investigating, with the cause and how old the findings are', async () => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([makeVerdict({ id: 'VRD-OLD', status: 'Open', title: 'an old finding' })]);
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    act(() => MockEventSource.instances[0].emit('orchestrator-health', FAILING_HEALTH));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Orbital is not investigating');
+    expect(alert.textContent).toContain('the model provider account is out of credit (billing)');
+    expect(alert.textContent).toMatch(/last real finding .* ago/);
+    // The header must not claim the shield is active while it is blind.
+    expect(screen.queryByText(/Shield active/)).toBeNull();
+    expect(screen.getByText(/Investigations failing/)).toBeDefined();
+  });
+
+  test('does not claim a cause it does not know', async () => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...FAILING_HEALTH, investigations: { ...FAILING_HEALTH.investigations, cause: null } }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Orbital is not investigating');
+    expect(alert.textContent).toContain('check the orchestrator logs');
+  });
+
+  test('a healthy investigations signal leaves the normal Shield active status alone', async () => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    act(() => MockEventSource.instances[0].emit('orchestrator-health', {
+      ...FAILING_HEALTH, investigations: { failing: false, failedInWindow: 0, lastFailureAt: null, cause: null, lastFindingAt: null },
+    }));
+
+    await screen.findByText(/Shield active/);
+    expect(screen.queryByText(/Orbital is not investigating/)).toBeNull();
+  });
 });

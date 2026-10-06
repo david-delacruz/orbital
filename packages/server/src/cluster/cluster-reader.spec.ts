@@ -106,6 +106,42 @@ describe('KubeClusterReader.inventory', () => {
   });
 });
 
+describe('KubeClusterReader.inventory: job pods', () => {
+  const jobPod = (name: string, owner: string, phase: string, over: Record<string, unknown> = {}) =>
+    pod(name, {
+      metadata: { name, namespace: 'apps', ownerReferences: [{ kind: 'Job', name: owner }], creationTimestamp: new Date('2026-10-06T03:15:00Z') },
+      status: { phase, containerStatuses: [{ name: 'c', ready: false, restartCount: 0, state: { terminated: { reason: phase === 'Succeeded' ? 'Completed' : 'Error' } } }] },
+      ...over,
+    });
+
+  async function inventoryOf(items: unknown[]) {
+    const apis = makeApis();
+    (apis.core.listNamespacedPod as ReturnType<typeof vi.fn>).mockResolvedValue({ items });
+    return new KubeClusterReader(apis, 'apps').inventory();
+  }
+
+  test('a pod owned by a Job reports the kind and the CronJob name, without the schedule timestamp', async () => {
+    const inv = await inventoryOf([jobPod('aicraft-wiki-auto-publish-29854590-qhnt', 'aicraft-wiki-auto-publish-29854590', 'Succeeded')]);
+    expect(inv.pods[0].ownerKind).toBe('Job');
+    expect(inv.pods[0].workload).toBe('aicraft-wiki-auto-publish');
+  });
+
+  test('a completed job pod is not a problem, and a failed one is', async () => {
+    const inv = await inventoryOf([
+      jobPod('ok-29854590-aaaaa', 'ok-29854590', 'Succeeded'),
+      jobPod('bad-29854590-bbbbb', 'bad-29854590', 'Failed'),
+    ]);
+    expect(inv.pods.find((p) => p.name.startsWith('ok'))!.problem).toBeUndefined();
+    expect(inv.pods.find((p) => p.name.startsWith('bad'))!.problem).toBe('Error');
+  });
+
+  test('a Deployment pod keeps ownerKind ReplicaSet and its deployment name', async () => {
+    const inv = await new KubeClusterReader(makeApis(), 'apps').inventory();
+    expect(inv.pods[0].ownerKind).toBe('ReplicaSet');
+    expect(inv.pods[0].workload).toBe('finance-web');
+  });
+});
+
 describe('KubeClusterReader.observe', () => {
   test('pod still present: reports live facts and drift from the saved snapshot', async () => {
     const reader = new KubeClusterReader(makeApis(), 'apps');

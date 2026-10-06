@@ -116,4 +116,63 @@ describe('ResourcesView', () => {
     fireEvent.click(metrics);
     expect(onNavigate).toHaveBeenCalledTimes(1);
   });
+
+  describe('scheduled jobs', () => {
+    const jobPod = (name: string, workload: string, phase: string, startedAt: string): apiClient.PodInfo => ({
+      name, phase, ready: '0/1', restarts: 0, workload, ownerKind: 'Job', startedAt,
+      problem: phase === 'Failed' ? 'Error' : undefined,
+    });
+    const withJobs: apiClient.Inventory = {
+      ...inventory,
+      pods: [
+        ...inventory.pods,
+        jobPod('backup-29854590-aaaaa', 'k8s-apps-backup', 'Succeeded', '2026-10-06T03:00:00.000Z'),
+        jobPod('backup-29853150-bbbbb', 'k8s-apps-backup', 'Succeeded', '2026-10-05T03:00:00.000Z'),
+        jobPod('wiki-29854000-ccccc', 'aicraft-wiki-auto-publish', 'Failed', '2026-10-06T01:00:00.000Z'),
+      ],
+    };
+
+    test('completed job runs are hidden from the pod list by default and can be revealed', async () => {
+      vi.spyOn(apiClient, 'fetchInventory').mockResolvedValue(withJobs);
+      const { container } = render(<ResourcesView onSelectVerdict={() => {}} />);
+      await screen.findByText('ns/apps');
+
+      const names = () => [...container.querySelectorAll('tbody tr .rv-name')].map((e) => e.textContent);
+      expect(names()).not.toContain('backup-29854590-aaaaa');
+      expect(names()).toContain('wiki-29854000-ccccc'); // a failed run is never hidden
+
+      fireEvent.click(screen.getByLabelText(/Show 2 completed job runs/));
+      expect(names()).toContain('backup-29854590-aaaaa');
+    });
+
+    test('a finished run is not counted against pod health', async () => {
+      vi.spyOn(apiClient, 'fetchInventory').mockResolvedValue(withJobs);
+      const { container } = render(<ResourcesView onSelectVerdict={() => {}} />);
+      await screen.findByText('ns/apps');
+      // 2 long-running pods + 1 failed job pod count; the 2 succeeded runs do not.
+      expect(container.querySelector('.rv-tiles')!.textContent).toContain('1 / 3');
+    });
+
+    test('the Scheduled jobs tab summarises each CronJob: runs seen, last run and its result', async () => {
+      vi.spyOn(apiClient, 'fetchInventory').mockResolvedValue(withJobs);
+      const { container } = render(<ResourcesView onSelectVerdict={() => {}} />);
+      fireEvent.click(await screen.findByRole('tab', { name: /Scheduled jobs/ }));
+
+      const rows = [...container.querySelectorAll('tbody tr')].map((r) => r.textContent!);
+      const backup = rows.find((r) => r.includes('k8s-apps-backup'))!;
+      expect(backup).toContain('2'); // runs seen
+      expect(backup).toContain('Succeeded');
+      const wiki = rows.find((r) => r.includes('aicraft-wiki-auto-publish'))!;
+      expect(wiki).toContain('Failed');
+      // The failing job sorts first.
+      expect(rows[0]).toContain('aicraft-wiki-auto-publish');
+    });
+
+    test('says so when there are no scheduled jobs', async () => {
+      vi.spyOn(apiClient, 'fetchInventory').mockResolvedValue(inventory);
+      render(<ResourcesView onSelectVerdict={() => {}} />);
+      fireEvent.click(await screen.findByRole('tab', { name: /Scheduled jobs/ }));
+      expect(screen.getByText('Nothing matches.')).toBeDefined();
+    });
+  });
 });

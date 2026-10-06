@@ -44,6 +44,9 @@ export interface VerdictGroup {
   headline: string;
   /** True when `headline` is a family label and `latest.title` adds specific detail. */
   hasFamily: boolean;
+  /** True when the group was formed by the orbit-stamped `fingerprint` (every member is about
+   *  the same workload) rather than by the title heuristic. */
+  fingerprinted: boolean;
   orbit: string;
 }
 
@@ -72,7 +75,11 @@ export function groupVerdicts(verdicts: Verdict[]): VerdictGroup[] {
   for (const v of [...verdicts].sort(newestFirst)) {
     const orbit = primaryOrbit(v);
     const family = familyOf(v);
-    const key = `${orbit}|${family ? family.id : 'title:' + v.title.trim().toLowerCase()}`;
+    // A fingerprint is deterministic and stamped by the orbit, so it beats any reading of the
+    // title. Verdicts stored before fingerprints existed fall back to the text heuristic.
+    const key = v.fingerprint
+      ? `fp:${v.fingerprint}`
+      : `${orbit}|${family ? family.id : 'title:' + v.title.trim().toLowerCase()}`;
     const existing = groups.get(key);
     if (existing) {
       existing.members.push(v);
@@ -87,6 +94,7 @@ export function groupVerdicts(verdicts: Verdict[]): VerdictGroup[] {
         severity: v.severity,
         headline: family ? family.label : v.title,
         hasFamily: Boolean(family),
+        fingerprinted: Boolean(v.fingerprint),
         orbit,
       });
     }

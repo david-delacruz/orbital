@@ -1,3 +1,4 @@
+import { computeInvestigationHealth, type InvestigationHealth } from './investigation-health.js';
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import {
   JsonlAuditStore, parseVerdictFromEntry, parseApprovalEventFromEntry, DEFAULT_INVESTIGATION_TIMEOUT_MS,
@@ -20,6 +21,8 @@ export interface OrchestratorHealth {
   lastEntryAt: string | null;
   msSinceLastEntry: number | null;
   scheduleIntervalMs: number;
+  /** Whether investigations are completing, not merely whether the orchestrator is alive. */
+  investigations?: InvestigationHealth;
 }
 
 /** REM-FIX MEDIUM (recheck of 44fcdb5, finding 5): result of the periodic
@@ -361,7 +364,10 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
    *  the signal HealthController and the UI's degraded banner both read. */
   getOrchestratorHealth(nowMs: number = Date.now()): OrchestratorHealth {
     const scheduleIntervalMs = Number(process.env.ORBITAL_SCHEDULE_INTERVAL_MS ?? 60_000);
-    return computeOrchestratorHealth(this.lastEntryAt, scheduleIntervalMs, nowMs);
+    return {
+      ...computeOrchestratorHealth(this.lastEntryAt, scheduleIntervalMs, nowMs),
+      investigations: computeInvestigationHealth(this.list(), nowMs, scheduleIntervalMs),
+    };
   }
 
   subscribe(fn: (event: VerdictStoreEvent) => void): () => void {

@@ -27,6 +27,9 @@ export interface PodInfo {
   ready: string;
   restarts: number;
   workload?: string;
+  /** What owns the pod (ReplicaSet, StatefulSet, Job, ...). Job-owned pods are runs of a CronJob
+   *  or one-off Job, which finish by design and must not be read as unhealthy. */
+  ownerKind?: string;
   node?: string;
   image?: string;
   startedAt?: string;
@@ -101,7 +104,10 @@ function isNotFound(err: unknown): boolean {
  *  ReplicaSet is <deployment>-<replicaset hash>. */
 function workloadOf(owner: { kind?: string; name?: string } | undefined): string | undefined {
   if (!owner?.name) return undefined;
-  return owner.kind === 'ReplicaSet' ? owner.name.replace(/-[a-z0-9]{6,10}$/, '') : owner.name;
+  if (owner.kind === 'ReplicaSet') return owner.name.replace(/-[a-z0-9]{6,10}$/, '');
+  // A CronJob's Jobs are named <cronjob>-<scheduled time as minutes since the epoch>.
+  if (owner.kind === 'Job') return owner.name.replace(/-\d{6,}$/, '');
+  return owner.name;
 }
 
 function podProblem(pod: PodInfoSource): string | undefined {
@@ -144,6 +150,7 @@ function toPodInfo(pod: PodInfoSource): PodInfo {
     ready: `${readyCount}/${total}`,
     restarts: statuses.reduce((n, s) => n + (s.restartCount ?? 0), 0),
     workload: workloadOf(pod.metadata?.ownerReferences?.[0]),
+    ownerKind: pod.metadata?.ownerReferences?.[0]?.kind,
     node: pod.spec?.nodeName,
     image: pod.spec?.containers?.[0]?.image,
     startedAt: started ? new Date(started).toISOString() : undefined,
