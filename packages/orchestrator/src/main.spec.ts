@@ -27,6 +27,27 @@ describe('runInitialAndSchedule', () => {
     vi.restoreAllMocks();
   });
 
+  test('waits startDelayMs before the first run, with the heartbeat already touched', async () => {
+    vi.useFakeTimers();
+    try {
+      heartbeatPath = path.join(os.tmpdir(), `orbital-main-heartbeat-test-${Date.now()}-${Math.random()}`);
+      const runSpy = vi.spyOn(runModule, 'triggerRun').mockResolvedValue(
+        { runId: 'r', delivered: [], inconclusive: [], totalCostUsd: 0, prometheusPort: 0, deliveryFailures: [] },
+      );
+      vi.spyOn(schedulerModule, 'startScheduler').mockReturnValue({ stop: vi.fn() });
+
+      const p = runInitialAndSchedule(60_000, {} as never, heartbeatPath, undefined, undefined, 5_000);
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(fs.existsSync(heartbeatPath)).toBe(true);
+      expect(runSpy).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await p;
+      expect(runSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test('touches the heartbeat file BEFORE awaiting a slow initial triggerRun(), keeping it fresh while that run is still in flight', async () => {
     heartbeatPath = path.join(os.tmpdir(), `orbital-main-heartbeat-test-${Date.now()}-${Math.random()}`);
 

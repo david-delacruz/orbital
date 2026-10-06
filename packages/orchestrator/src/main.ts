@@ -345,15 +345,19 @@ async function main(): Promise<void> {
   // instead of one long silent gap while the first (potentially slow, on a large cluster)
   // orbit's initial run is still in flight.
   const sharedSweepState = { lastSweepAt: 0 };
+  // LiteLLM runs with a tight memory limit and four orbits' first runs at once is its peak load
+  // (it was OOM-killed within seconds of each start). Their scheduler loops start after their own
+  // first run, so this offset also spreads the later ticks.
+  const staggerMs = optionalNumericEnv('ORBITAL_ORBIT_STAGGER_MS', 30_000);
   console.log('[orchestrator] starting workloads orbit initial run + scheduler loop');
   console.log('[orchestrator] starting network orbit initial run + scheduler loop');
   console.log('[orchestrator] starting identity orbit initial run + scheduler loop');
   console.log('[orchestrator] starting posture orbit initial run + scheduler loop');
   const { workloadsHandle, networkHandle, identityHandle, postureHandle } = await startOrbits(
-    runInitialAndSchedule(intervalMs, workloadsRunConfig, undefined, retention, sharedSweepState),
-    runInitialAndSchedule(intervalMs, networkRunConfig, undefined, retention, sharedSweepState),
-    runInitialAndSchedule(intervalMs, identityRunConfig, undefined, retention, sharedSweepState),
-    runInitialAndSchedule(intervalMs, postureRunConfig, undefined, retention, sharedSweepState),
+    runInitialAndSchedule(intervalMs, workloadsRunConfig, undefined, retention, sharedSweepState, 0 * staggerMs),
+    runInitialAndSchedule(intervalMs, networkRunConfig, undefined, retention, sharedSweepState, 1 * staggerMs),
+    runInitialAndSchedule(intervalMs, identityRunConfig, undefined, retention, sharedSweepState, 2 * staggerMs),
+    runInitialAndSchedule(intervalMs, postureRunConfig, undefined, retention, sharedSweepState, 3 * staggerMs),
   );
   exitIfAllOrbitsFailed(workloadsHandle, networkHandle, identityHandle, postureHandle);
 
@@ -403,8 +407,12 @@ export async function runInitialAndSchedule(
   // against the one shared evidence log, instead of each independently halving the real sweep
   // interval.
   sweepState?: Parameters<typeof startScheduler>[4],
+  // Wait before the first run so the orbits do not all send their model calls at once. The
+  // heartbeat is touched first, so the probes stay healthy while this waits.
+  startDelayMs = 0,
 ): Promise<SchedulerHandle> {
   touchHeartbeat(heartbeatPath);
+  if (startDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, startDelayMs));
   await triggerRun(runConfig).catch((err) => console.error('[orchestrator] initial run failed:', err));
   return startScheduler(intervalMs, runConfig, heartbeatPath, retention, sweepState);
 }
