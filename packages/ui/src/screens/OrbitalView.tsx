@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { Verdict, Severity } from '@orbital/core';
 import { fetchVerdicts, fetchMeta, type ClusterMeta } from '../api-client.js';
 import { formatRelativeTime } from '../format-relative-time.js';
@@ -64,6 +64,23 @@ const MAX_FINDING_SUMMARY_CHARS = 25;
 
 function truncate(text: string, maxChars: number): string {
   return text.length > maxChars ? text.slice(0, maxChars - 1).trimEnd() + '…' : text;
+}
+
+function shortTime(time: string): string {
+  const m = /T(\d{2}:\d{2}:\d{2})/.exec(time);
+  return m ? m[1] : time;
+}
+
+function renderWithCode(text: string): ReactNode[] {
+  return text.split(/(`[^`]+`)/g).map((part, i) =>
+    part.startsWith('`') && part.endsWith('`') && part.length > 2 ? (
+      <code key={i} className="verdict-card__code">
+        {part.slice(1, -1)}
+      </code>
+    ) : (
+      part
+    ),
+  );
 }
 
 function clearOrbitStatus(orbitName: string): OrbitStatus {
@@ -701,19 +718,25 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
                         {expandedVerdict.severity} · confidence {expandedVerdict.confidence}
                       </span>
                       <span className="verdict-card__issued-at mono">
-                        {expandedVerdict.id} · {formatRelativeTime(expandedVerdict.issuedAt)}
+                        {formatRelativeTime(expandedVerdict.issuedAt)}
                         {expandedGroup && expandedGroup.count > 1 ? ' · ×' + expandedGroup.count : ''}
                       </span>
                     </div>
                     <div className="verdict-card__title">{expandedVerdict.title}</div>
+                    <div className="verdict-card__id mono" title={expandedVerdict.id}>
+                      {expandedVerdict.id}
+                    </div>
 
                     <div className="verdict-card__section-label">TIMELINE</div>
-                    <div className="verdict-card__timeline mono">
+                    <div className="verdict-card__timeline">
                       {expandedVerdict.timeline.map((t, i) => (
                         <div key={i} className="verdict-card__timeline-row">
-                          <span className="verdict-card__timeline-time">{t.time}</span>
-                          <span>
-                            <span className="verdict-card__timeline-orbit">{t.orbit}</span> · {t.summary}
+                          <span className="verdict-card__timeline-time mono" title={t.time}>
+                            {shortTime(t.time)}
+                          </span>
+                          <span className="verdict-card__timeline-text">
+                            <span className="verdict-card__timeline-orbit mono">{t.orbit}</span>
+                            {t.summary}
                           </span>
                         </div>
                       ))}
@@ -722,19 +745,19 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
                     {expandedVerdict.checked.length > 0 && (
                       <>
                         <div className="verdict-card__section-label">CHECKED AND RULED OUT</div>
-                        <div className="verdict-card__checked">
+                        <ul className="verdict-card__checked">
                           {expandedVerdict.checked.map((c, i) => (
-                            <span key={i}>
-                              {c.claim} — {c.reason}
-                              {i < expandedVerdict.checked.length - 1 ? '. ' : ''}
-                            </span>
+                            <li key={i}>
+                              <span className="verdict-card__checked-claim">{c.claim}</span>
+                              <span className="verdict-card__checked-reason">{c.reason.replace(/\.+$/, '')}</span>
+                            </li>
                           ))}
-                        </div>
+                        </ul>
                       </>
                     )}
 
                     <div className="verdict-card__section-label">RECOMMENDATION</div>
-                    <div className="verdict-card__recommendation">{expandedVerdict.recommendation.action}</div>
+                    <div className="verdict-card__recommendation">{renderWithCode(expandedVerdict.recommendation.action)}</div>
                     <div className="verdict-card__badges">
                       <span
                         className={`ov-badge mono ov-badge--reversibility-${expandedVerdict.recommendation.reversibility}`}
