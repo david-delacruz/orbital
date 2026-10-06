@@ -14,6 +14,35 @@ interface ServiceRecord {
   ports?: unknown[];
 }
 
+const MAX_EVIDENCE_SERVICES = 50;
+
+/** What the verdict's evidence records about services.
+ *
+ *  Eval harness (`subject.incidentId` set): only the services carrying that label, exactly as
+ *  before, so the shared eval namespace's other planted incidents never leak into a verdict.
+ *
+ *  Real runs: the model never sets `incidentId`, so the old filter produced `[]` and every
+ *  Network verdict was stored with an empty evidence snapshot, i.e. a claim like "22 services
+ *  exposed" that nobody could check against what the agent actually saw. Now a finding about
+ *  one service records that service; a namespace-wide finding records the exposed services
+ *  (NodePort/LoadBalancer), plus the true totals so "none" is distinguishable from "not saved".
+ *  Only name, type and ports are kept (no labels or annotations), capped at 50. */
+function serviceEvidence(
+  services: ServiceRecord[],
+  subject: { serviceName?: string; incidentId?: string },
+): Record<string, unknown> {
+  if (subject.incidentId) {
+    return { services: services.filter((s) => s.labels?.['orbital.dev/incident-id'] === subject.incidentId) };
+  }
+  const exposed = services.filter((s) => s.type === 'NodePort' || s.type === 'LoadBalancer');
+  const picked = subject.serviceName ? services.filter((s) => s.name === subject.serviceName) : exposed;
+  return {
+    services: picked.slice(0, MAX_EVIDENCE_SERVICES).map((s) => ({ name: s.name, type: s.type, ports: s.ports })),
+    totalServicesInNamespace: services.length,
+    exposedServicesInNamespace: exposed.length,
+  };
+}
+
 export async function investigateExternallyExposedService(ctx: InvestigationContext): Promise<Verdict | null> {
   // Fixed, hardcoded tool-call sequence — depends only on ctx.namespace, never on any
   // previously-fetched tool output (P4).
@@ -29,16 +58,11 @@ export async function investigateExternallyExposedService(ctx: InvestigationCont
   if (!triage.incidentDetected) return null;
 
   const now = (ctx.now ?? (() => new Date().toISOString()))();
-  // Filtered to services whose labels contain orbital.dev/incident-id === triage.subject.
-  // incidentId, else [] — never dump the full namespace list into the evidence log.
-  const matchingServices = triage.subject.incidentId
-    ? services.filter((s) => s.labels?.['orbital.dev/incident-id'] === triage.subject.incidentId)
-    : [];
   const evidence = [{
     id: 'E1',
     source: 'Kubernetes Service list',
     timestamp: now,
-    rawFields: { services: matchingServices },
+    rawFields: serviceEvidence(services, triage.subject),
     rawEventRef: `k8s://${ctx.namespace}/services/${triage.subject.serviceName ?? 'namespace-wide'}`,
   }];
 

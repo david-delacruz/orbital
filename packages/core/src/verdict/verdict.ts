@@ -83,6 +83,10 @@ export const VerdictSchema = z.object({
   // clusterRoleBindings tool data when a remediation is offered for the verdict — never from
   // LLM free text. Optional so every existing verdict fixture across all orbits keeps parsing.
   remediationAction: RemediationActionSchema.optional(),
+  // Additive: deterministic identity of the underlying issue (see fingerprint.ts), stamped by the
+  // orbit that built the verdict. Lets the control room fold repeats without reading titles.
+  // Optional so every verdict stored before this existed keeps parsing.
+  fingerprint: z.string().optional(),
 });
 export type Verdict = z.infer<typeof VerdictSchema>;
 

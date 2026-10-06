@@ -15,5 +15,5 @@ const DISPATCH: Record<NetworkInvestigationKind, (ctx: InvestigationContext) => 
 /** Phase 3's orchestrator entrypoint into this orbit (mirrors orbit-workloads' own
  *  run-investigation.ts). Real scheduling/fan-out is Phase 3's job. */
 export async function runNetworkInvestigation(kind: NetworkInvestigationKind, ctx: InvestigationContext): Promise<Verdict | null> {
-  return DISPATCH[kind](ctx);
+  return DISPATCH[kind]({ ...ctx, investigationKind: kind });
 }

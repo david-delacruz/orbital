@@ -396,14 +396,16 @@ export class JsonlAuditStore implements AuditStore {
       if (nodeErr.code === 'ENOENT') return;
       throw err;
     }
-    for (const line of content.split('\n')) {
+    const rawLines = content.split('\n');
+    for (let index = 0; index < rawLines.length; index++) {
+      const line = rawLines[index];
       if (!line.trim()) continue;
       let entry: AuditEntry;
       try {
         // H1 / C4 fix: wrap JSON.parse to skip malformed lines gracefully
         entry = JSON.parse(line) as AuditEntry;
       } catch {
-        console.warn('[SHIELD] JsonlAuditStore: skipping malformed JSONL line in read()');
+        this._reportCorruptLineOnce(index + 1, line);
         // REM-FIX CRITICAL (post-close holistic recheck): surface the skip directly to the
         // caller instead of only logging it, so verifyChain() (and any other caller) can
         // distinguish "no corruption seen" from "a line was skipped, this read is incomplete".
@@ -415,6 +417,28 @@ export class JsonlAuditStore implements AuditStore {
       if (range?.toSeq !== undefined && entry.seq > range.toSeq) continue;
       yield entry;
     }
+  }
+
+  /** Distinct corrupt lines already reported by THIS instance, keyed by line number + length. A
+   *  read-only consumer polls the whole file every couple of seconds, so a single permanent hole
+   *  (e.g. zeros left by an unclean shutdown) would otherwise log hundreds of times an hour and
+   *  bury real warnings. Bounded so a pathological file cannot grow it without limit. The skip is
+   *  still counted into ReadStats on every read: only the log line is deduplicated. */
+  private readonly reportedCorruptLines = new Set<string>();
+  private static readonly MAX_REPORTED_CORRUPT_LINES = 1000;
+
+  private _reportCorruptLineOnce(lineNumber: number, line: string): void {
+    const fingerprint = `${lineNumber}:${line.length}`;
+    if (this.reportedCorruptLines.has(fingerprint)) return;
+    if (this.reportedCorruptLines.size < JsonlAuditStore.MAX_REPORTED_CORRUPT_LINES) {
+      this.reportedCorruptLines.add(fingerprint);
+    }
+    const zeroFilled = line.length > 0 && /^\u0000+$/.test(line);
+    console.warn(
+      `[SHIELD] JsonlAuditStore: skipping malformed JSONL line ${lineNumber} (${line.length} bytes` +
+        `${zeroFilled ? ', all NUL: a zero-filled hole, typically left by an unclean shutdown; the entry that was ' +
+          'written here is lost' : ''}) in "${this.filePath}". Reported once per process; verifyChain() still flags it.`
+    );
   }
 
   async verifyChain(): Promise<{ valid: boolean; brokenAt?: number; corruptionDetected: boolean }> {

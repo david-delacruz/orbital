@@ -15,6 +15,33 @@ interface NetworkPolicyRecord {
   egress?: unknown[];
 }
 
+const MAX_EVIDENCE_POLICIES = 50;
+
+/** What the verdict's evidence records about NetworkPolicies. Eval harness (`incidentId` set):
+ *  only the labelled policies, as before. Real runs: that filter produced `[]`, so every verdict
+ *  about "no egress restriction" was stored with an empty snapshot. Now a finding about one policy
+ *  records it; a namespace-wide finding records the policies plus the true counts, so a real zero
+ *  ("this namespace has no policies") is distinguishable from "nothing was saved". Only name,
+ *  policy types and the number of egress rules are kept, capped at 50. */
+function policyEvidence(
+  policies: NetworkPolicyRecord[],
+  subject: { networkPolicyName?: string; incidentId?: string },
+): Record<string, unknown> {
+  if (subject.incidentId) {
+    return { networkPolicies: policies.filter((p) => p.labels?.['orbital.dev/incident-id'] === subject.incidentId) };
+  }
+  const picked = subject.networkPolicyName ? policies.filter((p) => p.name === subject.networkPolicyName) : policies;
+  return {
+    networkPolicies: picked.slice(0, MAX_EVIDENCE_POLICIES).map((p) => ({
+      name: p.name,
+      policyTypes: p.policyTypes,
+      egressRules: p.egress?.length ?? 0,
+    })),
+    totalPoliciesInNamespace: policies.length,
+    egressPoliciesInNamespace: policies.filter((p) => p.policyTypes?.includes('Egress')).length,
+  };
+}
+
 export async function investigateUnrestrictedEgressNetworkPolicy(ctx: InvestigationContext): Promise<Verdict | null> {
   // Fixed, hardcoded tool-call sequence — depends only on ctx.namespace, never on any
   // previously-fetched tool output (P4: Both investigations' fixed tool-call sequence
@@ -33,17 +60,11 @@ export async function investigateUnrestrictedEgressNetworkPolicy(ctx: Investigat
   if (!triage.incidentDetected) return null;
 
   const now = (ctx.now ?? (() => new Date().toISOString()))();
-  // Filtered to policies whose labels contain orbital.dev/incident-id === triage.subject.
-  // incidentId, else [] — never dump the full namespace list into the evidence log (same
-  // evidence-minimization rule as orbit-workloads' findSubjectPod() doc comment).
-  const matchingPolicies = triage.subject.incidentId
-    ? networkPolicies.filter((p) => p.labels?.['orbital.dev/incident-id'] === triage.subject.incidentId)
-    : [];
   const evidence = [{
     id: 'E1',
     source: 'Kubernetes NetworkPolicy list',
     timestamp: now,
-    rawFields: { networkPolicies: matchingPolicies },
+    rawFields: policyEvidence(networkPolicies, triage.subject),
     rawEventRef: `k8s://${ctx.namespace}/networkpolicies/${triage.subject.networkPolicyName ?? 'namespace-wide'}`,
   }];
 

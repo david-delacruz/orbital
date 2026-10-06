@@ -1,3 +1,4 @@
+import { classifyFailure } from './failure-cause.js';
 import {
   appendVerdict, BudgetGate, ContextGate, createRunObserver, DEFAULT_INVESTIGATION_TIMEOUT_MS,
   type AuditStore, type RunObserver, type ToolRegistry, type Verdict,
@@ -68,15 +69,16 @@ export interface RunResult {
 
 /** Builds a schema-valid Inconclusive Verdict for a halted/timed-out/thrown investigation.
  *  affectedAsset only carries {namespace} -- the real subject was never resolved on this path. */
-function buildInconclusiveVerdict(kind: string, namespace: string, reason: string, now: string): Verdict {
+function buildInconclusiveVerdict(kind: string, namespace: string, reason: string, now: string, cause?: string): Verdict {
+  const why = cause ? `${reason} (${cause})` : reason;
   return {
     id: `VRD-inconclusive-${kind}-${now}`,
     severity: 'LOW', confidence: 0,
     confidenceRationale: `Run halted before verdict authoring: ${reason}`,
     status: 'Inconclusive', issuedAt: now,
     title: `Inconclusive: ${kind}`,
-    whatHappened: `Investigation "${kind}" did not complete: ${reason}.`,
-    timeline: [{ time: now, orbit: 'Orchestrator', summary: reason, detail: `Investigation halted: ${reason}` }],
+    whatHappened: `Investigation "${kind}" did not complete: ${why}.`,
+    timeline: [{ time: now, orbit: 'Orchestrator', summary: reason, detail: `Investigation halted: ${why}` }],
     evidence: [], checked: [],
     recommendation: { action: 'none', suggestedManifests: [], blastRadius: 'none', reversibility: 'reversible', reversibilityNote: 'No action was taken; investigation did not complete.' },
     affectedAsset: { namespace },
@@ -158,7 +160,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
       } catch (err) {
         console.error(`[orchestrator] investigation "${kind}" did not complete:`, err);
         const reason = err instanceof TimeoutError ? 'timeout' : err instanceof ContextGateHaltError ? 'context' : 'error';
-        inconclusiveVerdict = buildInconclusiveVerdict(kind, config.namespace, reason, nowFn());
+        inconclusiveVerdict = buildInconclusiveVerdict(kind, config.namespace, reason, nowFn(), reason === 'error' ? classifyFailure(err) : undefined);
         inconclusiveReason = reason;
       }
     }

@@ -21,5 +21,5 @@ const DISPATCH: Record<InvestigationKind, (ctx: InvestigationContext) => Promise
 /** Phase 3's orchestrator entrypoint into this orbit. Real scheduling/fan-out is Phase 3's
  *  job — see schedule.ts for the explicit stub this replaces. */
 export async function runInvestigation(kind: InvestigationKind, ctx: InvestigationContext): Promise<Verdict | null> {
-  return DISPATCH[kind](ctx);
+  return DISPATCH[kind]({ ...ctx, investigationKind: kind });
 }

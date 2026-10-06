@@ -26,28 +26,28 @@ describe('runInvestigation', () => {
   test('dispatches crash-loop-new-image to investigateCrashLoopNewImage', async () => {
     const result = await runInvestigation('crash-loop-new-image', FAKE_CTX);
     if (!result) throw new Error('expected a verdict, got null');
-    expect(investigateCrashLoopNewImage).toHaveBeenCalledWith(FAKE_CTX);
+    expect(investigateCrashLoopNewImage).toHaveBeenCalledWith({ ...FAKE_CTX, investigationKind: 'crash-loop-new-image' });
     expect(result).toEqual({ id: 'crash-loop' });
   });
 
   test('dispatches privileged-pod-appeared to investigatePrivilegedPodAppeared', async () => {
     const result = await runInvestigation('privileged-pod-appeared', FAKE_CTX);
     if (!result) throw new Error('expected a verdict, got null');
-    expect(investigatePrivilegedPodAppeared).toHaveBeenCalledWith(FAKE_CTX);
+    expect(investigatePrivilegedPodAppeared).toHaveBeenCalledWith({ ...FAKE_CTX, investigationKind: 'privileged-pod-appeared' });
     expect(result).toEqual({ id: 'privileged' });
   });
 
   test('dispatches unusual-egress-from-events to investigateUnusualEgressFromEvents', async () => {
     const result = await runInvestigation('unusual-egress-from-events', FAKE_CTX);
     if (!result) throw new Error('expected a verdict, got null');
-    expect(investigateUnusualEgressFromEvents).toHaveBeenCalledWith(FAKE_CTX);
+    expect(investigateUnusualEgressFromEvents).toHaveBeenCalledWith({ ...FAKE_CTX, investigationKind: 'unusual-egress-from-events' });
     expect(result).toEqual({ id: 'egress' });
   });
 
   test('dispatches service-account-cluster-admin to investigateServiceAccountClusterAdmin', async () => {
     const result = await runInvestigation('service-account-cluster-admin', FAKE_CTX);
     if (!result) throw new Error('expected a verdict, got null');
-    expect(investigateServiceAccountClusterAdmin).toHaveBeenCalledWith(FAKE_CTX);
+    expect(investigateServiceAccountClusterAdmin).toHaveBeenCalledWith({ ...FAKE_CTX, investigationKind: 'service-account-cluster-admin' });
     expect(result).toEqual({ id: 'cluster-admin' });
   });
 });

@@ -20,3 +20,4 @@ export * from './model-json.js';
 // found by Task P0.4 step 0's gate — see docs/decisions/0001-runtime-and-reuse.md §5
 // (finding) and the "Resolution — user approved scoped risk acceptance" note below it.
 export * from './verdict/index.js';
+export * from './verdict/fingerprint.js';

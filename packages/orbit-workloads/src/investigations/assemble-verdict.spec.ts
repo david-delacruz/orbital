@@ -76,3 +76,31 @@ describe('assembleAndAppendVerdict', () => {
     expect(store.append).toHaveBeenCalledWith(expect.objectContaining({ tool: 'verdict.append' }));
   });
 });
+
+describe('assembleAndAppendVerdict fingerprint', () => {
+  async function build(title: string, pod: string, kind = 'crash-loop-new-image') {
+    const narrative = {
+      whatHappened: 'x', title, severity: 'HIGH', confidenceRationale: 'y', checked: [],
+      recommendation: { action: 'none', suggestedManifests: [], blastRadius: 'none', reversibility: 'reversible' },
+    };
+    const ctx = {
+      registry: undefined as never, namespace: 'apps', triageClient: undefined as never,
+      verdictClient: scriptedClient({ verdict: narrative }), store: fakeAuditStore(),
+      now: () => '2026-09-09T12:00:00.000Z', investigationKind: kind,
+    };
+    return assembleAndAppendVerdict(ctx, makeTriage(), '2026-09-09T12:00:00.000Z', makeEvidence(), { pod, namespace: 'apps' });
+  }
+
+  test('the same issue gets the same fingerprint however the model words the title or whichever replica it saw', async () => {
+    const a = await build('Persistent readiness failure', 'finance-web-5b88874bd-5gv5x');
+    const b = await build('Recurring probe timeouts', 'finance-web-7c9d6f5b4-abcde');
+    expect(a.fingerprint).toMatch(/^fp-[0-9a-f]{12}$/);
+    expect(a.fingerprint).toBe(b.fingerprint);
+  });
+
+  test('a different workload or a different investigation gets a different fingerprint', async () => {
+    const base = await build('t', 'finance-web-5b88874bd-5gv5x');
+    expect((await build('t', 'pulse-api-5b88874bd-5gv5x')).fingerprint).not.toBe(base.fingerprint);
+    expect((await build('t', 'finance-web-5b88874bd-5gv5x', 'privileged-pod-appeared')).fingerprint).not.toBe(base.fingerprint);
+  });
+});

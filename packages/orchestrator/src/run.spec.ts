@@ -152,6 +152,24 @@ describe('triggerRun', () => {
     expect(runInvestigation).toHaveBeenCalledTimes(2); // kind-b still ran despite kind-a's throw
   });
 
+  test('an exhausted model account is named on the Inconclusive verdict, without echoing provider text', async () => {
+    const { store, filePath } = fakeStore();
+    filePathsToClean.push(filePath);
+    const runInvestigation = vi.fn(async () => {
+      throw Object.assign(new Error('400 BadRequest key=sk-leak-123'), { error: { message: 'Your credit balance is too low to access the Anthropic API' } });
+    });
+    const result = await triggerRun({
+      namespace: 'ns', store, registry: EMPTY_REGISTRY,
+      orbit: { kind: 'fake', investigationKinds: ['kind-a'], runInvestigation },
+      triageClient: FAKE_CLIENT, verdictClient: FAKE_CLIENT,
+    });
+    expect(result.inconclusive[0].reason).toBe('error');
+    const stored: Verdict[] = [];
+    for await (const e of store.read()) stored.push((e.args as { verdict: Verdict }).verdict);
+    expect(stored[0].whatHappened).toBe('Investigation "kind-a" did not complete: error (the model provider account is out of credit (billing)).');
+    expect(JSON.stringify(stored[0])).not.toContain('sk-leak');
+  });
+
   test('investigation throws ContextGateHaltError: produces one Inconclusive verdict with reason "context"', async () => {
     const { store, filePath } = fakeStore();
     filePathsToClean.push(filePath);

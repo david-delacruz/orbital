@@ -11,4 +11,6 @@ export interface InvestigationContext {
   store: AuditStore;
   /** ISO timestamp injected for determinism in tests; defaults to `new Date().toISOString()`. */
   now?: () => string;
+  /** Which investigation is running; stamped into the verdict fingerprint. Set by runInvestigation(). */
+  investigationKind?: string;
 }

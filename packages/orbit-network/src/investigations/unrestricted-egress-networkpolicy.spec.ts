@@ -188,4 +188,53 @@ describe('investigateUnrestrictedEgressNetworkPolicy', () => {
     expect(calls).toEqual(['list_network_policies']);
     expect(store.append).not.toHaveBeenCalled();
   });
+
+  describe('real-run evidence (no eval-harness incident label)', () => {
+    async function run(subject: Record<string, unknown>, networkPolicies: unknown[]) {
+      const calls: string[] = [];
+      const registry = new ToolRegistry([jsonTool('list_network_policies', { networkPolicies }, calls)]);
+      const triage = {
+        incidentDetected: true, subject: { namespace: 'apps', ...subject },
+        summary: 'no egress restriction', supportingEvidenceIds: ['E1'], confidence: 0.9,
+      };
+      const verdictResponse = {
+        whatHappened: 'x', title: 'Unrestricted egress', severity: 'HIGH', confidenceRationale: 'y', checked: [],
+        recommendation: { action: 'none', suggestedManifests: [], blastRadius: 'apps', reversibility: 'reversible' },
+      };
+      const ctx = {
+        registry, namespace: 'apps', triageClient: scriptedClient({ triage }), verdictClient: scriptedClient({ verdict: verdictResponse }),
+        store: fakeAuditStore(), now: () => '2026-09-09T12:00:00.000Z', investigationKind: 'unrestricted-egress-networkpolicy',
+      };
+      const verdict = await investigateUnrestrictedEgressNetworkPolicy(ctx);
+      if (!verdict) throw new Error('expected a verdict, got null');
+      return verdict;
+    }
+
+    const policies = [
+      { name: 'allow-all-egress', labels: { team: 'x' }, policyTypes: ['Egress'], egress: [{}], podSelector: {} },
+      { name: 'ingress-only', policyTypes: ['Ingress'], podSelector: {} },
+    ];
+
+    test('records the namespace policies and the true counts instead of an empty list', async () => {
+      const v = await run({}, policies);
+      const raw = v.evidence[0].rawFields as { networkPolicies: Array<Record<string, unknown>>; totalPoliciesInNamespace: number; egressPoliciesInNamespace: number };
+      expect(raw.networkPolicies.map((p) => p.name)).toEqual(['allow-all-egress', 'ingress-only']);
+      expect(raw.totalPoliciesInNamespace).toBe(2);
+      expect(raw.egressPoliciesInNamespace).toBe(1);
+      expect(Object.keys(raw.networkPolicies[0]).sort()).toEqual(['egressRules', 'name', 'policyTypes']);
+    });
+
+    test('a finding about one policy records only that policy', async () => {
+      const v = await run({ networkPolicyName: 'ingress-only' }, policies);
+      const raw = v.evidence[0].rawFields as { networkPolicies: Array<{ name: string }> };
+      expect(raw.networkPolicies.map((p) => p.name)).toEqual(['ingress-only']);
+    });
+
+    test('zero policies is recorded as a real zero, not as a missing snapshot', async () => {
+      const v = await run({}, []);
+      const raw = v.evidence[0].rawFields as { totalPoliciesInNamespace: number; egressPoliciesInNamespace: number };
+      expect(raw.totalPoliciesInNamespace).toBe(0);
+      expect(raw.egressPoliciesInNamespace).toBe(0);
+    });
+  });
 });

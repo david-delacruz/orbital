@@ -141,4 +141,58 @@ describe('investigateExternallyExposedService', () => {
     expect(calls).toEqual(['list_services']);
     expect(store.append).not.toHaveBeenCalled();
   });
+
+  describe('real-run evidence (no eval-harness incident label)', () => {
+    async function run(subject: Record<string, unknown>, services: unknown[]) {
+      const calls: string[] = [];
+      const registry = new ToolRegistry([jsonTool('list_services', { services }, calls)]);
+      const triage = {
+        incidentDetected: true, subject: { namespace: 'apps', ...subject },
+        summary: 'services are exposed', supportingEvidenceIds: ['E1'], confidence: 0.9,
+      };
+      const verdictResponse = {
+        whatHappened: 'x', title: 'Exposed services', severity: 'HIGH', confidenceRationale: 'y', checked: [],
+        recommendation: { action: 'none', suggestedManifests: [], blastRadius: 'apps', reversibility: 'reversible' },
+      };
+      const ctx = {
+        registry, namespace: 'apps', triageClient: scriptedClient({ triage }), verdictClient: scriptedClient({ verdict: verdictResponse }),
+        store: fakeAuditStore(), now: () => '2026-09-09T12:00:00.000Z', investigationKind: 'externally-exposed-service',
+      };
+      const verdict = await investigateExternallyExposedService(ctx);
+      if (!verdict) throw new Error('expected a verdict, got null');
+      return verdict;
+    }
+
+    const fleet = [
+      { name: 'web', type: 'NodePort', ports: [{ port: 80, nodePort: 30080, protocol: 'TCP' }], labels: { secret: 'x' } },
+      { name: 'edge', type: 'LoadBalancer', ports: [{ port: 443, protocol: 'TCP' }] },
+      { name: 'db', type: 'ClusterIP', ports: [{ port: 5432, protocol: 'TCP' }] },
+    ];
+
+    test('a namespace-wide finding records the exposed services and the true totals, not an empty list', async () => {
+      const v = await run({}, fleet);
+      const raw = v.evidence[0].rawFields as { services: Array<{ name: string }>; totalServicesInNamespace: number; exposedServicesInNamespace: number };
+      expect(raw.services.map((s) => s.name)).toEqual(['web', 'edge']);
+      expect(raw.totalServicesInNamespace).toBe(3);
+      expect(raw.exposedServicesInNamespace).toBe(2);
+    });
+
+    test('a finding about one service records that service', async () => {
+      const v = await run({ serviceName: 'db' }, fleet);
+      const raw = v.evidence[0].rawFields as { services: Array<{ name: string }> };
+      expect(raw.services.map((s) => s.name)).toEqual(['db']);
+    });
+
+    test('evidence is a bounded summary: no labels, annotations or other fields leak in', async () => {
+      const v = await run({}, fleet);
+      const web = (v.evidence[0].rawFields as { services: Array<Record<string, unknown>> }).services[0];
+      expect(Object.keys(web).sort()).toEqual(['name', 'ports', 'type']);
+    });
+
+    test('an empty namespace is reported as zero, which is different from a missing snapshot', async () => {
+      const v = await run({}, []);
+      const raw = v.evidence[0].rawFields as { totalServicesInNamespace: number };
+      expect(raw.totalServicesInNamespace).toBe(0);
+    });
+  });
 });

@@ -1,6 +1,6 @@
 import * as crypto from 'crypto';
 import type { Evidence, RemediationAction, Verdict } from '@orbital/core';
-import { appendVerdict } from '@orbital/core';
+import { appendVerdict, computeFingerprint, type FingerprintAsset } from '@orbital/core';
 import { buildVerdictPrompt } from '../prompt/build-verdict-prompt.js';
 import { parseModelJson, VerdictNarrativeSchema, VERDICT_MAX_TOKENS } from '@orbital/core';
 import type { TriageFinding } from '../model-tier/triage-finding-schema.js';
@@ -64,6 +64,12 @@ export async function assembleAndAppendVerdict(
     affectedAsset,
     investigationTrace: { durationSeconds: 0, costEur: 0, steps: [{ tier: 'SLM', description: 'triage' }, { tier: 'LLM', description: 'verdict authoring' }] },
     relatedVerdicts: [],
+    fingerprint: computeFingerprint({
+      orbit: 'Workloads',
+      kind: ctx.investigationKind,
+      namespace: typeof affectedAsset.namespace === 'string' ? affectedAsset.namespace : undefined,
+      asset: affectedAsset as FingerprintAsset,
+    }),
     ...(remediationAction ? { remediationAction } : {}),
   };
 

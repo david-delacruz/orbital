@@ -854,3 +854,70 @@ test('rotateIfExpired() rejects (does not silently swallow) when fs.renameSync t
     renameSpy.mockRestore();
   }
 });
+
+// ---------------------------------------------------------------------------
+// read(): a corrupt line is reported once per process, not once per poll
+// ---------------------------------------------------------------------------
+
+async function drain(store: JsonlAuditStore, stats?: { skippedLines: number }): Promise<AuditEntry[]> {
+  const out: AuditEntry[] = [];
+  for await (const e of store.read(undefined, stats)) out.push(e);
+  return out;
+}
+
+function skipWarnings(warnSpy: { mock: { calls: unknown[][] } }): string[] {
+  return warnSpy.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('malformed JSONL line'));
+}
+
+test('read() warns about a corrupt line once, however many times it is polled, but still counts it every time', async () => {
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const store = new JsonlAuditStore(tmpFile, { readOnly: true });
+  const ctx = { timestamp: '2026-06-02T00:00:00Z', actor: 'a', tool: 'bash', args: {} };
+  const writer = new JsonlAuditStore(tmpFile);
+  await writer.append({ ...ctx, decision: 'allow' });
+  await writer.append({ ...ctx, decision: 'block' });
+  const lines = fs.readFileSync(tmpFile, 'utf8').split('\n').filter((l: string) => l.trim());
+  fs.writeFileSync(tmpFile, lines[0] + '\n' + '{"corrupt":true,"incomplete' + '\n' + lines[1] + '\n');
+
+  for (let poll = 0; poll < 5; poll++) {
+    const stats = { skippedLines: 0 };
+    expect(await drain(store, stats)).toHaveLength(2);
+    expect(stats.skippedLines).toBe(1); // the signal verifyChain() relies on is never suppressed
+  }
+  expect(skipWarnings(warnSpy)).toHaveLength(1);
+  warnSpy.mockRestore();
+});
+
+test('the one warning names the line and recognises a zero-filled hole from an unclean shutdown', async () => {
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const store = new JsonlAuditStore(tmpFile, { readOnly: true });
+  const writer = new JsonlAuditStore(tmpFile);
+  await writer.append({ timestamp: '2026-06-02T00:00:00Z', actor: 'a', tool: 'bash', args: {}, decision: 'allow' });
+  const good = fs.readFileSync(tmpFile, 'utf8');
+  fs.writeFileSync(tmpFile, good + '\u0000'.repeat(1806) + '\n');
+
+  await drain(store);
+  const [message] = skipWarnings(warnSpy);
+  expect(message).toContain('line 2');
+  expect(message).toContain('1806 bytes');
+  expect(message).toMatch(/zero-filled|NUL/i);
+  expect(message).toContain(tmpFile);
+  warnSpy.mockRestore();
+});
+
+test('a different corrupt line appearing later is still reported', async () => {
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const store = new JsonlAuditStore(tmpFile, { readOnly: true });
+  const writer = new JsonlAuditStore(tmpFile);
+  const ctx = { timestamp: '2026-06-02T00:00:00Z', actor: 'a', tool: 'bash', args: {}, decision: 'allow' as const };
+  await writer.append(ctx);
+  fs.appendFileSync(tmpFile, '{"torn"\n');
+  await drain(store);
+  await drain(store);
+  expect(skipWarnings(warnSpy)).toHaveLength(1);
+
+  fs.appendFileSync(tmpFile, '{"another torn"\n');
+  await drain(store);
+  expect(skipWarnings(warnSpy)).toHaveLength(2);
+  warnSpy.mockRestore();
+});

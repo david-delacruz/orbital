@@ -16,5 +16,5 @@ const DISPATCH: Record<PostureInvestigationKind, (ctx: InvestigationContext) => 
  *  orbit-workloads'/orbit-network's own run-investigation.ts). Real scheduling/fan-out is
  *  Phase 3's job. */
 export async function runPostureInvestigation(kind: PostureInvestigationKind, ctx: InvestigationContext): Promise<Verdict | null> {
-  return DISPATCH[kind](ctx);
+  return DISPATCH[kind]({ ...ctx, investigationKind: kind });
 }

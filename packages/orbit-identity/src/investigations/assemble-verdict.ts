@@ -1,7 +1,7 @@
 import * as crypto from 'crypto';
 import type { Evidence, Verdict } from '@orbital/core';
 import { parseModelJson, VerdictNarrativeSchema, VERDICT_MAX_TOKENS } from '@orbital/core';
-import { appendVerdict } from '@orbital/core';
+import { appendVerdict, computeFingerprint, type FingerprintAsset } from '@orbital/core';
 import { buildVerdictPrompt } from '../prompt/build-verdict-prompt.js';
 import type { TriageFinding } from '../model-tier/identity-triage-finding-schema.js';
 import type { InvestigationContext } from './types.js';
@@ -58,6 +58,12 @@ export async function assembleAndAppendVerdict(
     affectedAsset,
     investigationTrace: { durationSeconds: 0, costEur: 0, steps: [{ tier: 'SLM', description: 'triage' }, { tier: 'LLM', description: 'verdict authoring' }] },
     relatedVerdicts: [],
+    fingerprint: computeFingerprint({
+      orbit: 'Identity',
+      kind: ctx.investigationKind,
+      namespace: typeof affectedAsset.namespace === 'string' ? affectedAsset.namespace : undefined,
+      asset: affectedAsset as FingerprintAsset,
+    }),
   };
 
   // Hard rule (orbital/CLAUDE.md): every verdict is appended to the hash-chained evidence

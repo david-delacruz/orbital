@@ -2,7 +2,7 @@ import type { Verdict } from '@orbital/core';
 import { buildTriagePrompt } from '../prompt/build-triage-prompt.js';
 import { parseModelJson } from '@orbital/core';
 import { TriageFindingSchema } from '../model-tier/triage-finding-schema.js';
-import { findSubjectPod } from './find-subject-pod.js';
+import { subjectPodEvidence } from './subject-evidence.js';
 import { dispatchAndParse } from './dispatch-and-parse.js';
 import { assembleAndAppendVerdict } from './assemble-verdict.js';
 import type { InvestigationContext } from './types.js';
@@ -63,7 +63,7 @@ export async function investigateUnusualEgressFromEvents(ctx: InvestigationConte
     id: 'E1',
     source: 'Kubernetes pod logs',
     timestamp: now,
-    rawFields: findSubjectPod(clusterData.pods.pods, triage.subject),
+    rawFields: subjectPodEvidence(clusterData.pods.pods, triage.subject),
     rawEventRef: `k8s://${ctx.namespace}/pods/${triage.subject.pod ?? triage.subject.serviceAccount ?? 'unknown'}`,
   }];
 
