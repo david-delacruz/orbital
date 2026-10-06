@@ -256,6 +256,35 @@ describe('VerdictStoreService', () => {
     expect(store.getLastSkipAt()).not.toBeNull();
   });
 
+  test('one permanent corrupt line is counted once, not once per poll, and lastSkipAt does not keep moving', async () => {
+    const writer = new JsonlAuditStore(auditLogPath);
+    await appendVerdict(writer, makeVerdict({ id: 'VRD-1' }));
+    // A zero-filled hole such as an unclean shutdown leaves behind.
+    fs.appendFileSync(auditLogPath, '\u0000'.repeat(64) + '\n');
+    await store.onModuleInit();
+    const first = store.getSkippedEntryCount();
+    expect(first).toBe(1);
+    const firstAt = store.getLastSkipAt();
+
+    await new Promise((r) => setTimeout(r, 250)); // several poll intervals (50ms) re-reading the same file
+
+    expect(store.getSkippedEntryCount()).toBe(1);
+    expect(store.getLastSkipAt()).toBe(firstAt);
+  });
+
+  test('a corrupt line that appears LATER is still counted and moves lastSkipAt', async () => {
+    const writer = new JsonlAuditStore(auditLogPath);
+    await appendVerdict(writer, makeVerdict({ id: 'VRD-1' }));
+    fs.appendFileSync(auditLogPath, '\u0000'.repeat(64) + '\n');
+    await store.onModuleInit();
+    expect(store.getSkippedEntryCount()).toBe(1);
+
+    fs.appendFileSync(auditLogPath, '{"torn-again"\n');
+    await new Promise((r) => setTimeout(r, 200));
+
+    expect(store.getSkippedEntryCount()).toBe(2);
+  });
+
   // ---------------------------------------------------------------------------
   // REM-FIX MEDIUM (recheck of 44fcdb5, finding 5): JsonlAuditStore.verifyChain() had zero
   // production callers -- correctly implemented and unit-tested in packages/core, but nothing

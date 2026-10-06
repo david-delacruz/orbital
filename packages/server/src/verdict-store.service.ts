@@ -133,6 +133,8 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
   // does not fix the underlying skip — it makes it visible for a future
   // health endpoint / UI to surface.
   private skippedEntryCount = 0;
+  /** Corrupt lines seen in the whole file on the previous poll; see poll(). */
+  private knownCorruptLines = 0;
   private lastSkipAt: string | null = null;
   // REM-FIX CRITICAL (post-close holistic recheck, finding 2): timestamp of the most recently
   // observed AuditEntry (any tool, not just verdict.append) -- the only liveness signal
@@ -294,10 +296,16 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
         for (const timelineEntry of verdict.timeline) touchedOrbits.add(timelineEntry.orbit);
         for (const listener of this.listeners) listener({ type: 'verdict', verdict });
       }
-      if (readStats.skippedLines > 0) {
-        this.skippedEntryCount += readStats.skippedLines;
+      // read() re-parses the WHOLE file every poll, so a single permanent corrupt line (e.g. a
+      // zero-filled hole left by an unclean shutdown) shows up in readStats on every tick. Counting
+      // it each time made one old hole look like continuous corruption (72 "skips" in four minutes,
+      // lastSkipAt always "now"). Only lines beyond the number already known are new. The baseline
+      // follows the file down too, so a rotation that removed the corrupt line resets it.
+      if (readStats.skippedLines > this.knownCorruptLines) {
+        this.skippedEntryCount += readStats.skippedLines - this.knownCorruptLines;
         this.lastSkipAt = new Date().toISOString();
       }
+      this.knownCorruptLines = readStats.skippedLines;
       for (const orbitName of touchedOrbits) {
         const status = deriveOrbitStatus(this.list(), orbitName);
         for (const listener of this.listeners) listener({ type: 'orbit-status', status });

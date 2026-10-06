@@ -21,6 +21,27 @@ describe('classifyFailure', () => {
     expect(classifyFailure(new Error(message))).toBe(expected);
   });
 
+  test('finds the real cause inside a wrapper error (the shape the orchestrator actually throws)', () => {
+    // LocalModelUnavailableError wraps the provider's BadRequestError in `.cause`; the top-level
+    // message only says the endpoint is unavailable.
+    const billing = Object.assign(new Error('400 litellm.BadRequestError: Your credit balance is too low to access the Anthropic API.'), {
+      error: { message: 'Your credit balance is too low' },
+    });
+    const wrapper = Object.assign(new Error('Local model endpoint unavailable: claude-haiku-4-5'), { cause: billing });
+    expect(classifyFailure(wrapper)).toBe('the model provider account is out of credit (billing)');
+  });
+
+  test('a wrapper with no recognisable cause is still reported as an unreachable endpoint', () => {
+    expect(classifyFailure(new Error('Local model endpoint unavailable: claude-haiku-4-5'))).toBe('the model endpoint is unreachable');
+  });
+
+  test('a cyclic cause chain terminates', () => {
+    const a: Error & { cause?: unknown } = new Error('a');
+    const b: Error & { cause?: unknown } = new Error('b', { cause: a });
+    a.cause = b;
+    expect(classifyFailure(a)).toBeUndefined();
+  });
+
   test('returns nothing for an unrecognised error rather than guessing', () => {
     expect(classifyFailure(new Error('Cannot read properties of undefined'))).toBeUndefined();
     expect(classifyFailure('weird')).toBeUndefined();
