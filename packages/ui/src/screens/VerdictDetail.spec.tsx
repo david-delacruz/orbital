@@ -1,5 +1,5 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, act, within } from '@testing-library/react';
 import type { Verdict } from '@orbital/core';
 import { VerdictDetail } from './VerdictDetail.js';
 import * as apiClient from '../api-client.js';
@@ -138,8 +138,9 @@ describe('VerdictDetail', () => {
     expect(screen.getByRole('link', { name: /open raw event/i })).toBeInTheDocument();
 
     // Investigation trace: ordered steps (tier/actor/description).
-    expect(screen.getByText(/SLM/)).toBeInTheDocument();
-    expect(screen.getByText(/triage/)).toBeInTheDocument();
+    const trace = screen.getByRole('region', { name: 'investigation-trace' });
+    expect(within(trace).getByText(/SLM/)).toBeInTheDocument();
+    expect(within(trace).getByText(/triage/)).toBeInTheDocument();
 
     // Related: severityDot, id, orbit, timeAgo, plus already-rendered title/relation.
     expect(screen.getByText('related earlier finding')).toBeInTheDocument();

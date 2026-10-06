@@ -9,6 +9,7 @@ import { orbitsInvolved, type Verdict } from '@orbital/core/verdict';
 import type { ApprovalLifecycleEvent } from '@orbital/core';
 import { fetchVerdictById, applyVerdict, respondToApplyApproval } from '../api-client.js';
 import { formatRelativeTime } from '../format-relative-time.js';
+import { VerifyBlock } from '../components/VerifyBlock.js';
 import './verdict-detail.css';
 
 // Local, UI-only phase for the Apply/Approve/Reject flow. 'idle'/'confirming' are client-only
@@ -411,6 +412,8 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
             </div>
           </section>
 
+          <VerifyBlock verdict={verdict} />
+
           {/* Evidence */}
           <section aria-label="evidence" className="verdict-detail__section">
             <div className="verdict-detail__section-header">
@@ -434,7 +437,7 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
                       Object.entries(e.rawFields).map(([k, v]) => (
                         <div key={k} className="verdict-detail__evidence-raw-row">
                           <span className="verdict-detail__evidence-raw-key">{k}:</span>
-                          <span>{String(v)}</span>
+                          <span>{typeof v === 'string' ? v : JSON.stringify(v)}</span>
                         </div>
                       ))
                     )}

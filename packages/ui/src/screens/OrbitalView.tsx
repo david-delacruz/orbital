@@ -3,6 +3,7 @@ import type { Verdict, Severity } from '@orbital/core';
 import { fetchVerdicts, fetchMeta, type ClusterMeta } from '../api-client.js';
 import { formatRelativeTime } from '../format-relative-time.js';
 import { groupVerdicts, type VerdictGroup } from '../verdict-groups.js';
+import { VerifyBlock } from '../components/VerifyBlock.js';
 import './orbital-view.css';
 
 interface OrbitStatus {
@@ -827,6 +828,8 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
                         </ul>
                       </>
                     )}
+
+                    <VerifyBlock verdict={expandedVerdict} />
 
                     <div className="verdict-card__section-label">RECOMMENDATION</div>
                     <div className="verdict-card__recommendation">{renderWithCode(expandedVerdict.recommendation.action)}</div>

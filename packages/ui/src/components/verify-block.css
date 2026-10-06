@@ -1,0 +1,108 @@
+.verify-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--ob-border-strong);
+  border-radius: 8px;
+  background: var(--ob-surface-1);
+}
+
+.verify-block__header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.verify-block__label {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--ob-text-muted);
+}
+
+.verify-block__hint {
+  font-size: 11px;
+  color: var(--ob-text-muted-2);
+}
+
+.verify-block__warning {
+  margin: 0;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #f7ecc9;
+  background: var(--ob-amber-banner-bg);
+  border: 1px solid var(--ob-amber-banner-border);
+  border-radius: 6px;
+}
+
+.verify-block__empty,
+.verify-block__path {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ob-text-muted);
+}
+
+.verify-block__check {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.verify-block__check-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 11px;
+  color: var(--ob-text-secondary-alt);
+}
+
+.verify-block__ev-id {
+  color: var(--ob-accent-blue);
+}
+
+.verify-cmd {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+}
+
+.verify-cmd__text {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  font-family: var(--ob-font-mono);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ob-text-body);
+  background: var(--ob-surface-0);
+  border: 1px solid var(--ob-border);
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.verify-cmd__copy {
+  flex-shrink: 0;
+  padding: 0 10px;
+  font-size: 11px;
+  color: var(--ob-accent-blue);
+  background: transparent;
+  border: 1px solid var(--ob-border-strong);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.verify-cmd__copy:hover {
+  color: var(--ob-accent-blue-hover);
+  border-color: var(--ob-border-stronger);
+}
+
+.verify-cmd__copy:focus-visible {
+  outline: 2px solid var(--ob-accent-blue);
+  outline-offset: 2px;
+}
