@@ -110,6 +110,8 @@ export interface ScanStatus {
   orbits: string[];
   startedAt: string | null;
   finishedAt: string | null;
+  /** Investigations that could not run (model unavailable, timeout, budget). */
+  investigationsFailed?: number;
   error?: string;
 }
 

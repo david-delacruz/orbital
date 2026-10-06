@@ -4,7 +4,7 @@ import './scan-button.css';
 
 const POLL_MS = 3000;
 
-type Phase = 'idle' | 'starting' | 'running' | 'done';
+type Phase = 'idle' | 'starting' | 'running' | 'done' | 'failed';
 
 /** Starts an on-demand scan and follows it to the end. A scan re-runs the investigations of the
  *  given orbits now (all orbits when none are given), skipping the "input unchanged" shortcut, so
@@ -39,8 +39,17 @@ export function ScanButton({
       const status = await fetchScanStatus();
       if (!mounted.current || !status || status.running) return;
       if (timer.current) clearInterval(timer.current);
-      setPhase('done');
-      setMessage(status.error ? `Scan finished with an error: ${status.error}` : 'Scan complete');
+      const failed = status.investigationsFailed ?? 0;
+      // A run records failed investigations as results rather than throwing, so "finished" alone
+      // would read as success over a dead model.
+      setPhase(failed > 0 || status.error ? 'failed' : 'done');
+      setMessage(
+        status.error
+          ? `Scan finished with an error: ${status.error}`
+          : failed > 0
+            ? `Scan finished, but ${failed} investigation${failed === 1 ? '' : 's'} could not run. See the banner for the cause.`
+            : 'Scan complete',
+      );
       onDone?.();
     }, POLL_MS);
   };
@@ -60,7 +69,7 @@ export function ScanButton({
   };
 
   const busy = phase === 'starting' || phase === 'running';
-  const isError = phase === 'idle' && message !== undefined;
+  const isError = (phase === 'idle' || phase === 'failed') && message !== undefined;
 
   return (
     <span className="scan-button">

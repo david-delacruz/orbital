@@ -51,6 +51,20 @@ describe('ScanButton', () => {
     expect((screen.getByRole('button') as HTMLButtonElement).disabled).toBe(false);
   });
 
+  test("does not say 'complete' when the investigations could not run", async () => {
+    vi.spyOn(apiClient, 'requestScan').mockResolvedValue({ ok: true, orbits: ['network'] });
+    vi.spyOn(apiClient, 'fetchScanStatus').mockResolvedValue(
+      { ...idle, finishedAt: '2026-10-06T10:00:00.000Z', investigationsFailed: 2 },
+    );
+    render(<ScanButton orbits={['network']} label="Scan network" />);
+    fireEvent.click(screen.getByRole('button'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toMatch(/2 investigations could not run/);
+    expect(alert.textContent).not.toMatch(/Scan complete/);
+  });
+
   test('shows the refusal message when a scan is not allowed (cooldown, busy, daily cap)', async () => {
     vi.spyOn(apiClient, 'requestScan').mockResolvedValue({ ok: false, message: 'The daily spend cap has been reached. Scans resume at 00:00 UTC.' });
     render(<ScanButton label="Scan all" />);

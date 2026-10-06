@@ -21,6 +21,9 @@ export interface ScanStatus {
   orbits: string[];
   startedAt: string | null;
   finishedAt: string | null;
+  /** Investigations that could not run (model unavailable, timeout, budget). A run records these
+   *  as results instead of throwing, so without this a scan over a dead model would read as done. */
+  investigationsFailed?: number;
   error?: string;
 }
 
@@ -90,10 +93,13 @@ export class ScanService {
       .then((outcomes) => {
         const failed = outcomes.find((o) => o.status === 'rejected') as PromiseRejectedResult | undefined;
         if (failed) console.error('[scan] a scan run failed:', failed.reason);
+        const investigationsFailed = outcomes.reduce(
+          (n, o) => n + (o.status === 'fulfilled' ? o.value.inconclusive.length : 0), 0);
         this.state = {
           ...this.state,
           running: false,
           finishedAt: new Date(this.now()).toISOString(),
+          investigationsFailed,
           ...(failed ? { error: 'A scan run failed; see the orchestrator log.' } : {}),
         };
       });

@@ -3,7 +3,7 @@ import { DailyBudget, InputGate } from '@orbital/core';
 import { ScanService } from './scan.js';
 import type { RunConfig, RunResult } from './run.js';
 
-const result = {} as RunResult;
+const result = { inconclusive: [] } as unknown as RunResult;
 const cfg = (orbit: string) => ({ orbit: { kind: orbit } }) as unknown as RunConfig;
 
 function setup(over: Partial<ConstructorParameters<typeof ScanService>[0]> = {}) {
@@ -36,6 +36,20 @@ describe('ScanService', () => {
     await flush();
     expect(service.status().running).toBe(false);
     expect(service.status().finishedAt).not.toBeNull();
+  });
+
+  test('counts the investigations that could not run, so a scan over a dead model is not reported as clean', async () => {
+    const failing = {
+      inconclusive: [
+        { investigationKind: 'a', verdictId: 'v1', reason: 'error' },
+        { investigationKind: 'b', verdictId: 'v2', reason: 'error' },
+      ],
+    } as unknown as RunResult;
+    const { service } = setup({ run: vi.fn(async () => failing) });
+    service.request(['network']);
+    await flush();
+    expect(service.status().running).toBe(false);
+    expect(service.status().investigationsFailed).toBe(2);
   });
 
   test('scans only the orbits asked for', () => {
