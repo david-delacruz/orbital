@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
 import { createOpenAI } from '@ai-craft/agent-llm';
-import { JsonlAuditStore, createRunObserver, type AuditAppender } from '@orbital/core';
+import { DailyBudget, InputGate, JsonlAuditStore, createRunObserver, type AuditAppender } from '@orbital/core';
 import {
   createKubeClients, createTriageClient, createWorkloadsTrustedRegistry,
   createListPodsTool, createListDeploymentsTool, createListEventsTool,
@@ -197,8 +197,23 @@ async function main(): Promise<void> {
     console.error('[orchestrator] Prometheus /metrics listener failed to bind, exporter is degraded:', err),
   );
 
+  // Cost guards. Like the Prometheus observer these are built ONCE for the process and shared by
+  // every orbit and every tick: the input gate only works if it remembers the previous tick, and
+  // the daily budget only means anything if all four orbits draw on the same one.
+  const gateMaxAgeHours = optionalNumericEnv('ORBITAL_INPUT_GATE_MAX_AGE_HOURS', 6);
+  const inputGate = new InputGate({
+    maxAgeMs: gateMaxAgeHours * HOUR_MS,
+    statePath: process.env.ORBITAL_INPUT_GATE_STATE_PATH ?? '/data/input-gate.json',
+  });
+  const maxUsdPerDay = optionalNumericEnv('ORBITAL_MAX_USD_PER_DAY');
+  const dailyBudget = new DailyBudget({ maxUsd: maxUsdPerDay });
+  console.log(
+    `[orchestrator] cost guards: skip unchanged input for up to ${gateMaxAgeHours || 'no'}h (0 = gate off), ` +
+    `daily cap ${maxUsdPerDay ? `$${maxUsdPerDay}` : 'none'}`,
+  );
+
   const sharedRunConfigFields = {
-    namespace, triageClient, verdictClient, store, runObserver,
+    namespace, triageClient, verdictClient, store, runObserver, inputGate, dailyBudget,
     maxUsdPerRun: optionalNumericEnv('ORBITAL_MAX_USD_PER_RUN'),
     slack: slackWebhookUrl ? { webhookUrl: slackWebhookUrl, uiBaseUrl: process.env.ORBITAL_UI_BASE_URL } : undefined,
     webhook: webhookUrl ? { url: webhookUrl } : undefined,

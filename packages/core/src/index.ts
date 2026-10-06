@@ -21,3 +21,4 @@ export * from './model-json.js';
 // (finding) and the "Resolution — user approved scoped risk acceptance" note below it.
 export * from './verdict/index.js';
 export * from './verdict/fingerprint.js';
+export * from './cost-guards.js';

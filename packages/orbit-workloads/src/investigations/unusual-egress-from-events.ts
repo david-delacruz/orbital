@@ -53,6 +53,12 @@ export async function investigateUnusualEgressFromEvents(ctx: InvestigationConte
 
   const clusterData = { pods, events, logs };
 
+  // Cost guard: if what was just read is the same as the last input this investigation
+
+  // successfully handled, the model would only reproduce the same answer. Skip it.
+
+  if (ctx.investigationKind && ctx.inputGate?.unchanged(ctx.investigationKind, clusterData)) return null;
+
   const triageResp = await ctx.triageClient.chat({ messages: buildTriagePrompt(clusterData) });
   const triageText = triageResp.content.find((c) => c.type === 'text')?.text ?? '{}';
   const triage = TriageFindingSchema.parse(parseModelJson(triageText));

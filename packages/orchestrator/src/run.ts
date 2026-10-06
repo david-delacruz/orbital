@@ -1,7 +1,7 @@
 import { classifyFailure } from './failure-cause.js';
 import {
   appendVerdict, BudgetGate, ContextGate, createRunObserver, DEFAULT_INVESTIGATION_TIMEOUT_MS,
-  type AuditStore, type RunObserver, type ToolRegistry, type Verdict,
+  type AuditStore, type DailyBudget, type InputGate, type RunObserver, type ToolRegistry, type Verdict,
 } from '@orbital/core';
 import type { LLMClient } from '@ai-craft/agent-llm';
 import type { InvestigationContext } from '@orbital/orbit-workloads';
@@ -48,6 +48,14 @@ export interface RunConfig {
   runObserver?: RunObserver;
   /** Injectable for tests; defaults to WORKLOADS_ORBIT + the real orbit-workloads dispatcher. */
   orbit?: OrbitLike;
+  /**
+   * Cost guard: skips an investigation's model call when what it just read is unchanged since its
+   * last successful run. Like `runObserver`, build ONE per process and share it across every
+   * triggerRun() call: it only works if it remembers the previous tick.
+   */
+  inputGate?: Pick<InputGate, 'unchanged' | 'commit' | 'discard'>;
+  /** Cost guard: hard ceiling on estimated spend per UTC day, shared across every orbit and tick. */
+  dailyBudget?: Pick<DailyBudget, 'exhausted' | 'announceExhaustion' | 'record' | 'spentToday'>;
 }
 
 export interface RunResult {
@@ -137,7 +145,16 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
     let inconclusiveReason: RunResult['inconclusive'][number]['reason'] | undefined;
 
     const budgetCheck = await budgetGate.check();
-    if (budgetCheck.halt) {
+    if (config.dailyBudget?.exhausted()) {
+      // Paused for the day. Record it ONCE (not once per investigation per tick, which would
+      // refill the store with ~1,000 identical entries a day); later calls skip silently.
+      if (!config.dailyBudget.announceExhaustion()) continue;
+      inconclusiveVerdict = buildInconclusiveVerdict(
+        kind, config.namespace, 'budget', nowFn(),
+        'the daily spend cap was reached; investigations resume at 00:00 UTC',
+      );
+      inconclusiveReason = 'budget';
+    } else if (budgetCheck.halt) {
       inconclusiveVerdict = buildInconclusiveVerdict(kind, config.namespace, 'budget', nowFn());
       inconclusiveReason = 'budget';
     } else {
@@ -149,6 +166,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
         verdictClient: instrumentClient(config.verdictClient, { budgetGate, contextGate, bus: runObserver.bus, runId }),
         store: config.store,
         now: config.now,
+        inputGate: config.inputGate,
       };
 
       try {
@@ -156,8 +174,13 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
           orbit.runInvestigation(kind, investigationCtx),
           config.investigationTimeoutMs ?? DEFAULT_INVESTIGATION_TIMEOUT_MS,
         );
+        // Finished, with or without a finding: this input has been handled, don't pay for it again.
+        config.inputGate?.commit(kind);
         if (verdict) collected.push({ investigationKind: kind, verdict });
       } catch (err) {
+        // A failure must NOT count as handled, or an outage (e.g. no credit) would be remembered
+        // as "already seen" and the input would never be retried.
+        config.inputGate?.discard(kind);
         console.error(`[orchestrator] investigation "${kind}" did not complete:`, err);
         const reason = err instanceof TimeoutError ? 'timeout' : err instanceof ContextGateHaltError ? 'context' : 'error';
         inconclusiveVerdict = buildInconclusiveVerdict(kind, config.namespace, reason, nowFn(), reason === 'error' ? classifyFailure(err) : undefined);
@@ -207,11 +230,22 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
     if (anyDelivery) delivered.push({ investigationKind: entry.investigationKind, verdictId: entry.verdict.id });
   }
 
+  const runCostUsd = budgetGate.estimatedUsd();
+  if (config.dailyBudget) {
+    config.dailyBudget.record(runCostUsd);
+    // Visible spend: this is the line to watch when asking "what is Orbital costing?". The figure
+    // is an estimate (it prices triage at the verdict model's rate, so it errs high).
+    console.log(
+      `[orchestrator] ${orbit.kind} run est. cost $${runCostUsd.toFixed(4)}; ` +
+      `today $${config.dailyBudget.spentToday().toFixed(4)}`,
+    );
+  }
+
   return {
     runId,
     delivered,
     inconclusive,
-    totalCostUsd: budgetGate.estimatedUsd(),
+    totalCostUsd: runCostUsd,
     prometheusPort: runObserver.prometheus.port,
     deliveryFailures,
     runFailures,

@@ -54,6 +54,12 @@ export async function investigateUnrestrictedEgressNetworkPolicy(ctx: Investigat
     { namespace: ctx.namespace },
   );
 
+  // Cost guard: if what was just read is the same as the last input this investigation
+
+  // successfully handled, the model would only reproduce the same answer. Skip it.
+
+  if (ctx.investigationKind && ctx.inputGate?.unchanged(ctx.investigationKind, { networkPolicies })) return null;
+
   const triageResp = await ctx.triageClient.chat({ messages: buildTriagePrompt({ networkPolicies }) });
   const triageText = triageResp.content.find((c) => c.type === 'text')?.text ?? '{}';
   const triage = TriageFindingSchema.parse(parseModelJson(triageText));

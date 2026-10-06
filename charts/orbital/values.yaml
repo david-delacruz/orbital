@@ -9,6 +9,13 @@ image:
 orchestrator:
   scheduleIntervalMs: 60000
   maxUsdPerRun: 5
+  # Hard ceiling on estimated model spend per UTC day, shared by all orbits (0 = no cap). The
+  # estimate prices triage at the verdict model's rate, so it errs high. When reached, investigations
+  # pause until 00:00 UTC and one entry in the verdict list says so.
+  maxUsdPerDay: 5
+  # Skip an investigation's model call when what it just read is unchanged since its last successful
+  # run, but never for longer than this many hours (so findings are refreshed). 0 = always call.
+  inputGateMaxAgeHours: 6
   prometheusPort: 9090
   # Internal-only port the orchestrator container listens on for the audit-append callback
   # from remediation-executor (charts/orbital/templates/orchestrator-internal-service.yaml).

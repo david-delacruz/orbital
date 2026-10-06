@@ -56,6 +56,8 @@ spec:
             - { name: ORBITAL_MODEL_FALLBACK, value: "{{ .Values.models.byo.fallback }}" }
             - { name: ORBITAL_SCHEDULE_INTERVAL_MS, value: "{{ .Values.orchestrator.scheduleIntervalMs }}" }
             - { name: ORBITAL_MAX_USD_PER_RUN, value: "{{ .Values.orchestrator.maxUsdPerRun }}" }
+            - { name: ORBITAL_MAX_USD_PER_DAY, value: "{{ .Values.orchestrator.maxUsdPerDay }}" }
+            - { name: ORBITAL_INPUT_GATE_MAX_AGE_HOURS, value: "{{ .Values.orchestrator.inputGateMaxAgeHours }}" }
             - { name: ORBITAL_PROMETHEUS_PORT, value: "{{ .Values.orchestrator.prometheusPort }}" }
             - { name: ORBITAL_AUDIT_LOG_PATH, value: "/data/evidence.jsonl" }
             - { name: ORBITAL_RETENTION_MAX_AGE_DAYS, value: "{{ .Values.retention.maxAgeDays }}" }

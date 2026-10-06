@@ -13,4 +13,7 @@ export interface InvestigationContext {
   now?: () => string;
   /** Which investigation is running; stamped into the verdict fingerprint. Set by runInvestigation(). */
   investigationKind?: string;
+  /** Skips the model call when the data an investigation just read is unchanged since its last
+   *  successful run (see core/cost-guards.ts). Optional: absent means always call the model. */
+  inputGate?: { unchanged(kind: string, data: unknown): boolean };
 }
