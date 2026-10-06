@@ -10,6 +10,8 @@ import { HealthController } from './health/health.controller.js';
 import { MetaController } from './meta/meta.controller.js';
 import { MutationAuthGuard } from './auth/mutation-auth.guard.js';
 import { VerdictStoreService } from './verdict-store.service.js';
+import { ClusterController, CLUSTER_READER } from './cluster/cluster.controller.js';
+import { KubeClusterReader, createClusterApis, type ClusterReader } from './cluster/cluster-reader.js';
 
 @Module({
   imports: [
@@ -20,9 +22,18 @@ import { VerdictStoreService } from './verdict-store.service.js';
       exclude: ['/api/{*splat}', '/events', '/health'],
     }),
   ],
-  controllers: [VerdictsController, ApplyController, ApprovalsController, EventsController, HealthController, MetaController],
+  controllers: [VerdictsController, ApplyController, ApprovalsController, EventsController, HealthController, MetaController, ClusterController],
   providers: [
     { provide: VerdictStoreService, useFactory: () => new VerdictStoreService() },
+    {
+      provide: CLUSTER_READER,
+      // Built lazily so the server still starts (and serves verdicts) where no cluster is reachable.
+      useFactory: (): ClusterReader => {
+        let reader: ClusterReader | undefined;
+        const get = () => (reader ??= new KubeClusterReader(createClusterApis(), process.env.ORBITAL_WATCH_NAMESPACE?.trim() || 'apps'));
+        return { inventory: () => get().inventory(), observe: (ref, snapshot) => get().observe(ref, snapshot) };
+      },
+    },
     { provide: APP_GUARD, useClass: MutationAuthGuard },
   ],
 })

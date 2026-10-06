@@ -105,6 +105,8 @@ spec:
           command: ["node", "packages/server/dist/main.js"]
           env:
             - { name: PORT, value: "{{ .Values.server.port }}" }
+            # Namespace the read-only cluster reader (resources view, verdict re-check) may read.
+            - { name: ORBITAL_WATCH_NAMESPACE, value: "{{ include "orbital.watchNamespace" . }}" }
             - { name: ORBITAL_AUDIT_LOG_PATH, value: "/data/evidence.jsonl" }
             - { name: ORBITAL_UI_DIST_PATH, value: "/repo/packages/ui/dist" }
             # REM-FIX CRITICAL (post-close holistic recheck, finding 2): server needs the same

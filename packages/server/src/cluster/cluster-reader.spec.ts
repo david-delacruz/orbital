@@ -1,0 +1,172 @@
+import { describe, test, expect, vi } from 'vitest';
+import { KubeClusterReader, parseEvidenceRef, type ClusterApis } from './cluster-reader.js';
+
+function notFound(): Error {
+  return Object.assign(new Error('not found'), { code: 404 });
+}
+
+function pod(name: string, over: Record<string, unknown> = {}) {
+  return {
+    metadata: { name, namespace: 'apps', ownerReferences: [{ kind: 'ReplicaSet', name: 'finance-web-5b88874bd' }], creationTimestamp: new Date('2026-10-02T09:00:00Z') },
+    spec: { nodeName: 'node-1', containers: [{ name: 'web', image: 'finance-web:1' }] },
+    status: {
+      phase: 'Running',
+      containerStatuses: [{ name: 'web', ready: true, restartCount: 0, state: { running: {} } }],
+    },
+    ...over,
+  };
+}
+
+function makeApis(over: Partial<Record<keyof ClusterApis, unknown>> = {}): ClusterApis {
+  const base = {
+    core: {
+      listNamespacedPod: vi.fn().mockResolvedValue({ items: [pod('finance-web-5b88874bd-5gv5x')] }),
+      readNamespacedPod: vi.fn().mockResolvedValue(pod('finance-web-5b88874bd-5gv5x')),
+      listNamespacedService: vi.fn().mockResolvedValue({
+        items: [
+          { metadata: { name: 'web' }, spec: { type: 'NodePort', ports: [{ port: 80, nodePort: 30080, protocol: 'TCP' }] } },
+          { metadata: { name: 'db' }, spec: { type: 'ClusterIP', ports: [{ port: 5432, protocol: 'TCP' }] } },
+        ],
+      }),
+      readNamespacedService: vi.fn().mockResolvedValue({ metadata: { name: 'web' }, spec: { type: 'NodePort', ports: [] } }),
+    },
+    apps: {
+      listNamespacedDeployment: vi.fn().mockResolvedValue({
+        items: [{ metadata: { name: 'finance-web' }, spec: { replicas: 2, template: { spec: { containers: [{ image: 'finance-web:1' }] } } }, status: { readyReplicas: 1, availableReplicas: 1 } }],
+      }),
+      readNamespacedDeployment: vi.fn().mockResolvedValue({ metadata: { name: 'finance-web' }, spec: { replicas: 2 }, status: { readyReplicas: 2 } }),
+    },
+    rbac: {
+      readNamespacedRoleBinding: vi.fn().mockResolvedValue({
+        metadata: { name: 'orbit-workloads' },
+        roleRef: { kind: 'Role', name: 'orbit-workloads' },
+        subjects: [{ kind: 'ServiceAccount', name: 'orbit-workloads', namespace: 'orbital' }],
+      }),
+      listNamespacedRoleBinding: vi.fn().mockResolvedValue({ items: [{}, {}] }),
+      readNamespacedRole: vi.fn().mockResolvedValue({ metadata: { name: 'r' }, rules: [{}, {}, {}] }),
+    },
+    networking: {
+      listNamespacedNetworkPolicy: vi.fn().mockResolvedValue({ items: [] }),
+      readNamespacedNetworkPolicy: vi.fn().mockResolvedValue({ metadata: { name: 'np' } }),
+    },
+  };
+  return { ...base, ...over } as unknown as ClusterApis;
+}
+
+describe('parseEvidenceRef', () => {
+  test('accepts a plain ref in the watched namespace', () => {
+    expect(parseEvidenceRef('k8s://apps/pods/p-1', 'apps')).toEqual({ namespace: 'apps', kind: 'pods', name: 'p-1' });
+  });
+
+  test.each([
+    ['k8s://other/pods/p', 'a namespace other than the watched one'],
+    ['k8s://apps/secrets/db', 'a kind outside the fixed table (Secrets must never be read)'],
+    ['k8s://apps/pods/x; id', 'a name that is not a plain Kubernetes name'],
+    ['k8s://apps/pods/../../etc', 'a path traversal'],
+    ['https://apps/pods/p', 'a non-k8s scheme'],
+    ['k8s://apps/pods', 'a missing name'],
+  ])('rejects %s (%s)', (ref) => {
+    expect(parseEvidenceRef(ref, 'apps')).toBeUndefined();
+  });
+});
+
+describe('KubeClusterReader.inventory', () => {
+  test('summarises pods, deployments and services without leaking specs, env or annotations', async () => {
+    const reader = new KubeClusterReader(makeApis(), 'apps');
+    const inv = await reader.inventory();
+
+    expect(inv.namespace).toBe('apps');
+    expect(inv.pods).toEqual([
+      expect.objectContaining({ name: 'finance-web-5b88874bd-5gv5x', phase: 'Running', ready: '1/1', restarts: 0, workload: 'finance-web', node: 'node-1' }),
+    ]);
+    expect(inv.pods[0].problem).toBeUndefined();
+    expect(inv.deployments[0]).toEqual(expect.objectContaining({ name: 'finance-web', desired: 2, ready: 1 }));
+    expect(inv.deployments[0].problem).toMatch(/1 of 2/);
+    expect(inv.services.map((s) => [s.name, s.type, s.exposed])).toEqual([
+      ['web', 'NodePort', true],
+      ['db', 'ClusterIP', false],
+    ]);
+    expect(JSON.stringify(inv)).not.toMatch(/annotations|env|secret/i);
+  });
+
+  test('flags a crash-looping or unready pod with the reason', async () => {
+    const crashing = pod('p-crash', {
+      status: {
+        phase: 'Running',
+        containerStatuses: [{ name: 'web', ready: false, restartCount: 9, state: { waiting: { reason: 'CrashLoopBackOff' } } }],
+      },
+    });
+    const reader = new KubeClusterReader(
+      makeApis({ core: { ...makeApis().core, listNamespacedPod: vi.fn().mockResolvedValue({ items: [crashing] }) } }),
+      'apps',
+    );
+    const inv = await reader.inventory();
+    expect(inv.pods[0].problem).toBe('CrashLoopBackOff');
+    expect(inv.pods[0].restarts).toBe(9);
+  });
+});
+
+describe('KubeClusterReader.observe', () => {
+  test('pod still present: reports live facts and drift from the saved snapshot', async () => {
+    const reader = new KubeClusterReader(makeApis(), 'apps');
+    const r = await reader.observe('k8s://apps/pods/finance-web-5b88874bd-5gv5x', {
+      phase: 'Pending',
+      containerStatuses: [{ restartCount: 3 }],
+    });
+    expect(r.state).toBe('found');
+    expect(r.facts).toEqual(expect.arrayContaining(['phase Running', 'ready 1/1', 'restarts 0']));
+    expect(r.drift).toEqual(expect.arrayContaining(['phase was Pending when the agent looked, now Running', 'restarts were 3, now 0']));
+  });
+
+  test('pod gone: not-found with a plain explanation', async () => {
+    const apis = makeApis();
+    (apis.core.readNamespacedPod as ReturnType<typeof vi.fn>).mockRejectedValue(notFound());
+    const r = await new KubeClusterReader(apis, 'apps').observe('k8s://apps/pods/old-pod', {});
+    expect(r.state).toBe('not-found');
+    expect(r.drift[0]).toMatch(/no longer exists/);
+  });
+
+  test('namespace-wide services: compares the live count with what the agent saved', async () => {
+    const r = await new KubeClusterReader(makeApis(), 'apps').observe('k8s://apps/services/namespace-wide', { services: [] });
+    expect(r.state).toBe('found');
+    expect(r.facts).toEqual(expect.arrayContaining(['2 services', '1 NodePort', '1 ClusterIP']));
+    expect(r.drift).toEqual(['agent saved 0 services, live has 2']);
+  });
+
+  test('rolebinding removed since the verdict: a fix is visible as not-found', async () => {
+    const apis = makeApis();
+    (apis.rbac.readNamespacedRoleBinding as ReturnType<typeof vi.fn>).mockRejectedValue(notFound());
+    const r = await new KubeClusterReader(apis, 'apps').observe('k8s://apps/rolebindings/orbit-workloads', {});
+    expect(r.state).toBe('not-found');
+    expect(r.drift[0]).toMatch(/no longer exists/);
+  });
+
+  test('rolebinding present: shows what it grants', async () => {
+    const r = await new KubeClusterReader(makeApis(), 'apps').observe('k8s://apps/rolebindings/orbit-workloads', {});
+    expect(r.facts).toEqual(expect.arrayContaining(['grants Role/orbit-workloads', 'to ServiceAccount orbital/orbit-workloads']));
+  });
+
+  test('an unsafe or unsupported ref never reaches the cluster', async () => {
+    const apis = makeApis();
+    const reader = new KubeClusterReader(apis, 'apps');
+    const r = await reader.observe('k8s://apps/secrets/db', {});
+    expect(r.state).toBe('unsupported');
+    expect(apis.core.readNamespacedPod).not.toHaveBeenCalled();
+    expect(apis.core.listNamespacedService).not.toHaveBeenCalled();
+  });
+
+  test('other API failures become an error state without leaking the message', async () => {
+    const apis = makeApis();
+    (apis.core.readNamespacedPod as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('connect ECONNREFUSED 10.43.0.1:443 token=abc'));
+    const r = await new KubeClusterReader(apis, 'apps').observe('k8s://apps/pods/p', {});
+    expect(r.state).toBe('error');
+    expect(JSON.stringify(r)).not.toContain('token=abc');
+  });
+
+  test('the reader only ever calls get/list style methods (write-verb denylist)', () => {
+    const src = KubeClusterReader.toString();
+    const calls = [...src.matchAll(/this\.apis\.(\w+)\.(\w+)\(/g)].map((m) => m[2]);
+    expect(calls.length).toBeGreaterThan(5);
+    for (const method of calls) expect(method).toMatch(/^(read|list)/);
+  });
+});

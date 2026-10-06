@@ -193,6 +193,25 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--ob-text-muted-2);
+}
+
+.ov-sidenav__icon[aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.ov-sidenav__icon:focus-visible {
+  outline: 2px solid var(--ob-accent-blue);
+  outline-offset: 2px;
+}
+
+.ov-navtabs {
+  display: none;
+  gap: 6px;
 }
 
 .ov-sidenav__icon:hover {
@@ -201,6 +220,7 @@
 
 .ov-sidenav__icon--active {
   background: var(--ob-surface-3);
+  color: var(--ob-accent-blue);
 }
 
 .ov-sidenav__spacer {
@@ -723,6 +743,10 @@
   .ov-topbar__nav-icons,
   .ov-sidenav {
     display: none;
+  }
+
+  .ov-navtabs {
+    display: flex;
   }
 
   .ov-topbar__status {

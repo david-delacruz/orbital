@@ -1,0 +1,119 @@
+import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
+import type { Verdict } from '@orbital/core';
+import { ResourcesView } from './ResourcesView.js';
+import * as apiClient from '../api-client.js';
+
+const inventory: apiClient.Inventory = {
+  namespace: 'apps',
+  fetchedAt: new Date().toISOString(),
+  pods: [
+    { name: 'web-5b88-aaaaa', phase: 'Running', ready: '1/1', restarts: 0, workload: 'web', startedAt: '2026-10-02T09:00:00.000Z' },
+    { name: 'api-7c9d-bbbbb', phase: 'Running', ready: '0/1', restarts: 9, workload: 'api', problem: 'CrashLoopBackOff' },
+  ],
+  deployments: [
+    { name: 'web', desired: 1, ready: 1, image: 'web:1' },
+    { name: 'api', desired: 2, ready: 1, image: 'api:2', problem: '1 of 2 replicas ready' },
+  ],
+  services: [
+    { name: 'web', type: 'NodePort', ports: ['30080→80/TCP'], exposed: true },
+    { name: 'db', type: 'ClusterIP', ports: ['5432/TCP'], exposed: false },
+  ],
+};
+
+function verdict(id: string, title: string, ref: string, severity: Verdict['severity'] = 'HIGH'): Verdict {
+  return {
+    id, severity, confidence: 0.8, confidenceRationale: '', status: 'Open', issuedAt: '2026-10-04T12:00:00.000Z', title,
+    whatHappened: '', timeline: [{ time: 't', orbit: 'Workloads', summary: '', detail: '' }],
+    evidence: [{ id: 'E1', source: 's', timestamp: 't', rawFields: {}, rawEventRef: ref }],
+    checked: [],
+    recommendation: { action: '', suggestedManifests: [], blastRadius: '', reversibility: 'reversible' },
+    affectedAsset: {}, investigationTrace: { durationSeconds: 0, costEur: 0, steps: [] }, relatedVerdicts: [],
+  };
+}
+
+describe('ResourcesView', () => {
+  beforeEach(() => {
+    vi.spyOn(apiClient, 'fetchInventory').mockResolvedValue(inventory);
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([
+      verdict('VRD-API', 'Readiness probe failing on api', 'k8s://apps/pods/api-7c9d-bbbbb'),
+      verdict('VRD-NP', 'NodePort exposure', 'k8s://apps/services/namespace-wide', 'MEDIUM'),
+    ]);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  test('summarises the namespace and lists pods with the unhealthy one first', async () => {
+    const { container } = render(<ResourcesView onSelectVerdict={() => {}} />);
+
+    await screen.findByText('ns/apps');
+    const tiles = container.querySelector('.rv-tiles')!.textContent!;
+    expect(tiles).toContain('1 / 2');
+    expect(tiles).toContain('pods healthy');
+    expect(tiles).toContain('9');
+    expect(tiles).toContain('services exposed outside the cluster');
+
+    const rows = container.querySelectorAll('tbody tr');
+    expect(rows[0].textContent).toContain('api-7c9d-bbbbb');
+    expect(rows[0].textContent).toContain('CrashLoopBackOff');
+    expect(rows[1].textContent).toContain('web-5b88-aaaaa');
+  });
+
+  test('a pod row links to the issue that cites it, and clicking opens that verdict', async () => {
+    const onSelect = vi.fn();
+    render(<ResourcesView onSelectVerdict={onSelect} />);
+
+    const badge = await screen.findByRole('button', { name: /1 issue, worst HIGH/ });
+    fireEvent.click(badge);
+    expect(onSelect).toHaveBeenCalledWith('VRD-API');
+  });
+
+  test('services tab marks exposed services and shows namespace-wide findings above the table', async () => {
+    const onSelect = vi.fn();
+    render(<ResourcesView onSelectVerdict={onSelect} />);
+
+    fireEvent.click(await screen.findByRole('tab', { name: /Services/ }));
+    expect(screen.getByText('outside the cluster')).toBeDefined();
+    expect(screen.getByText('internal only')).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Network exposure, no NetworkPolicy' }));
+    expect(onSelect).toHaveBeenCalledWith('VRD-NP');
+  });
+
+  test('filters by name and by "needs attention only"', async () => {
+    const { container } = render(<ResourcesView onSelectVerdict={() => {}} />);
+    await screen.findByText('ns/apps');
+
+    fireEvent.click(screen.getByLabelText('Needs attention only'));
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(1);
+    fireEvent.click(screen.getByLabelText('Needs attention only'));
+
+    fireEvent.change(screen.getByLabelText('Filter pods by name'), { target: { value: 'zzz' } });
+    expect(screen.getByText('Nothing matches.')).toBeDefined();
+  });
+
+  test('says so plainly when the cluster cannot be read, and retries', async () => {
+    const spy = vi.spyOn(apiClient, 'fetchInventory').mockResolvedValueOnce(undefined).mockResolvedValue(inventory);
+    render(<ResourcesView onSelectVerdict={() => {}} />);
+
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText('Could not read the cluster.')).toBeDefined();
+    fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.getByText('ns/apps')).toBeDefined());
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  test('navigation: Overview is a real button, Metrics is marked as not available', async () => {
+    const onNavigate = vi.fn();
+    render(<ResourcesView onSelectVerdict={() => {}} onNavigate={onNavigate} />);
+    await screen.findByText('ns/apps');
+
+    const nav = screen.getByRole('navigation', { name: 'Main' });
+    fireEvent.click(within(nav).getByRole('button', { name: 'Overview' }));
+    expect(onNavigate).toHaveBeenCalledWith('overview');
+    expect(within(nav).getByRole('button', { name: 'Resources' }).getAttribute('aria-current')).toBe('page');
+    const metrics = within(nav).getByRole('button', { name: 'Metrics' });
+    expect(metrics.getAttribute('aria-disabled')).toBe('true');
+    expect(metrics.getAttribute('title')).toMatch(/coming soon/);
+    fireEvent.click(metrics);
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+  });
+});

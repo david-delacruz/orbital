@@ -4,6 +4,7 @@ import { fetchVerdicts, fetchMeta, type ClusterMeta } from '../api-client.js';
 import { formatRelativeTime } from '../format-relative-time.js';
 import { groupVerdicts, type VerdictGroup } from '../verdict-groups.js';
 import { VerifyBlock } from '../components/VerifyBlock.js';
+import { SideNav, NavTabs, type View } from '../components/SideNav.js';
 import './orbital-view.css';
 
 interface OrbitStatus {
@@ -214,7 +215,13 @@ function ReportList({ group, onSelect }: { group: VerdictGroup; onSelect: (id: s
   );
 }
 
-export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string) => void }) {
+export function OrbitalView({
+  onSelectVerdict,
+  onNavigate,
+}: {
+  onSelectVerdict: (id: string) => void;
+  onNavigate?: (view: View) => void;
+}) {
   const [verdicts, setVerdicts] = useState<Verdict[]>([]);
   const [orbitStatuses, setOrbitStatuses] = useState<Record<string, OrbitStatus>>(INITIAL_ORBIT_STATUSES);
   const [loadStatus, setLoadStatus] = useState<LoadStatus>('loading');
@@ -381,6 +388,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
         </div>
       ) : null}
       {renderStatusIndicator()}
+      <NavTabs active="overview" onNavigate={onNavigate} />
       <div className="ov-topbar__spacer" />
       {loadStatus === 'ready' && (
         <div className="ov-topbar__counters mono">
@@ -444,40 +452,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
     );
   }
 
-  const sideNav = (
-    <div className="ov-sidenav">
-      <div className="ov-sidenav__icon ov-sidenav__icon--active" aria-hidden="true">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#8fd3ff" strokeWidth="1.6">
-          <circle cx="12" cy="12" r="2.5" />
-          <circle cx="12" cy="12" r="9" strokeDasharray="3 3" />
-        </svg>
-      </div>
-      <div className="ov-sidenav__icon" aria-hidden="true">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5b6578" strokeWidth="1.6">
-          <path d="M4 5h16v14H4z" />
-          <path d="M8 10h8M8 14h5" />
-        </svg>
-      </div>
-      <div className="ov-sidenav__icon" aria-hidden="true">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5b6578" strokeWidth="1.6">
-          <path d="M4 19V9M10 19V5M16 19v-8M22 19H2" />
-        </svg>
-      </div>
-      <div className="ov-sidenav__icon" aria-hidden="true">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5b6578" strokeWidth="1.6">
-          <path d="M6 3h9l5 5v13H6z" />
-          <path d="M14 3v6h6" />
-        </svg>
-      </div>
-      <div className="ov-sidenav__spacer" />
-      <div className="ov-sidenav__icon ov-sidenav__icon--settings" aria-hidden="true">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5b6578" strokeWidth="1.6">
-          <circle cx="12" cy="12" r="3" />
-          <path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1" />
-        </svg>
-      </div>
-    </div>
-  );
+  const sideNav = <SideNav active="overview" onNavigate={onNavigate} />;
 
   if (loadStatus === 'error') {
     return (

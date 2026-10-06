@@ -29,6 +29,80 @@ export async function fetchMeta(): Promise<ClusterMeta> {
   }
 }
 
+export interface PodInfo {
+  name: string;
+  phase: string;
+  ready: string;
+  restarts: number;
+  workload?: string;
+  node?: string;
+  image?: string;
+  startedAt?: string;
+  problem?: string;
+}
+
+export interface DeploymentInfo {
+  name: string;
+  desired: number;
+  ready: number;
+  image?: string;
+  problem?: string;
+}
+
+export interface ServiceInfo {
+  name: string;
+  type: string;
+  ports: string[];
+  exposed: boolean;
+}
+
+/** Live cluster inventory (packages/server GET /api/resources). */
+export interface Inventory {
+  namespace: string;
+  fetchedAt: string;
+  pods: PodInfo[];
+  deployments: DeploymentInfo[];
+  services: ServiceInfo[];
+}
+
+/** Resolves to the inventory, or `undefined` when the server could not read the cluster. */
+export async function fetchInventory(): Promise<Inventory | undefined> {
+  try {
+    const res = await fetch('/api/resources');
+    if (!res.ok) return undefined;
+    return (await res.json()) as Inventory;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface LiveCheck {
+  evidenceId: string;
+  source: string;
+  ref: string;
+  state: 'found' | 'not-found' | 'unsupported' | 'error';
+  facts: string[];
+  drift: string[];
+}
+
+export interface LiveCheckResult {
+  verdictId: string;
+  checkedAt: string;
+  results: LiveCheck[];
+}
+
+/** Re-reads the live state of a verdict's evidence (packages/server GET /api/verdicts/:id/live).
+ *  Never throws: `undefined` means the check could not be run. */
+export async function fetchLiveCheck(id: string): Promise<LiveCheckResult | undefined> {
+  try {
+    const res = await fetch(`/api/verdicts/${encodeURIComponent(id)}/live`);
+    if (!res.ok) return undefined;
+    return (await res.json()) as LiveCheckResult;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function fetchVerdictById(id: string): Promise<Verdict | undefined> {
   const res = await fetch(`/api/verdicts/${id}`);
   if (!res.ok) return undefined;

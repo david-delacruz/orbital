@@ -2,6 +2,7 @@ import { describe, test, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { Verdict } from '@orbital/core';
 import { VerifyBlock } from './VerifyBlock.js';
+import * as apiClient from '../api-client.js';
 
 function verdict(over: Partial<Verdict>): Verdict {
   return {
@@ -104,5 +105,40 @@ describe('VerifyBlock', () => {
       />,
     );
     expect(container.textContent).not.toContain('curl');
+  });
+
+  test('Re-check now reads the live state and shows what changed since the agent looked', async () => {
+    const spy = vi.spyOn(apiClient, 'fetchLiveCheck').mockResolvedValue({
+      verdictId: 'VRD-1',
+      checkedAt: new Date().toISOString(),
+      results: [
+        { evidenceId: 'E1', source: 'Kubernetes Service list', ref: 'k8s://apps/services/namespace-wide', state: 'found', facts: ['2 services', '1 NodePort'], drift: ['agent saved 0 services, live has 2'] },
+        { evidenceId: 'E2', source: 'RBAC', ref: 'k8s://apps/rolebindings/x', state: 'not-found', facts: [], drift: ['rolebinding x no longer exists (replaced, deleted or fixed since the agent looked)'] },
+      ],
+    });
+    render(<VerifyBlock verdict={verdict({})} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Re-check now' }));
+
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('2 differ from what the agent saw'));
+    expect(spy).toHaveBeenCalledWith('VRD-1');
+    expect(screen.getByText('agent saved 0 services, live has 2')).toBeDefined();
+    expect(screen.getByText('gone')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Re-check again' })).toBeDefined();
+  });
+
+  test('Re-check now reports plainly when the cluster cannot be reached', async () => {
+    vi.spyOn(apiClient, 'fetchLiveCheck').mockResolvedValue(undefined);
+    render(<VerifyBlock verdict={verdict({})} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Re-check now' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('could not run');
+  });
+
+  test('does not show a made-up 0s duration', () => {
+    render(<VerifyBlock verdict={verdict({ investigationTrace: { durationSeconds: 0, costEur: 0, steps: [] } })} />);
+    expect(screen.queryByText(/ 0s/)).toBeNull();
   });
 });
