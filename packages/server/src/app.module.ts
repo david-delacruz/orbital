@@ -10,6 +10,7 @@ import { HealthController } from './health/health.controller.js';
 import { MetaController } from './meta/meta.controller.js';
 import { MutationAuthGuard } from './auth/mutation-auth.guard.js';
 import { VerdictStoreService } from './verdict-store.service.js';
+import { ScanController, ORCHESTRATOR_CLIENT, createOrchestratorClient } from './scan/scan.controller.js';
 import { ClusterController, CLUSTER_READER } from './cluster/cluster.controller.js';
 import { KubeClusterReader, createClusterApis, type ClusterReader } from './cluster/cluster-reader.js';
 
@@ -22,7 +23,7 @@ import { KubeClusterReader, createClusterApis, type ClusterReader } from './clus
       exclude: ['/api/{*splat}', '/events', '/health'],
     }),
   ],
-  controllers: [VerdictsController, ApplyController, ApprovalsController, EventsController, HealthController, MetaController, ClusterController],
+  controllers: [VerdictsController, ApplyController, ApprovalsController, EventsController, HealthController, MetaController, ClusterController, ScanController],
   providers: [
     { provide: VerdictStoreService, useFactory: () => new VerdictStoreService() },
     {
@@ -34,6 +35,7 @@ import { KubeClusterReader, createClusterApis, type ClusterReader } from './clus
         return { inventory: () => get().inventory(), observe: (ref, snapshot) => get().observe(ref, snapshot) };
       },
     },
+    { provide: ORCHESTRATOR_CLIENT, useFactory: () => createOrchestratorClient() },
     { provide: APP_GUARD, useClass: MutationAuthGuard },
   ],
 })

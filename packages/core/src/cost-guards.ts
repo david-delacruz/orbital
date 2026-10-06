@@ -76,17 +76,27 @@ export class InputGate {
   /** True when the investigation `kind` should skip its model call because `data` is the same as
    *  the last input it successfully processed. Otherwise the input is held as pending until the
    *  caller reports the outcome with commit() or discard(). */
-  unchanged(kind: string, data: unknown): boolean {
+  unchanged(kind: string, data: unknown, force = false): boolean {
     if (this.maxAgeMs <= 0) return false;
     const hash = fingerprintInput(data);
     const seen = this.committed.get(kind);
-    if (seen && seen.hash === hash && this.now() - seen.at < this.maxAgeMs) {
+    if (!force && seen && seen.hash === hash && this.now() - seen.at < this.maxAgeMs) {
       const hoursAgo = ((this.now() - seen.at) / 3_600_000).toFixed(1);
       console.log(`[input-gate] "${kind}": input unchanged since the last model call ${hoursAgo}h ago, skipping`);
       return true;
     }
     this.pending.set(kind, hash);
     return false;
+  }
+
+  /** A view of this gate for a manual scan: never skips, but commits and discards against the same
+   *  baseline, so a scan the user asked for is not repeated by the next scheduled tick. */
+  forced(): Pick<InputGate, 'unchanged' | 'commit' | 'discard'> {
+    return {
+      unchanged: (kind, data) => this.unchanged(kind, data, true),
+      commit: (kind) => this.commit(kind),
+      discard: (kind) => this.discard(kind),
+    };
   }
 
   /** The investigation finished (with or without a finding): remember this input. */

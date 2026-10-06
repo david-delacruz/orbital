@@ -141,4 +141,15 @@ describe('VerifyBlock', () => {
     render(<VerifyBlock verdict={verdict({ investigationTrace: { durationSeconds: 0, costEur: 0, steps: [] } })} />);
     expect(screen.queryByText(/ 0s/)).toBeNull();
   });
+
+  test('offers a re-scan of the orbit that produced the finding, and says it uses the model', () => {
+    render(<VerifyBlock verdict={verdict({ timeline: [{ time: 't', orbit: 'Network', summary: 's', detail: 'd' }] })} />);
+    const btn = screen.getByRole('button', { name: 'Re-scan Network' });
+    expect(btn.getAttribute('title')).toMatch(/uses the model/i);
+  });
+
+  test('offers no re-scan for a verdict from the orchestrator itself (a failure record, not an orbit)', () => {
+    render(<VerifyBlock verdict={verdict({ timeline: [{ time: 't', orbit: 'Orchestrator', summary: 's', detail: 'd' }] })} />);
+    expect(screen.queryByRole('button', { name: /Re-scan/ })).toBeNull();
+  });
 });

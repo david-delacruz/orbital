@@ -1,0 +1,102 @@
+import type { DailyBudget, InputGate } from '@orbital/core';
+import { triggerRun, type RunConfig, type RunResult } from './run.js';
+
+/** Runs investigations on demand, for the "Scan" buttons.
+ *
+ *  A scan is the same triggerRun() the scheduler uses, with two differences: it skips the
+ *  unchanged-input gate (the user asked, so the model is called), and it is guarded so a button
+ *  cannot become a cost leak: one scan at a time, a cooldown after each, and none once the daily
+ *  spend cap is reached. It spends model money, so it is never started implicitly.
+ *
+ *  Scope is an orbit, not a single pod: an investigation reads its slice of the whole namespace.
+ *  "Scan this resource" in the UI means "re-run the orbit that covers it". */
+
+export interface ScanTarget {
+  orbit: string;
+  config: RunConfig;
+}
+
+export interface ScanStatus {
+  running: boolean;
+  orbits: string[];
+  startedAt: string | null;
+  finishedAt: string | null;
+  error?: string;
+}
+
+export type ScanRequestResult =
+  | { accepted: true; orbits: string[] }
+  | { accepted: false; reason: 'busy' | 'cooldown' | 'daily-cap' | 'unknown-orbit'; message: string };
+
+export interface ScanServiceOptions {
+  targets: ScanTarget[];
+  inputGate?: InputGate;
+  dailyBudget?: DailyBudget;
+  /** Minimum time between the end of one scan and the start of the next. */
+  cooldownMs?: number;
+  now?: () => number;
+  /** Injectable for tests. */
+  run?: (config: RunConfig) => Promise<RunResult>;
+}
+
+export class ScanService {
+  private readonly targets: Map<string, RunConfig>;
+  private readonly inputGate?: InputGate;
+  private readonly dailyBudget?: DailyBudget;
+  private readonly cooldownMs: number;
+  private readonly now: () => number;
+  private readonly run: (config: RunConfig) => Promise<RunResult>;
+  private state: ScanStatus = { running: false, orbits: [], startedAt: null, finishedAt: null };
+
+  constructor(opts: ScanServiceOptions) {
+    this.targets = new Map(opts.targets.map((t) => [t.orbit, t.config]));
+    this.inputGate = opts.inputGate;
+    this.dailyBudget = opts.dailyBudget;
+    this.cooldownMs = opts.cooldownMs ?? 60_000;
+    this.now = opts.now ?? Date.now;
+    this.run = opts.run ?? triggerRun;
+  }
+
+  status(): ScanStatus {
+    return { ...this.state, orbits: [...this.state.orbits] };
+  }
+
+  /** Validates and starts a scan in the background. Never waits for the investigations: they take
+   *  minutes, so the caller polls status() instead. */
+  request(orbits?: string[]): ScanRequestResult {
+    const wanted = orbits && orbits.length > 0 ? orbits : [...this.targets.keys()];
+    const unknown = wanted.filter((o) => !this.targets.has(o));
+    if (unknown.length > 0) {
+      return { accepted: false, reason: 'unknown-orbit', message: `Unknown orbit: ${unknown.join(', ')}.` };
+    }
+    if (this.state.running) {
+      return { accepted: false, reason: 'busy', message: 'A scan is already running.' };
+    }
+    const sinceLast = this.state.finishedAt ? this.now() - Date.parse(this.state.finishedAt) : Infinity;
+    if (sinceLast < this.cooldownMs) {
+      const wait = Math.ceil((this.cooldownMs - sinceLast) / 1000);
+      return { accepted: false, reason: 'cooldown', message: `Please wait ${wait}s before scanning again.` };
+    }
+    if (this.dailyBudget?.exhausted()) {
+      return {
+        accepted: false, reason: 'daily-cap',
+        message: 'The daily spend cap has been reached. Scans resume at 00:00 UTC.',
+      };
+    }
+
+    this.state = { running: true, orbits: wanted, startedAt: new Date(this.now()).toISOString(), finishedAt: null };
+    const forced = this.inputGate?.forced();
+    void Promise.allSettled(wanted.map((o) => this.run({ ...this.targets.get(o)!, inputGate: forced })))
+      .then((outcomes) => {
+        const failed = outcomes.find((o) => o.status === 'rejected') as PromiseRejectedResult | undefined;
+        if (failed) console.error('[scan] a scan run failed:', failed.reason);
+        this.state = {
+          ...this.state,
+          running: false,
+          finishedAt: new Date(this.now()).toISOString(),
+          ...(failed ? { error: 'A scan run failed; see the orchestrator log.' } : {}),
+        };
+      });
+    return { accepted: true, orbits: wanted };
+  }
+}

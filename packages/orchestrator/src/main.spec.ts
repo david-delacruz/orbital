@@ -447,3 +447,66 @@ describe('exitIfAllOrbitsFailed', () => {
     expect(processExitSpy).not.toHaveBeenCalled();
   });
 });
+
+// ---------------------------------------------------------------------------
+// The scan endpoints share the internal listener (same pod, reached by the server container over
+// localhost). They only ever start a scan through ScanService, which owns the cost guards.
+// ---------------------------------------------------------------------------
+describe('createInternalAuditListener scan routes', () => {
+  let servers: Server[] = [];
+  afterEach(async () => {
+    await Promise.all(servers.map((s) => new Promise<void>((resolve) => s.close(() => resolve()))));
+    servers = [];
+  });
+
+  async function start(scan?: { status: () => unknown; request: (o?: string[]) => unknown }): Promise<string> {
+    const server = createInternalAuditListener({ append: vi.fn() } as never, scan as never);
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    return `http://localhost:${(server.address() as AddressInfo).port}`;
+  }
+
+  const post = (base: string, body: unknown) =>
+    fetch(`${base}/internal/scan`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+  test('GET returns the scan status', async () => {
+    const base = await start({ status: () => ({ running: true, orbits: ['network'], startedAt: 't', finishedAt: null }), request: vi.fn() });
+    const res = await fetch(`${base}/internal/scan`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ running: true });
+  });
+
+  test('POST starts a scan and answers 202 with the orbits', async () => {
+    const request = vi.fn(() => ({ accepted: true, orbits: ['network'] }));
+    const base = await start({ status: vi.fn(), request });
+    const res = await post(base, { orbits: ['network'] });
+    expect(res.status).toBe(202);
+    expect(request).toHaveBeenCalledWith(['network']);
+  });
+
+  test.each([
+    ['busy', 409],
+    ['cooldown', 429],
+    ['daily-cap', 429],
+    ['unknown-orbit', 400],
+  ])('maps a refusal for %s to HTTP %i', async (reason, status) => {
+    const base = await start({ status: vi.fn(), request: () => ({ accepted: false, reason, message: 'm' }) });
+    const res = await post(base, {});
+    expect(res.status).toBe(status);
+    expect(await res.json()).toMatchObject({ reason });
+  });
+
+  test('rejects a malformed orbits list before it reaches the scan service', async () => {
+    const request = vi.fn();
+    const base = await start({ status: vi.fn(), request });
+    expect((await post(base, { orbits: 'network' })).status).toBe(400);
+    expect((await post(base, { orbits: [1, 2] })).status).toBe(400);
+    expect((await post(base, { orbits: Array(50).fill('network') })).status).toBe(400);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  test('without a scan service the route does not exist', async () => {
+    const base = await start(undefined);
+    expect((await fetch(`${base}/internal/scan`)).status).toBe(404);
+  });
+});

@@ -4,6 +4,7 @@ import { fetchVerdicts, fetchMeta, type ClusterMeta } from '../api-client.js';
 import { formatRelativeTime } from '../format-relative-time.js';
 import { groupVerdicts, type VerdictGroup } from '../verdict-groups.js';
 import { VerifyBlock } from '../components/VerifyBlock.js';
+import { ScanButton } from '../components/ScanButton.js';
 import { SideNav, NavTabs, type View } from '../components/SideNav.js';
 import './orbital-view.css';
 
@@ -400,6 +401,7 @@ export function OrbitalView({
       {renderStatusIndicator()}
       <NavTabs active="overview" onNavigate={onNavigate} />
       <div className="ov-topbar__spacer" />
+      {loadStatus === 'ready' && <ScanButton label="Scan all" />}
       {loadStatus === 'ready' && (
         <div className="ov-topbar__counters mono">
           <span className="ov-topbar__verdict-count">{openGroups.length}</span>{' '}

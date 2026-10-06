@@ -3,6 +3,7 @@ import type { Verdict } from '@orbital/core';
 import { buildVerification } from '../verification-steps.js';
 import { fetchLiveCheck, type LiveCheckResult, type LiveCheck } from '../api-client.js';
 import { formatRelativeTime } from '../format-relative-time.js';
+import { ScanButton } from './ScanButton.js';
 import './verify-block.css';
 
 function CommandLine({ command }: { command: string }) {
@@ -67,10 +68,17 @@ function LiveResults({ result }: { result: LiveCheckResult }) {
 
 /** "How to verify this": the exact read-only commands that show whether the verdict is true, what
  *  the agent looked at, and a warning where the agent's own evidence cannot back the claim. */
+/** Orbits a scan can target. A verdict whose first timeline entry is the Orchestrator is a failure
+ *  record, not something an orbit found, so it has nothing to re-scan. */
+const SCANNABLE_ORBITS = new Set(['workloads', 'network', 'identity', 'posture']);
+
 export function VerifyBlock({ verdict }: { verdict: Verdict }) {
   const { checks, warnings, suggested, agentPath } = buildVerification(verdict);
   const shownSuggested = suggested.filter((s) => !checks.some((c) => c.commands.includes(s)));
   const [live, setLive] = useState<{ status: 'idle' | 'running' | 'failed'; result?: LiveCheckResult }>({ status: 'idle' });
+
+  const orbit = verdict.timeline[0]?.orbit;
+  const scannable = orbit !== undefined && SCANNABLE_ORBITS.has(orbit.toLowerCase());
 
   const recheck = async () => {
     setLive((prev) => ({ ...prev, status: 'running' }));
@@ -95,6 +103,12 @@ export function VerifyBlock({ verdict }: { verdict: Verdict }) {
         Run these yourself, or re-check now: Orbital re-reads each item live (read-only, no model involved) and shows
         what changed since the agent looked.
       </p>
+
+      {scannable ? (
+        <p className="verify-block__hint">
+          To have Orbital look again with the model, for example after a fix: <ScanButton orbits={[orbit.toLowerCase()]} label={`Re-scan ${orbit}`} />
+        </p>
+      ) : null}
 
       {live.status === 'failed' ? (
         <p role="alert" className="verify-block__warning">

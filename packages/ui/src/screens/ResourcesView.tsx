@@ -5,12 +5,22 @@ import { formatRelativeTime } from '../format-relative-time.js';
 import { indexResourceIssues, resourceKey } from '../resource-issues.js';
 import { severityRank, type VerdictGroup } from '../verdict-groups.js';
 import { SideNav, NavTabs, type View } from '../components/SideNav.js';
+import { ScanButton } from '../components/ScanButton.js';
 import './resources-view.css';
 
 type Tab = 'pods' | 'deployments' | 'services' | 'jobs';
 type Load = 'loading' | 'ready' | 'error';
 
 const REFRESH_MS = 30_000;
+
+/** Which orbit looks at each kind of resource. A scan re-runs that orbit's investigations over the
+ *  whole namespace (an investigation is not scoped to one pod), so the label names the orbit.
+ *  Scheduled jobs are history, not something an orbit checks, so they have no scan. */
+const SCAN_AREA: Partial<Record<Tab, { orbit: string; label: string }>> = {
+  pods: { orbit: 'workloads', label: 'Scan workloads' },
+  deployments: { orbit: 'workloads', label: 'Scan workloads' },
+  services: { orbit: 'network', label: 'Scan network' },
+};
 
 /** Worst issue first; the badge opens that issue's newest report. */
 function IssueBadge({ groups, onSelect }: { groups: VerdictGroup[] | undefined; onSelect: (id: string) => void }) {
@@ -124,6 +134,7 @@ export function ResourcesView({
           live from the cluster · {formatRelativeTime(inventory.fetchedAt)}
         </span>
       ) : null}
+      <ScanButton label="Scan all" onDone={() => void refresh()} />
       <button type="button" className="ov-btn" onClick={() => void refresh()}>
         Refresh
       </button>
@@ -238,6 +249,9 @@ export function ResourcesView({
           <input type="checkbox" checked={problemsOnly} onChange={(e) => setProblemsOnly(e.target.checked)} />
           {tab === 'services' ? 'Exposed only' : tab === 'jobs' ? 'Failed only' : 'Needs attention only'}
         </label>
+        {SCAN_AREA[tab] ? (
+          <ScanButton orbits={[SCAN_AREA[tab]!.orbit]} label={SCAN_AREA[tab]!.label} onDone={() => void refresh()} />
+        ) : null}
         {tab === 'pods' && completedRuns.length > 0 ? (
           <label className="rv-check">
             <input type="checkbox" checked={showCompleted} onChange={(e) => setShowCompleted(e.target.checked)} />

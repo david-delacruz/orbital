@@ -7,7 +7,7 @@ image:
   pullPolicy: IfNotPresent
 
 orchestrator:
-  scheduleIntervalMs: 60000
+  scheduleIntervalMs: 3600000  # hourly; each tick calls the model, and unchanged input is skipped anyway
   maxUsdPerRun: 5
   # Hard ceiling on estimated model spend per UTC day, shared by all orbits (0 = no cap). The
   # estimate prices triage at the verdict model's rate, so it errs high. When reached, investigations

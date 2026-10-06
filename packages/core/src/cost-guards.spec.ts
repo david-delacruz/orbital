@@ -88,6 +88,28 @@ describe('InputGate', () => {
     expect(gate.unchanged('a', data)).toBe(true);
   });
 
+  test('forced(): a manual scan always calls the model, yet still moves the baseline so the next tick does not repeat it', () => {
+    const gate = new InputGate({ maxAgeMs: 6 * HOUR, now });
+    gate.unchanged('k', data);
+    gate.commit('k');
+    expect(gate.unchanged('k', data)).toBe(true);
+
+    const forced = gate.forced();
+    expect(forced.unchanged('k', data)).toBe(false); // would have been skipped
+    forced.commit('k');
+
+    clock += 15 * 60_000;
+    expect(gate.unchanged('k', data)).toBe(true); // the scan counts as the latest handled input
+  });
+
+  test('forced(): a failed manual scan does not poison the baseline either', () => {
+    const gate = new InputGate({ maxAgeMs: 6 * HOUR, now });
+    const forced = gate.forced();
+    forced.unchanged('k', data);
+    forced.discard('k');
+    expect(gate.unchanged('k', data)).toBe(false);
+  });
+
   test('maxAge 0 turns the gate off entirely', () => {
     const gate = new InputGate({ maxAgeMs: 0, now });
     gate.unchanged('k', data);

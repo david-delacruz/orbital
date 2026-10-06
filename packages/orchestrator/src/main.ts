@@ -28,6 +28,7 @@ import {
 // spy actually observed by the code below -- re-export bindings through a barrel file are not
 // reliably interceptable the same way (see scheduler.spec.ts for the same direct-import pattern).
 import { triggerRun, type RunConfig } from './run.js';
+import { ScanService } from './scan.js';
 import { startScheduler, type SchedulerHandle } from './scheduler.js';
 import {
   loadPolicyArtifact, loadNetworkPolicyArtifact, loadIdentityPolicyArtifact, loadPosturePolicyArtifact,
@@ -125,6 +126,44 @@ function sendInternalListenerJson(res: ServerResponse, status: number, body: unk
   res.end(JSON.stringify(body));
 }
 
+const SCAN_REFUSAL_STATUS = { busy: 409, cooldown: 429, 'daily-cap': 429, 'unknown-orbit': 400 } as const;
+
+/** GET /internal/scan -> status; POST /internal/scan {orbits?: string[]} -> start a scan. Called by
+ *  the server container over localhost (same pod). Validates the body shape here; the scan
+ *  service owns every policy decision (busy, cooldown, daily cap, unknown orbit). */
+async function handleScanRoute(
+  scan: Pick<ScanService, 'status' | 'request'>,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  if (req.method === 'GET') {
+    sendInternalListenerJson(res, 200, scan.status());
+    return;
+  }
+  if (req.method !== 'POST') {
+    sendInternalListenerJson(res, 405, { error: 'method_not_allowed' });
+    return;
+  }
+  let orbits: string[] | undefined;
+  try {
+    const body = (await readJsonBody(req)) as { orbits?: unknown };
+    if (body.orbits !== undefined) {
+      const ok = Array.isArray(body.orbits) && body.orbits.length <= 8 && body.orbits.every((o) => typeof o === 'string' && o.length <= 32);
+      if (!ok) {
+        sendInternalListenerJson(res, 400, { error: 'invalid_orbits' });
+        return;
+      }
+      orbits = body.orbits as string[];
+    }
+  } catch {
+    sendInternalListenerJson(res, 400, { error: 'bad_request' });
+    return;
+  }
+  const result = scan.request(orbits);
+  if (result.accepted) sendInternalListenerJson(res, 202, result);
+  else sendInternalListenerJson(res, SCAN_REFUSAL_STATUS[result.reason], result);
+}
+
 /**
  * `remediation-executor` runs as a second Pod and cannot share this orchestrator Pod's local
  * `emptyDir` evidence log, so it calls back into this narrow, NetworkPolicy-scoped internal
@@ -135,8 +174,15 @@ function sendInternalListenerJson(res: ServerResponse, status: number, body: unk
  * Extracted as its own exported function so this validation has a direct unit test (main()'s own
  * body stays untestable in isolation, per this file's existing header caveat).
  */
-export function createInternalAuditListener(store: AuditAppender): Server {
+export function createInternalAuditListener(
+  store: AuditAppender,
+  scan?: Pick<ScanService, 'status' | 'request'>,
+): Server {
   return createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    if (scan && req.url === '/internal/scan') {
+      await handleScanRoute(scan, req, res);
+      return;
+    }
     if (req.method !== 'POST' || req.url !== '/internal/audit-events') {
       sendInternalListenerJson(res, 404, { error: 'not_found' });
       return;
@@ -179,7 +225,15 @@ async function main(): Promise<void> {
 
   const store = new JsonlAuditStore(process.env.ORBITAL_AUDIT_LOG_PATH ?? '/data/evidence.jsonl');
   const internalAuditPort = optionalNumericEnv('ORBITAL_INTERNAL_AUDIT_PORT', 9091);
-  const internalAuditListener = createInternalAuditListener(store);
+  // The scan service needs the per-orbit run configs, which are built further down; the listener
+  // starts first, so it talks to the service through this holder until it exists.
+  const scanHolder: { service?: ScanService } = {};
+  const internalAuditListener = createInternalAuditListener(store, {
+    status: () => scanHolder.service?.status() ?? { running: false, orbits: [], startedAt: null, finishedAt: null },
+    request: (orbits) =>
+      scanHolder.service?.request(orbits) ??
+      { accepted: false as const, reason: 'busy' as const, message: 'Orbital is still starting up.' },
+  });
   internalAuditListener.listen(internalAuditPort, () => {
     console.log(`[orchestrator] internal audit-append listener on port ${internalAuditPort}`);
   });
@@ -234,6 +288,18 @@ async function main(): Promise<void> {
     registry: buildPostureRegistry(),
     orbit: { ...POSTURE_ORBIT, runInvestigation: runPostureInvestigation },
   };
+
+  scanHolder.service = new ScanService({
+    targets: [
+      { orbit: 'workloads', config: workloadsRunConfig },
+      { orbit: 'network', config: networkRunConfig },
+      { orbit: 'identity', config: identityRunConfig },
+      { orbit: 'posture', config: postureRunConfig },
+    ],
+    inputGate,
+    dailyBudget,
+    cooldownMs: optionalNumericEnv('ORBITAL_SCAN_COOLDOWN_MS', 60_000),
+  });
 
   const intervalMs = optionalNumericEnv('ORBITAL_SCHEDULE_INTERVAL_MS', 60_000);
   const retentionMaxAgeDays = optionalNumericEnv('ORBITAL_RETENTION_MAX_AGE_DAYS', 0);

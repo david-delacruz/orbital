@@ -175,4 +175,28 @@ describe('ResourcesView', () => {
       expect(screen.getByText('Nothing matches.')).toBeDefined();
     });
   });
+
+  describe('scan buttons', () => {
+    test('the toolbar offers a scan of the orbit that covers the tab you are on', async () => {
+      render(<ResourcesView onSelectVerdict={() => {}} />);
+      await screen.findByText('ns/apps');
+      expect(screen.getByRole('button', { name: 'Scan workloads' })).toBeDefined();
+
+      fireEvent.click(screen.getByRole('tab', { name: /Services/ }));
+      expect(screen.getByRole('button', { name: 'Scan network' })).toBeDefined();
+      expect(screen.queryByRole('button', { name: 'Scan workloads' })).toBeNull();
+    });
+
+    test('there is always a Scan all in the header', async () => {
+      render(<ResourcesView onSelectVerdict={() => {}} />);
+      await screen.findByText('ns/apps');
+      expect(screen.getByRole('button', { name: 'Scan all' })).toBeDefined();
+    });
+
+    test('scheduled jobs have no scan, since they are history rather than something an orbit checks', async () => {
+      render(<ResourcesView onSelectVerdict={() => {}} />);
+      fireEvent.click(await screen.findByRole('tab', { name: /Scheduled jobs/ }));
+      expect(screen.queryByRole('button', { name: /^Scan (workloads|network)/ })).toBeNull();
+    });
+  });
 });

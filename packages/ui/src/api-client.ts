@@ -105,6 +105,44 @@ export async function fetchLiveCheck(id: string): Promise<LiveCheckResult | unde
   }
 }
 
+export interface ScanStatus {
+  running: boolean;
+  orbits: string[];
+  startedAt: string | null;
+  finishedAt: string | null;
+  error?: string;
+}
+
+/** Starts an on-demand scan of the given orbits (all when omitted): packages/server POST /api/scan.
+ *  Never throws. A refusal (one already running, cooldown, daily spend cap) comes back as a
+ *  message meant for a person; a transport failure gets a generic one. */
+export async function requestScan(orbits?: string[]): Promise<{ ok: true; orbits: string[] } | { ok: false; message: string }> {
+  try {
+    const res = await fetch('/api/scan', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(orbits ? { orbits } : {}),
+    });
+    const body = (await res.json().catch(() => ({}))) as { orbits?: string[]; message?: string };
+    if (res.status === 202) return { ok: true, orbits: body.orbits ?? [] };
+    if (typeof body.message === 'string') return { ok: false, message: body.message };
+    return { ok: false, message: 'Could not start a scan: the Orbital orchestrator is not reachable.' };
+  } catch {
+    return { ok: false, message: 'Could not start a scan: the Orbital server is not reachable.' };
+  }
+}
+
+/** Progress of the current or last scan (packages/server GET /api/scan); undefined if unreachable. */
+export async function fetchScanStatus(): Promise<ScanStatus | undefined> {
+  try {
+    const res = await fetch('/api/scan');
+    if (!res.ok) return undefined;
+    return (await res.json()) as ScanStatus;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function fetchVerdictById(id: string): Promise<Verdict | undefined> {
   const res = await fetch(`/api/verdicts/${id}`);
   if (!res.ok) return undefined;

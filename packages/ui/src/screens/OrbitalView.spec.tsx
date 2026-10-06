@@ -793,4 +793,11 @@ describe('OrbitalView cluster header, grouping and filters', () => {
     await screen.findByText(/Shield active/);
     expect(screen.queryByText(/Orbital is not investigating/)).toBeNull();
   });
+
+  test('the header offers Scan all once the view has loaded', async () => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    expect(await screen.findByRole('button', { name: 'Scan all' })).toBeDefined();
+  });
 });
