@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import type { Verdict, Severity } from '@orbital/core';
 import { fetchVerdicts, fetchMeta, type ClusterMeta } from '../api-client.js';
 import { formatRelativeTime } from '../format-relative-time.js';
+import { groupVerdicts, type VerdictGroup } from '../verdict-groups.js';
 import './orbital-view.css';
 
 interface OrbitStatus {
@@ -94,36 +95,23 @@ const INITIAL_ORBIT_STATUSES: Record<string, OrbitStatus> = Object.fromEntries(
 type LoadStatus = 'loading' | 'ready' | 'error';
 type SeverityFilter = 'all' | 'high' | 'medium';
 
-function countBySeverity(verdicts: Verdict[]): Array<[string, number]> {
+/** Counts distinct issues (not raw reports) per severity, worst first. */
+function countBySeverity(groups: VerdictGroup[]): Array<[string, number]> {
   const counts = new Map<string, number>();
-  for (const v of verdicts) counts.set(v.severity, (counts.get(v.severity) ?? 0) + 1);
-  return [...counts.entries()];
+  for (const g of groups) counts.set(g.severity, (counts.get(g.severity) ?? 0) + 1);
+  const order: Severity[] = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
+  return order.filter((s) => counts.has(s)).map((s) => [s, counts.get(s)!]);
 }
 
-function matchesSeverityFilter(v: Verdict, filter: SeverityFilter): boolean {
+function matchesSeverityFilter(severity: Severity, filter: SeverityFilter): boolean {
   if (filter === 'all') return true;
   // CRITICAL belongs under High: otherwise the most severe verdicts vanish from every filter but All.
-  if (filter === 'high') return v.severity === 'HIGH' || v.severity === 'CRITICAL';
-  return v.severity === 'MEDIUM';
+  if (filter === 'high') return severity === 'HIGH' || severity === 'CRITICAL';
+  return severity === 'MEDIUM';
 }
 
-/** The orchestrator re-issues the same finding every scheduling tick, so the raw list is mostly
- *  repeats. Group by normalised title; each group is represented by its newest verdict. */
-interface VerdictGroup {
-  latest: Verdict;
-  count: number;
-}
-
-function groupVerdicts(verdicts: Verdict[]): VerdictGroup[] {
-  const sorted = [...verdicts].sort((a, b) => (a.issuedAt < b.issuedAt ? 1 : a.issuedAt > b.issuedAt ? -1 : 0));
-  const groups = new Map<string, VerdictGroup>();
-  for (const v of sorted) {
-    const key = v.title.trim().toLowerCase();
-    const existing = groups.get(key);
-    if (existing) existing.count += 1;
-    else groups.set(key, { latest: v, count: 1 });
-  }
-  return [...groups.values()];
+function reportsLabel(count: number): string {
+  return count === 1 ? '1 report' : count + ' reports';
 }
 
 const GROUPS_PAGE_SIZE = 15;
@@ -142,6 +130,88 @@ const orbitIcon = (
     <circle cx="20.4" cy="8.3" r="1.3" fill="#8fd3ff" stroke="none" />
   </svg>
 );
+
+function SeverityBadge({ severity }: { severity: Severity }) {
+  return (
+    <span className="verdict-card__severity-badge mono" data-severity={severity.toLowerCase()}>
+      {severity}
+    </span>
+  );
+}
+
+/** What the issue is about, as chips: which orbit found it and where it lives. Only fields the
+ *  verdict actually carries are shown -- nothing is inferred from the title. The pod chip is
+ *  dropped once reports are folded together: the representative's pod would read as if the whole
+ *  group were about that one pod. */
+function AssetChips({ group }: { group: VerdictGroup }) {
+  const asset = group.latest.affectedAsset;
+  return (
+    <span className="verdict-card__chips">
+      <span className="verdict-card__chip mono">{group.orbit}</span>
+      {asset.namespace ? <span className="verdict-card__chip mono">ns/{asset.namespace}</span> : null}
+      {asset.pod && group.count === 1 ? <span className="verdict-card__chip mono">{asset.pod}</span> : null}
+    </span>
+  );
+}
+
+function CopyIdButton({ id }: { id: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      className="verdict-card__id-btn mono"
+      aria-label={`Copy verdict ID ${id}`}
+      title={id}
+      onClick={(e) => {
+        e.stopPropagation();
+        void navigator.clipboard?.writeText(id).then(
+          () => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          },
+          () => undefined,
+        );
+      }}
+    >
+      {copied ? 'Copied' : 'Copy ID'}
+    </button>
+  );
+}
+
+/** Repeats are folded into one card, so the folded reports stay one click away. */
+function ReportList({ group, onSelect }: { group: VerdictGroup; onSelect: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  if (group.count < 2) return null;
+  return (
+    <div className="verdict-card__reports">
+      <button
+        type="button"
+        className="verdict-card__reports-toggle mono"
+        aria-expanded={open}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((o) => !o);
+        }}
+      >
+        {reportsLabel(group.count)} · {open ? 'hide' : 'show'}
+      </button>
+      {open ? (
+        <ul className="verdict-card__reports-list">
+          {group.members.map((m) => (
+            <li key={m.id}>
+              <button type="button" className="verdict-card__report-link" onClick={() => onSelect(m.id)}>
+                <span className="verdict-card__report-title">{m.title}</span>
+                <span className="verdict-card__report-meta mono">
+                  {m.severity} · {formatRelativeTime(m.issuedAt)}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
 
 export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string) => void }) {
   const [verdicts, setVerdicts] = useState<Verdict[]>([]);
@@ -286,6 +356,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
   }
 
   const openVerdicts = verdicts.filter((v) => OPEN_VERDICT_STATUSES.has(v.status));
+  const openGroups = groupVerdicts(openVerdicts);
   const hasFinding = Object.values(orbitStatuses).some((s) => s.status === 'has-finding');
 
   const nodeLabel = meta.nodes ? meta.nodes + (meta.nodes === 1 ? ' node' : ' nodes') : undefined;
@@ -312,7 +383,9 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
       <div className="ov-topbar__spacer" />
       {loadStatus === 'ready' && (
         <div className="ov-topbar__counters mono">
-          <span className="ov-topbar__verdict-count">{openVerdicts.length}</span> open verdicts
+          <span className="ov-topbar__verdict-count">{openGroups.length}</span>{' '}
+          open {openGroups.length === 1 ? 'issue' : 'issues'}
+          <span className="ov-topbar__report-count"> · {reportsLabel(openVerdicts.length)}</span>
         </div>
       )}
       <div className="ov-topbar__nav-icons">
@@ -472,8 +545,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
     );
   }
 
-  const filteredOpenVerdicts = openVerdicts.filter((v) => matchesSeverityFilter(v, severityFilter));
-  const groups = groupVerdicts(filteredOpenVerdicts);
+  const groups = openGroups.filter((g) => matchesSeverityFilter(g.severity, severityFilter));
   const [expandedGroup, ...collapsedGroups] = groups;
   const expandedVerdict = expandedGroup?.latest;
   const shownCollapsedGroups = collapsedGroups.slice(0, visibleGroups);
@@ -488,7 +560,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
   /** The first open verdict whose timeline touches the given orbit -- each live orbit node
    *  navigates only to a verdict that actually concerns it, scoped per node. */
   function clickableVerdictFor(orbitName: string): Verdict | undefined {
-    return filteredOpenVerdicts.find((v) => v.timeline.some((t) => t.orbit === orbitName));
+    return groups.find((g) => g.members.some((v) => v.timeline.some((t) => t.orbit === orbitName)))?.latest;
   }
 
   return (
@@ -649,7 +721,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
                   Orchestrator
                 </text>
                 <text x="36" y="35" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="10" fill="#7f8ba0">
-                  correlating {openVerdicts.length} finding{openVerdicts.length === 1 ? '' : 's'}
+                  correlating {openGroups.length} issue{openGroups.length === 1 ? '' : 's'}
                 </text>
               </g>
             ) : (
@@ -687,7 +759,7 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
             <div className="verdicts-panel">
               <div className="ov-rail__header">
                 <span className="ov-rail__title">VERDICTS</span>
-                {countBySeverity(openVerdicts).map(([severity, count]) => (
+                {countBySeverity(openGroups).map(([severity, count]) => (
                   <span key={severity} className={`ov-pill mono ov-pill--${severityAccent(severity as Severity)}`}>
                     {count} {severity.toLowerCase()}
                   </span>
@@ -707,25 +779,25 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
               </div>
 
               <div className="verdicts-panel__list">
-                {filteredOpenVerdicts.length === 0 && (
+                {groups.length === 0 && (
                   <p className="ov-rail__no-filter-matches">No {severityFilter} findings right now.</p>
                 )}
                 {expandedVerdict && (
                   <article className="verdict-card verdict-card--expanded rise">
                     <div className="verdict-card__meta-row">
-                      <span className="verdict-card__severity-dot blink" data-severity={expandedVerdict.severity.toLowerCase()} />
-                      <span className="verdict-card__severity mono" data-severity={expandedVerdict.severity.toLowerCase()}>
-                        {expandedVerdict.severity} · confidence {expandedVerdict.confidence}
-                      </span>
-                      <span className="verdict-card__issued-at mono">
-                        {formatRelativeTime(expandedVerdict.issuedAt)}
-                        {expandedGroup && expandedGroup.count > 1 ? ' · ×' + expandedGroup.count : ''}
-                      </span>
+                      <SeverityBadge severity={expandedGroup.severity} />
+                      <span className="verdict-card__confidence mono">confidence {expandedVerdict.confidence}</span>
+                      <span className="verdict-card__issued-at mono">{formatRelativeTime(expandedVerdict.issuedAt)}</span>
                     </div>
-                    <div className="verdict-card__title">{expandedVerdict.title}</div>
-                    <div className="verdict-card__id mono" title={expandedVerdict.id}>
-                      {expandedVerdict.id}
+                    <div className="verdict-card__title">{expandedGroup.headline}</div>
+                    {expandedGroup.hasFamily ? (
+                      <div className="verdict-card__subtitle">{expandedVerdict.title}</div>
+                    ) : null}
+                    <div className="verdict-card__source-row">
+                      <AssetChips group={expandedGroup} />
+                      <CopyIdButton id={expandedVerdict.id} />
                     </div>
+                    <ReportList group={expandedGroup} onSelect={onSelectVerdict} />
 
                     <div className="verdict-card__section-label">TIMELINE</div>
                     <div className="verdict-card__timeline">
@@ -781,29 +853,23 @@ export function OrbitalView({ onSelectVerdict }: { onSelectVerdict: (id: string)
                   </article>
                 )}
 
-                {shownCollapsedGroups.map(({ latest: v, count }) => (
-                  <button
-                    key={v.id}
-                    className="verdict-card verdict-card--collapsed"
-                    onClick={() => onSelectVerdict(v.id)}
-                  >
-                    <span className="verdict-card__severity-dot" data-severity={v.severity.toLowerCase()} />
-                    <span className="verdict-card__collapsed-body">
-                      <span className="verdict-card__title">{v.title}</span>
-                      <span className="verdict-card__collapsed-meta mono">
-                        {v.id} · {v.timeline[0]?.orbit ?? 'Unknown orbit'} · {v.severity} ·{' '}
-                        {formatRelativeTime(v.issuedAt)}
+                {shownCollapsedGroups.map((group) => (
+                  <div key={group.key} className="verdict-card verdict-card--collapsed">
+                    <button
+                      type="button"
+                      className="verdict-card__collapsed-main"
+                      onClick={() => onSelectVerdict(group.latest.id)}
+                    >
+                      <span className="verdict-card__meta-row">
+                        <SeverityBadge severity={group.severity} />
+                        <span className="verdict-card__issued-at mono">{formatRelativeTime(group.latest.issuedAt)}</span>
                       </span>
-                    </span>
-                    {count > 1 ? (
-                      <span
-                        className="ov-badge ov-badge--outline mono verdict-card__repeat"
-                        title={count + ' similar verdicts; the newest is shown'}
-                      >
-                        {'×' + count}
-                      </span>
-                    ) : null}
-                  </button>
+                      <span className="verdict-card__title">{group.headline}</span>
+                      {group.hasFamily ? <span className="verdict-card__subtitle">{group.latest.title}</span> : null}
+                      <AssetChips group={group} />
+                    </button>
+                    <ReportList group={group} onSelect={onSelectVerdict} />
+                  </div>
                 ))}
                 {hiddenGroupCount > 0 ? (
                   <button className="ov-btn verdict-card__more" onClick={() => setVisibleGroups((n) => n + GROUPS_PAGE_SIZE)}>

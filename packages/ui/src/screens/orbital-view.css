@@ -443,8 +443,11 @@
 
 .verdict-card--collapsed {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 0;
+  cursor: default;
 }
 
 .verdict-card__meta-row {
@@ -677,7 +680,7 @@
 
 .verdict-card--collapsed .verdict-card__title {
   display: -webkit-box;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -813,4 +816,193 @@
     padding-left: 16px;
     padding-right: 16px;
   }
+}
+
+/* ---------------------------------------------------------------------------
+ * Verdict card: scannable headline, severity badge, resource chips, folded reports
+ * ------------------------------------------------------------------------ */
+
+.verdict-card--collapsed .verdict-card__title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ob-text-primary);
+}
+
+.verdict-card__collapsed-main {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 12px 16px 4px;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 8px;
+}
+
+.verdict-card--collapsed:hover {
+  border-color: var(--ob-border-stronger);
+}
+
+.verdict-card__collapsed-main:focus-visible,
+.verdict-card__reports-toggle:focus-visible,
+.verdict-card__id-btn:focus-visible,
+.verdict-card__report-link:focus-visible {
+  outline: 2px solid var(--ob-accent-blue);
+  outline-offset: 2px;
+}
+
+.verdict-card--collapsed > .verdict-card__reports {
+  padding: 0 16px 10px;
+}
+
+.verdict-card--collapsed .verdict-card__meta-row {
+  width: 100%;
+}
+
+.verdict-card__severity-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  line-height: 1.5;
+  color: var(--ob-accent-blue);
+  background: rgba(143, 211, 255, 0.1);
+  border: 1px solid rgba(143, 211, 255, 0.35);
+}
+
+.verdict-card__severity-badge[data-severity='critical'] {
+  color: #fff1ea;
+  background: rgba(255, 138, 91, 0.32);
+  border-color: var(--ob-accent-orange);
+}
+
+.verdict-card__severity-badge[data-severity='high'] {
+  color: #ffb072;
+  background: rgba(255, 138, 91, 0.14);
+  border-color: rgba(255, 138, 91, 0.55);
+}
+
+.verdict-card__severity-badge[data-severity='medium'] {
+  color: var(--ob-accent-amber);
+  background: rgba(232, 201, 106, 0.1);
+  border-color: rgba(232, 201, 106, 0.4);
+}
+
+.verdict-card__confidence {
+  font-size: 11.5px;
+  color: var(--ob-text-muted);
+}
+
+.verdict-card__subtitle {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--ob-text-secondary-alt);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.verdict-card--expanded .verdict-card__subtitle {
+  -webkit-line-clamp: unset;
+  display: block;
+}
+
+.verdict-card__source-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.verdict-card__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.verdict-card__chip {
+  max-width: 100%;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: var(--ob-text-secondary-alt);
+  background: var(--ob-surface-3);
+  border: 1px solid var(--ob-border-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.verdict-card__id-btn,
+.verdict-card__reports-toggle {
+  padding: 2px 6px;
+  font-size: 10.5px;
+  color: var(--ob-text-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.verdict-card__id-btn:hover,
+.verdict-card__reports-toggle:hover {
+  color: var(--ob-accent-blue-hover);
+}
+
+.verdict-card__reports-toggle {
+  padding-left: 0;
+  color: var(--ob-accent-blue);
+}
+
+.verdict-card__reports-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-left: 1px solid var(--ob-border-strong);
+}
+
+.verdict-card__report-link {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  padding: 5px 10px;
+  text-align: left;
+  font-family: inherit;
+  color: var(--ob-text-body);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.verdict-card__report-link:hover {
+  background: var(--ob-surface-2);
+}
+
+.verdict-card__report-title {
+  font-size: 12px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.verdict-card__report-meta {
+  font-size: 10.5px;
+  color: var(--ob-text-muted);
+}
+
+.ov-topbar__report-count {
+  color: var(--ob-text-muted);
 }

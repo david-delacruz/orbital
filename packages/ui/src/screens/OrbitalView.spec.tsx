@@ -638,7 +638,7 @@ describe('OrbitalView cluster header, grouping and filters', () => {
 
     const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
 
-    await waitFor(() => expect(screen.getByText(/0 open verdicts|open verdicts/)).toBeDefined());
+    await waitFor(() => expect(screen.getByText(/open issues/)).toBeDefined());
     expect(container.querySelector('.ov-topbar__cluster')).toBeNull();
     expect(screen.queryByText(/prod-eu-west/)).toBeNull();
   });
@@ -655,8 +655,10 @@ describe('OrbitalView cluster header, grouping and filters', () => {
 
     await waitFor(() => expect(screen.getByText('Another finding')).toBeDefined());
     expect(screen.getAllByText('Repeated finding')).toHaveLength(1);
-    expect(screen.getByText('VRD-R4', { exact: false })).toBeDefined();
-    expect(screen.getByText('· ×4', { exact: false })).toBeDefined();
+    expect(screen.getByRole('button', { name: /4 reports/ })).toBeDefined();
+    // Header counts distinct issues, not raw reports.
+    expect(screen.getByText(/2/, { selector: '.ov-topbar__verdict-count' })).toBeDefined();
+    expect(screen.getByText(/5 reports/)).toBeDefined();
   });
 
   test('filter chips expose their state and High includes CRITICAL verdicts', async () => {
@@ -674,5 +676,69 @@ describe('OrbitalView cluster header, grouping and filters', () => {
     expect(high.getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByText('Critical thing')).toBeDefined();
     expect(screen.queryByText('Medium thing')).toBeNull();
+  });
+  test('leads with the worst issue, shows a family headline with the specific title beneath it', async () => {
+    const older = makeVerdict({
+      id: 'VRD-X-2026-10-04T20:58:19.239Z-0c5eba5d',
+      status: 'Open',
+      severity: 'CRITICAL',
+      title: 'Critical: finance-web Pod Exposing Sensitive Config Files',
+      issuedAt: '2026-10-04T01:00:00.000Z',
+    });
+    const newer = makeVerdict({
+      id: 'VRD-P',
+      status: 'Open',
+      severity: 'MEDIUM',
+      title: 'Transient readiness probe failure on pulse-api during startup',
+      issuedAt: '2026-10-04T23:00:00.000Z',
+      affectedAsset: { namespace: 'apps', pod: 'pulse-api-1' },
+    });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([newer, older]);
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+
+    const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await screen.findByText('Critical: finance-web Pod Exposing Sensitive Config Files');
+    // The older CRITICAL issue is the expanded card, ahead of the newer MEDIUM one.
+    expect(container.querySelector('.verdict-card--expanded')?.textContent).toContain('CRITICAL');
+    // Family headline + specific title, plus chips for where it lives.
+    expect(screen.getByText('Readiness probe failing')).toBeDefined();
+    expect(screen.getByText('Transient readiness probe failure on pulse-api during startup')).toBeDefined();
+    expect(screen.getByText('ns/apps')).toBeDefined();
+    expect(screen.getByText('pulse-api-1')).toBeDefined();
+    // The raw verdict id is not printed on the card; it is behind a copy button.
+    expect(screen.queryByText(/0c5eba5d/)).toBeNull();
+    expect(screen.getByRole('button', { name: /Copy verdict ID VRD-X/ })).toBeDefined();
+  });
+
+  test('folded reports stay reachable: the toggle lists every member and each opens its verdict', async () => {
+    const onSelect = vi.fn();
+    const a = makeVerdict({ id: 'VRD-A', status: 'Open', title: 'Readiness probe failing on a', issuedAt: '2026-10-04T02:00:00.000Z' });
+    const b = makeVerdict({ id: 'VRD-B', status: 'Open', title: 'Readiness probe failing on b', issuedAt: '2026-10-04T01:00:00.000Z' });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([a, b]);
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+
+    render(<OrbitalView onSelectVerdict={onSelect} />);
+
+    const toggle = await screen.findByRole('button', { name: /2 reports/ });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('Readiness probe failing on b', { selector: '.verdict-card__report-title' })).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(screen.getByText('Readiness probe failing on b', { selector: '.verdict-card__report-title' }));
+    expect(onSelect).toHaveBeenCalledWith('VRD-B');
+  });
+
+  test('a folded group does not present one report pod as the whole issue', async () => {
+    const mk = (id: string, pod: string) =>
+      makeVerdict({ id, status: 'Open', title: 'Readiness probe failing on ' + pod, affectedAsset: { namespace: 'apps', pod } });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([mk('VRD-1', 'pod-one'), mk('VRD-2', 'pod-two')]);
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+
+    await screen.findByRole('button', { name: /2 reports/ });
+    expect(screen.queryByText('pod-one', { selector: '.verdict-card__chip' })).toBeNull();
+    expect(screen.queryByText('pod-two', { selector: '.verdict-card__chip' })).toBeNull();
   });
 });
