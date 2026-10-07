@@ -115,4 +115,23 @@ describe('VerdictStoreService local status with remote cluster records in the lo
     await store.onModuleInit();
     expect(store.investigationHealthFor('remote-b').mode).toBe('fallback');
   });
+
+  test('Fable review MUST 3: a remote Workloads finding never turns the local Workloads ring, in the poll cache or the SSE event', async () => {
+    await store.onModuleInit();
+    const events: Array<{ type: string; status?: { orbitName: string; status: string; findingSummary: string } }> = [];
+    store.subscribe((e) => events.push(e as (typeof events)[number]));
+    const issuedAt = new Date().toISOString();
+    await appendVerdict(new JsonlAuditStore(auditLogPath), {
+      id: 'VRD-R-1', severity: 'HIGH', confidence: 0.9, confidenceRationale: '', status: 'Open', issuedAt,
+      title: 'remote privileged pod', whatHappened: 'x',
+      timeline: [{ time: issuedAt, orbit: 'Workloads', summary: 's', detail: 'd' }], evidence: [], checked: [],
+      recommendation: { action: 'none', suggestedManifests: [], blastRadius: 'none', reversibility: 'reversible' },
+      affectedAsset: { namespace: 'orbital-evals' }, investigationTrace: { durationSeconds: 0, costEur: 0, steps: [] },
+      relatedVerdicts: [], cluster: 'remote-b',
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(store.list().map((v) => v.id)).toEqual(['VRD-R-1']);
+    expect(store.currentOrbitStatus('Workloads')).toEqual({ orbitName: 'Workloads', status: 'clear', findingSummary: 'no open findings' });
+    for (const e of events.filter((x) => x.type === 'orbit-status')) expect(e.status).toMatchObject({ status: 'clear' });
+  });
 });

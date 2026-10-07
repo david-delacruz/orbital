@@ -345,7 +345,7 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
       }
       this.knownCorruptLines = readStats.skippedLines;
       for (const orbitName of touchedOrbits) {
-        const status = deriveOrbitStatus(this.list(), orbitName);
+        const status = deriveOrbitStatus(this.localVerdicts(), orbitName);
         for (const listener of this.listeners) listener({ type: 'orbit-status', status });
       }
       // REM-FIX CRITICAL (post-close holistic recheck, finding 2): emitted every tick,
@@ -406,7 +406,7 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
   }
 
   currentOrbitStatus(orbitName: string): OrbitStatus {
-    return deriveOrbitStatus(this.list(), orbitName);
+    return deriveOrbitStatus(this.localVerdicts(), orbitName);
   }
 
   /** REM-FIX CRITICAL (post-close holistic recheck, finding 2): degraded once no evidence-log
@@ -417,7 +417,7 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
     const ticks = this.getTicks();
     // The local status reads local records only (ADR 0013 D17): a remote cluster's Inconclusive records and
     // ticks describe that cluster and must never turn the local cluster red.
-    const localVerdicts = this.list().filter((v) => clusterOf(v) === LOCAL_CLUSTER_ID);
+    const localVerdicts = this.localVerdicts();
     return {
       ...computeOrchestratorHealth(this.lastEntryAt, scheduleIntervalMs, nowMs, DEFAULT_INVESTIGATION_TIMEOUT_MS, ticks),
       investigations: computeInvestigationHealth(localVerdicts, nowMs, scheduleIntervalMs, ticks),
@@ -427,6 +427,11 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
         apiServer: this.apiServerSource?.(),
       }),
     };
+  }
+
+  /** The orbit rings, health and setup read local records only (ADR 0013 D17); a remote cluster has its own. */
+  private localVerdicts(): Verdict[] {
+    return this.list().filter((v) => clusterOf(v) === LOCAL_CLUSTER_ID);
   }
 
   private pushTick(tick: TickSummary): void {
