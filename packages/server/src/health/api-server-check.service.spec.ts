@@ -80,6 +80,24 @@ describe('ApiServerCheckService', () => {
     svc.onModuleDestroy();
   });
 
+  test('an error state logs the error name, code and HTTP status once per state change, never the message', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const call = vi.fn().mockRejectedValue(Object.assign(new Error('rate limited at 10.1.2.3 token=SECRET'), { name: 'HttpError', code: 429 }));
+    const svc = new ApiServerCheckService({ call, env: { ...env, ORBITAL_API_CHECK_INTERVAL_MS: '1000' } });
+    await svc.onModuleInit();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(log).toHaveBeenCalledTimes(1);
+    const line = String(log.mock.calls[0]![0]);
+    expect(line).toContain('Kubernetes API server error:');
+    expect(line).toContain('name=HttpError');
+    expect(line).toContain('code=429');
+    expect(line).toContain('status=429');
+    expect(line).not.toContain('SECRET');
+    expect(line).not.toContain('10.1.2.3');
+    expect(JSON.stringify(svc.status())).not.toContain('HttpError');
+    svc.onModuleDestroy();
+  });
+
   test('PP11: the source only calls GET /version (getCode), which has no write verb', () => {
     const src = readFileSync(new URL('./api-server-check.service.ts', import.meta.url), 'utf8');
     const calls = [...src.matchAll(/\.(getCode|get\w+|list\w+|create\w+|delete\w+|patch\w+|replace\w+)\(/g)].map((m) => m[1]!);

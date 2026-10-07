@@ -3,6 +3,7 @@ import {
   ApiServerTimeoutError,
   apiServerHint,
   classifyApiServerError,
+  describeApiServerError,
   runApiServerCheck,
 } from './api-server-check.js';
 
@@ -36,11 +37,39 @@ describe('classifyApiServerError', () => {
     }
   });
 
+  it('real undici shapes: HTTPS to a plain-HTTP port (ERR_SSL_*) is tls, not unreachable', () => {
+    const undici = (code: string) => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('x'), { code }) });
+    for (const code of ['ERR_SSL_PACKET_LENGTH_TOO_LONG', 'ERR_SSL_WRONG_VERSION_NUMBER', 'ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_NOT_YET_VALID', 'UNABLE_TO_GET_ISSUER_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'HOSTNAME_MISMATCH']) {
+      expect(classifyApiServerError(undici(code))).toBe('tls');
+    }
+    expect(classifyApiServerError(undici('ECONNREFUSED'))).toBe('unreachable');
+    expect(classifyApiServerError(undici('UND_ERR_SOCKET'))).toBe('unreachable'); // codeless-class transport failure
+  });
+
+  it('a DOMException TimeoutError (numeric code 23) and AbortError (20) are not HTTP statuses', () => {
+    expect(classifyApiServerError({ name: 'TimeoutError', code: 23 })).toBe('error');
+    expect(classifyApiServerError({ name: 'AbortError', code: 20 })).toBe('error');
+    expect(describeApiServerError({ name: 'TimeoutError', code: 23 })).toEqual({ name: 'TimeoutError', code: '23' });
+    expect(describeApiServerError({ code: 429 })).toEqual({ code: '429', status: 429 });
+  });
+
   it('anything else is error', () => {
     expect(classifyApiServerError({ code: 500 })).toBe('error');
     expect(classifyApiServerError(new Error('boom'))).toBe('error');
     expect(classifyApiServerError(null)).toBe('error');
     expect(classifyApiServerError('x')).toBe('error');
+  });
+});
+
+describe('describeApiServerError', () => {
+  it('keeps only the error name, code and an HTTP status, never the message or arbitrary text', () => {
+    const err = Object.assign(new Error('connect to 10.1.2.3 token=SECRET'), { name: 'FetchError', code: 'ERR_X', cause: { code: 'ERR_SSL_PACKET_LENGTH_TOO_LONG' } });
+    expect(describeApiServerError(err)).toEqual({ name: 'FetchError', code: 'ERR_SSL_PACKET_LENGTH_TOO_LONG' });
+    expect(JSON.stringify(describeApiServerError(err))).not.toContain('SECRET');
+    expect(describeApiServerError({ response: { status: 503 }, name: 'HttpError' })).toEqual({ name: 'HttpError', status: 503 });
+    expect(describeApiServerError({ name: 'bad name with spaces & text', code: 'has space' })).toEqual({});
+    expect(describeApiServerError(null)).toEqual({});
+    expect(describeApiServerError('x')).toEqual({});
   });
 });
 
@@ -52,6 +81,12 @@ describe('apiServerHint', () => {
     expect(hint).toContain('kubectl get svc kubernetes -n default');
     expect(hint).toContain('Allowed now: 10.96.0.1/32');
     expect(hint).toContain('resolves the API at 10.96.0.1');
+  });
+
+  it('unreachable does not claim a 5s silence (true for an instant ECONNREFUSED too)', () => {
+    const hint = apiServerHint('unreachable', {}) ?? '';
+    expect(hint).not.toContain('5s');
+    expect(hint).toContain('refused or did not answer');
   });
 
   it('is a fixed text for the other failing states and null otherwise', () => {
@@ -98,6 +133,17 @@ describe('runApiServerCheck', () => {
     const e = await runApiServerCheck({ call: () => Promise.reject(new Error('secret-endpoint.internal')), timeoutMs: 50, now, inCluster: true });
     expect(e.state).toBe('error');
     expect(JSON.stringify(e)).not.toContain('secret-endpoint');
+  });
+
+  it('onError receives the safe error description once per failing check, not on success', async () => {
+    const seen: unknown[] = [];
+    const onError = (i: unknown) => seen.push(i);
+    await runApiServerCheck({ call: async () => ({}), timeoutMs: 50, now, inCluster: true, onError });
+    expect(seen).toEqual([]);
+    await runApiServerCheck({ call: () => Promise.reject(Object.assign(new Error('SECRET'), { name: 'HttpError', code: 429 })), timeoutMs: 50, now, inCluster: true, onError });
+    expect(seen).toEqual([{ name: 'HttpError', code: '429', status: 429 }]);
+    await runApiServerCheck({ call: () => new Promise(() => undefined), timeoutMs: 5, now, inCluster: true, onError });
+    expect(seen[1]).toEqual({ name: 'ApiServerTimeoutError' });
   });
 
   it('a synchronous throw from call is classified, not propagated', async () => {

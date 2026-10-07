@@ -19,16 +19,40 @@ export class ApiServerTimeoutError extends Error {
 }
 
 const NETWORK_CODES = new Set(['ETIMEDOUT', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ECONNRESET']);
-const TLS_CODES = new Set([
-  'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT',
-  'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'ERR_TLS_CERT_ALTNAME_INVALID',
-]);
+// OpenSSL/Node TLS families: includes undici's `fetch failed` wrapping ERR_SSL_PACKET_LENGTH_TOO_LONG (HTTPS to a plain-HTTP port).
+const TLS_CODE = /^(ERR_SSL_|ERR_TLS_|CERT_|UNABLE_TO_|SELF_SIGNED|DEPTH_ZERO|HOSTNAME_MISMATCH)/;
+const SAFE_TOKEN = /^[A-Za-z0-9_.-]{1,64}$/;
 
+/** A real HTTP status only (100-599): DOMException codes such as TimeoutError 23 and AbortError 20 are not statuses. */
 function httpStatus(err: Record<string, unknown>): number | undefined {
-  if (typeof err.code === 'number') return err.code;
-  if (typeof err.statusCode === 'number') return err.statusCode;
   const response = err.response as { status?: unknown } | null | undefined;
-  return typeof response?.status === 'number' ? response.status : undefined;
+  for (const v of [err.code, err.statusCode, response?.status]) {
+    if (typeof v === 'number' && Number.isInteger(v) && v >= 100 && v <= 599) return v;
+  }
+  return undefined;
+}
+
+export interface ApiServerErrorInfo {
+  name?: string;
+  code?: string;
+  status?: number;
+}
+
+/** The only parts of a failing check's error that may be logged: its name, code and HTTP status, each only
+ *  when it is a short identifier token. Never the message, which can carry endpoints or key fragments. */
+export function describeApiServerError(err: unknown): ApiServerErrorInfo {
+  if (typeof err !== 'object' || err === null) return {};
+  const e = err as Record<string, unknown>;
+  const cause = typeof e.cause === 'object' && e.cause !== null ? (e.cause as Record<string, unknown>) : undefined;
+  const out: ApiServerErrorInfo = {};
+  if (typeof e.name === 'string' && SAFE_TOKEN.test(e.name)) out.name = e.name;
+  for (const c of [cause?.code, e.code]) {
+    const code = typeof c === 'number' ? String(c) : c;
+    if (typeof code === 'string' && SAFE_TOKEN.test(code)) { out.code = code; break; }
+  }
+  const status = httpStatus(e);
+  if (status !== undefined) out.status = status;
+  return out;
 }
 
 export function classifyApiServerError(err: unknown): ApiServerFailure {
@@ -41,7 +65,7 @@ export function classifyApiServerError(err: unknown): ApiServerFailure {
   const cause = typeof e.cause === 'object' && e.cause !== null ? (e.cause as Record<string, unknown>) : undefined;
   for (const code of [e.code, cause?.code]) {
     if (typeof code !== 'string') continue;
-    if (TLS_CODES.has(code)) return 'tls';
+    if (TLS_CODE.test(code)) return 'tls';
     if (NETWORK_CODES.has(code)) return 'unreachable';
   }
   // A socket failure that carries no code: undici's `TypeError: fetch failed` and node-fetch's `type: 'system'`.
@@ -53,7 +77,7 @@ export function apiServerHint(state: ApiServerState, ctx: { allowedCidrs?: strin
   switch (state) {
     case 'unreachable':
       return (
-        'This pod cannot reach the Kubernetes API server (no answer in 5s). Most often the NetworkPolicy egress rule ' +
+        'This pod cannot reach the Kubernetes API server (the connection was refused or did not answer). Most often the NetworkPolicy egress rule ' +
         `does not match your cluster's API endpoint. Allowed now: ${ctx.allowedCidrs || '(unknown)'}. ` +
         `The pod resolves the API at ${ctx.serviceHost || '(unknown)'}. Run helm upgrade against the cluster to ` +
         're-detect, or set network.apiServer.cidrs to the ClusterIP and the endpoint IPs from: ' +
@@ -66,7 +90,7 @@ export function apiServerHint(state: ApiServerState, ctx: { allowedCidrs?: strin
     case 'tls':
       return 'TLS to the API server failed. Check that nothing intercepts traffic between the pod and the API server.';
     case 'error':
-      return 'The API server check failed for an unrecognised reason; see the server log.';
+      return 'The API server check failed for an unrecognised reason; the error name, code and HTTP status are in the server log.';
     case 'ok':
     case 'pending':
     case 'not-in-cluster':
@@ -81,6 +105,8 @@ export interface RunApiServerCheckOptions {
   inCluster: boolean;
   allowedCidrs?: string;
   serviceHost?: string;
+  /** Called with the safe error description (name, code, HTTP status) when the check fails. */
+  onError?: (info: ApiServerErrorInfo) => void;
 }
 
 export async function runApiServerCheck(o: RunApiServerCheckOptions): Promise<ApiServerStatus> {
@@ -99,6 +125,7 @@ export async function runApiServerCheck(o: RunApiServerCheckOptions): Promise<Ap
     return { state: 'ok', checkedAt: now(), hint: null };
   } catch (err) {
     const state = classifyApiServerError(err);
+    o.onError?.(describeApiServerError(err));
     return { state, checkedAt: now(), hint: apiServerHint(state, o) };
   } finally {
     if (timer) clearTimeout(timer);
