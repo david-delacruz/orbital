@@ -15,6 +15,9 @@ render() { helm template orbital "$CHART" -n orbital -f "$V" "$@"; }
 must() { grep -qF -- "$1" <<<"$2" || { echo "FAIL: expected: $1"; exit 1; }; }
 mustnot() { if grep -qF -- "$1" <<<"$2"; then echo "FAIL: unexpected: $1"; exit 1; fi; }
 
+count() { grep -cF -- "$1" <<<"$2" || true; }
+eqn() { [ "$1" = "$2" ] || { echo "FAIL: $3: got $1 want $2"; exit 1; }; }
+
 STUB_B64=$(printf %s stub | base64)
 
 # 1. default-fallback
@@ -218,7 +221,7 @@ fi
 must 'provider' "$err"
 echo "ok: schema-bad-provider"
 
-# 24. ovh-shape-unchanged (PP5): the in-cluster LiteLLM render only gains the two new env lines
+# 24. ovh-shape-unchanged (PP5/PP3): the in-cluster LiteLLM render gains exactly the four known env lines
 # The fixture carries apiKey "" for both tiers like the real values-ovh.yaml (offline renders show
 # the `stub` placeholder); the baseline was rendered from git HEAD's (pre-SaaS) chart for this fixture.
 # Known differences outside the pod env are normalised away first: (a) an explanatory comment line,
@@ -236,11 +239,17 @@ helm template orbital "$CHART" -n orbital -f "$OVH_V" > "$TMPDIR_/ovh.yaml"
 norm "$OVH_BASELINE" > "$TMPDIR_/ovh-base.n"; norm "$TMPDIR_/ovh.yaml" > "$TMPDIR_/ovh-new.n"
 d=$(diff "$TMPDIR_/ovh-base.n" "$TMPDIR_/ovh-new.n" || true)
 [ -z "$(grep '^<' <<<"$d" || true)" ] || { echo "FAIL: OVH render lost or changed lines:"; grep '^<' <<<"$d"; exit 1; }
-[ "$(grep -c '^>' <<<"$d" || true)" = "2" ] || { echo "FAIL: OVH render must gain exactly 2 lines:"; echo "$d"; exit 1; }
-[ -z "$(grep '^>' <<<"$d" | grep -vE 'ORBITAL_MODEL_BYO_(PROVIDER|TRIAGE_MODEL)' || true)" ] || { echo "FAIL: OVH render gained unexpected lines:"; grep '^>' <<<"$d"; exit 1; }
+[ "$(grep -c '^>' <<<"$d" || true)" = "4" ] || { echo "FAIL: OVH render must gain exactly 4 lines:"; echo "$d"; exit 1; }
+[ -z "$(grep '^>' <<<"$d" | grep -vE 'ORBITAL_MODEL_BYO_(PROVIDER|TRIAGE_MODEL)|ORBITAL_REMEDIATION_ENABLED' || true)" ] || { echo "FAIL: OVH render gained unexpected lines:"; grep '^>' <<<"$d"; exit 1; }
 must 'ORBITAL_MODEL_BYO_PROVIDER' "$(cat "$TMPDIR_/ovh.yaml")"
 mustnot '0.0.0.0/0' "$(cat "$TMPDIR_/ovh.yaml")"
 echo "ok: ovh-shape-unchanged"
+
+# 24a. ovh-shape-without-optin (DD4): without the explicit opt-in the executor and its RBAC vanish
+out=$(helm template orbital "$CHART" -n orbital -f "$OVH_V" --set remediation.enabled=false)
+mustnot 'remediation-executor' "$out"
+must 'ingress: []' "$out"
+echo "ok: ovh-shape-without-optin"
 
 # 24b. the real values-ovh.yaml (read-only reference, only when checked out next to this repo) renders
 # with no 0.0.0.0/0 rule; the output is discarded apart from these assertions.
@@ -252,6 +261,38 @@ if [ -f "$REAL_OVH" ]; then
   echo "ok: real-values-ovh-renders"
 else
   echo "skip: real-values-ovh-renders ($REAL_OVH not found)"
+fi
+
+# 24c. real-values-ovh-parity (read-only reference): the new chart with the opt-in must equal the
+# base-ref chart's render plus exactly the two ORBITAL_REMEDIATION_ENABLED lines (DD4, PP3).
+# Set PARITY_BASE_REF to the commit before Phase P1 if other chart changes landed.
+# The opt-in is applied with --set because the real file may not carry it yet; with it explicitly
+# off, the executor and its RBAC must disappear (fail safe).
+if [ -f "$REAL_OVH" ]; then
+  mkdir -p "$TMPDIR_/base"
+  git archive "${PARITY_BASE_REF:-4e360c7}" charts/orbital | tar -x -C "$TMPDIR_/base"
+  helm template orbital "$TMPDIR_/base/charts/orbital" -n orbital -f "$REAL_OVH" > "$TMPDIR_/real-base.yaml"
+  helm template orbital "$CHART" -n orbital -f "$REAL_OVH" --set remediation.enabled=true > "$TMPDIR_/real-new.yaml"
+  norm "$TMPDIR_/real-base.yaml" > "$TMPDIR_/real-base.n"; norm "$TMPDIR_/real-new.yaml" > "$TMPDIR_/real-new.n"
+  d=$(diff "$TMPDIR_/real-base.n" "$TMPDIR_/real-new.n" || true)
+  [ -z "$(grep '^<' <<<"$d" || true)" ] || { echo "FAIL: real OVH render lost or changed lines:"; grep '^<' <<<"$d"; exit 1; }
+  [ "$(grep -c '^>' <<<"$d" || true)" = "2" ] || { echo "FAIL: real OVH render must gain exactly 2 lines:"; echo "$d"; exit 1; }
+  [ -z "$(grep '^>' <<<"$d" | grep -vF 'ORBITAL_REMEDIATION_ENABLED, value: "true"' || true)" ] || { echo "FAIL: real OVH render gained unexpected lines:"; grep '^>' <<<"$d"; exit 1; }
+  if [ "$(yq '.remediation.enabled // false' "$REAL_OVH")" != "true" ]; then
+    echo "WARN: real values-ovh.yaml has no remediation.enabled=true; upgrade.sh would REMOVE remediation-executor (ADR 0010 D4)"
+  fi
+  # fail safe: with the opt-in off no executor, no remediation RBAC, only read verbs
+  helm template orbital "$CHART" -n orbital -f "$REAL_OVH" --set remediation.enabled=false > "$TMPDIR_/real-off.yaml"
+  off=$(cat "$TMPDIR_/real-off.yaml")
+  mustnot 'remediation-executor' "$off"
+  mustnot 'orbital-remediation' "$off"
+  mustnot 'orbital-orchestrator-internal' "$off"
+  must 'ingress: []' "$off"
+  verbs_off=$(yq ea -o=json -I=0 '[select(.kind == "ClusterRole" or .kind == "Role") | .rules[].verbs[]] | unique | sort' "$TMPDIR_/real-off.yaml")
+  eqn "$verbs_off" '["get","list","watch"]' real-values-ovh-without-optin-readonly
+  echo "ok: real-values-ovh-parity (and fail-safe without the opt-in)"
+else
+  echo "skip: real-values-ovh-parity ($REAL_OVH not found)"
 fi
 
 # 25. notes-saas (helm template does not render NOTES.txt; --dry-run=client does)
@@ -269,30 +310,28 @@ else
 fi
 
 # --- distribution: image defaults, digest, pull secrets, non-root (distribution plan PP3) ---
-count() { grep -cF -- "$1" <<<"$2" || true; }
-eqn() { [ "$1" = "$2" ] || { echo "FAIL: $3: got $1 want $2"; exit 1; }; }
 APPV=$(helm show chart "$CHART" | awk '/^appVersion:/{gsub(/"/,"",$2);print $2}')
 
 # 26. dist-default-image: published image at appVersion on exactly the 3 containers
 out=$(render)
-eqn "$(count "image: \"ghcr.io/volkz/orbital:$APPV\"" "$out")" 3 dist-default-image
+eqn "$(count "image: \"ghcr.io/volkz/orbital:$APPV\"" "$out")" 2 dist-default-image
 echo "ok: dist-default-image"
 
 # 27. dist-image-override
 out=$(render --set image.repository=registry.example.com/me/orbital --set-string image.tag=1.2.3)
-eqn "$(count 'image: "registry.example.com/me/orbital:1.2.3"' "$out")" 3 dist-image-override
+eqn "$(count 'image: "registry.example.com/me/orbital:1.2.3"' "$out")" 2 dist-image-override
 echo "ok: dist-image-override"
 
 # 28. dist-production-shape (BC6/E10): explicit repo+tag render exactly as given
 out=$(render -f scripts/fixtures/local-image-values.yaml)
-eqn "$(count 'image: "orbital-orchestrator-server:572f3e090a6a"' "$out")" 3 dist-production-shape
+eqn "$(count 'image: "orbital-orchestrator-server:572f3e090a6a"' "$out")" 2 dist-production-shape
 mustnot 'ghcr.io/' "$out"
 echo "ok: dist-production-shape"
 
 # 29. dist-digest (E8): digest wins over tag
 D=sha256:$(printf 'a%.0s' $(seq 64))
 out=$(render --set image.digest=$D)
-eqn "$(count "image: \"ghcr.io/volkz/orbital@$D\"" "$out")" 3 dist-digest
+eqn "$(count "image: \"ghcr.io/volkz/orbital@$D\"" "$out")" 2 dist-digest
 echo "ok: dist-digest"
 
 # 30. dist-schema-bad-digest
@@ -302,17 +341,27 @@ echo "ok: dist-schema-bad-digest"
 # 31. dist-pull-secrets (E9): not rendered when empty, on both Deployments when set
 mustnot 'imagePullSecrets' "$(render)"
 out=$(render --set 'imagePullSecrets[0].name=ghcr-pull')
-eqn "$(count 'imagePullSecrets:' "$out")" 2 dist-pull-secrets-key
-eqn "$(count '- name: ghcr-pull' "$out")" 2 dist-pull-secrets-name
+eqn "$(count 'imagePullSecrets:' "$out")" 1 dist-pull-secrets-key
+eqn "$(count '- name: ghcr-pull' "$out")" 1 dist-pull-secrets-name
 echo "ok: dist-pull-secrets"
 
 # 32. dist-non-root (BC5): every chart container runs non-root with no privilege escalation
 out=$(render)
-eqn "$(count 'runAsNonRoot: true' "$out")" 3 dist-runAsNonRoot
-eqn "$(count 'allowPrivilegeEscalation: false' "$out")" 3 dist-noPrivEsc
-eqn "$(count 'runAsUser: 1000' "$out")" 3 dist-runAsUser
-eqn "$(count 'type: RuntimeDefault' "$out")" 2 dist-seccomp
+eqn "$(count 'runAsNonRoot: true' "$out")" 2 dist-runAsNonRoot
+eqn "$(count 'allowPrivilegeEscalation: false' "$out")" 2 dist-noPrivEsc
+eqn "$(count 'runAsUser: 1000' "$out")" 2 dist-runAsUser
+eqn "$(count 'type: RuntimeDefault' "$out")" 1 dist-seccomp
 echo "ok: dist-non-root"
+
+# 32b. dist-non-root-remediation: with the executor on, the previous (3-container) numbers hold
+out=$(render --set remediation.enabled=true)
+eqn "$(count 'runAsNonRoot: true' "$out")" 3 dist-rem-runAsNonRoot
+eqn "$(count 'allowPrivilegeEscalation: false' "$out")" 3 dist-rem-noPrivEsc
+eqn "$(count 'runAsUser: 1000' "$out")" 3 dist-rem-runAsUser
+eqn "$(count 'type: RuntimeDefault' "$out")" 2 dist-rem-seccomp
+out=$(render --set remediation.enabled=true --set 'imagePullSecrets[0].name=ghcr-pull')
+eqn "$(count 'imagePullSecrets:' "$out")" 2 dist-rem-pull-secrets
+echo "ok: dist-non-root-remediation"
 
 if [ "$SKIPPED" = "1" ]; then
   echo "check-chart-render: all assertions passed (1 skipped: notes-saas)"

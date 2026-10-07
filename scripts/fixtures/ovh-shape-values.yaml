@@ -31,3 +31,6 @@ models:
       port: 4000
 network:
   kubernetesServiceCIDR: "203.0.113.10/32"
+
+# remediation.enabled: true mirrors the explicit OVH opt-in (ADR 0010 D4)
+remediation: { enabled: true }

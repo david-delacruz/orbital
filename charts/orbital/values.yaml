@@ -32,6 +32,15 @@ orchestrator:
     limits: { cpu: 500m, memory: 512Mi }
 
 remediation:
+  # Off by default: a default install has no workload that can change the cluster. When true, a
+  # separate remediation-executor Pod (ServiceAccount orbital-remediation) can `get` and `delete`
+  # RoleBindings in the watched namespace and, unless rbac.clusterRoleBindings=false, any
+  # ClusterRoleBinding in the cluster (system bindings included), only after a human approves a
+  # verdict-specific action. See docs/decisions/0010-remediation-opt-in-and-first-run-status.md.
+  enabled: false
+  rbac:
+    clusterRoleBindings: true   # false = no cluster-wide delete (RoleBindings in the watch namespace only)
+    resourceNames: []           # non-empty = delete only bindings with these names
   # Internal-only port remediation-executor listens on (charts/orbital/templates/
   # remediation-service.yaml, reached only from the orchestrator/server Pod per
   # remediation-networkpolicy.yaml's ingress rule).

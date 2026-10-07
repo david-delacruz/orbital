@@ -51,6 +51,7 @@ jobs:
       - run: bash scripts/check-release-version.sh
       - run: helm lint charts/orbital -f scripts/fixtures/chart-check-values.yaml
       - run: bash scripts/check-chart-render.sh
+      - run: yq --version && bash scripts/check-chart-rbac.sh
       - run: KEEP_TGZ_DIR=dist/chart bash scripts/check-chart-package.sh
   image:
     runs-on: ubuntu-24.04
