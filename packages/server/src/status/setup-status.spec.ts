@@ -490,3 +490,33 @@ describe('the in-pod API-server check feeds the same kube_api_unreachable state 
     for (const t of [s.headline, s.detail, ...s.issues.flatMap((i) => [i.headline, i.detail])]) if (t !== null) expect(matches(t)).toBe(true);
   });
 });
+
+describe('the stale threshold does not grow with the number of namespaces (review fix)', () => {
+  const aggTick = (kinds: number, visited: number, msAgo: number): TickSummary => {
+    const { namespace: _ns, ...base } = tk('workloads', kinds, [], msAgo);
+    return { ...base, kinds, scope: { mode: 'all', total: visited, visited, billed: 1, deferred: 0 } };
+  };
+
+  test('kinds scale by at most 10 namespaces: 100 namespaces of 8 kinds count as 80 kinds, not 800', () => {
+    const now = NOW;
+    const justUnder = orbitStaleThresholdMs(INTERVAL, 80) - MIN;
+    const justOver = orbitStaleThresholdMs(INTERVAL, 80) + MIN;
+    expect(isOrbitStale(aggTick(800, 100, justUnder), now, INTERVAL)).toBe(false);
+    expect(isOrbitStale(aggTick(800, 100, justOver), now, INTERVAL)).toBe(true);
+  });
+
+  test('up to 10 namespaces nothing changes', () => {
+    const edge = orbitStaleThresholdMs(INTERVAL, 80);
+    expect(isOrbitStale(aggTick(80, 10, edge - MIN), NOW, INTERVAL)).toBe(false);
+    expect(isOrbitStale(aggTick(80, 10, edge + MIN), NOW, INTERVAL)).toBe(true);
+  });
+
+  test('a legacy tick (no scope) is unchanged', () => {
+    const t = tk('workloads', 4, [], orbitStaleThresholdMs(INTERVAL, 4) + MIN);
+    expect(isOrbitStale(t, NOW, INTERVAL)).toBe(true);
+  });
+
+  test('a zero-visited aggregated tick falls back to its kinds', () => {
+    expect(isOrbitStale(aggTick(0, 0, orbitStaleThresholdMs(INTERVAL, 0) + MIN), NOW, INTERVAL)).toBe(true);
+  });
+});

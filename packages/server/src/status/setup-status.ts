@@ -50,9 +50,19 @@ export function orbitStaleThresholdMs(scheduleIntervalMs: number, kinds: number)
   return scheduleIntervalMs + kinds * INVESTIGATION_TIMEOUT_MS + 3 * ORBIT_STAGGER_MS + STALE_MARGIN_MS;
 }
 
+/** An aggregated multi-namespace tick sums kind-runs over every visited namespace, but a run is bounded by its
+ *  wall-clock budget and namespace limit, so its silence allowance must not grow with the namespace count:
+ *  count at most 10 namespaces' worth of kinds. */
+const MAX_NAMESPACES_FOR_STALENESS = 10;
+export function kindsForStaleness(tick: Pick<TickSummary, 'kinds' | 'scope'>): number {
+  const visited = tick.scope?.visited ?? 0;
+  if (visited <= MAX_NAMESPACES_FOR_STALENESS) return tick.kinds;
+  return Math.round((tick.kinds / visited) * MAX_NAMESPACES_FOR_STALENESS);
+}
+
 export function isOrbitStale(tick: TickSummary, nowMs: number, scheduleIntervalMs: number): boolean {
   const elapsed = Math.max(0, nowMs - Date.parse(tick.finishedAt)); // a future timestamp clamps to 0
-  return elapsed > orbitStaleThresholdMs(scheduleIntervalMs, tick.kinds);
+  return elapsed > orbitStaleThresholdMs(scheduleIntervalMs, kindsForStaleness(tick));
 }
 
 export function computeOrbitStatuses(
@@ -194,7 +204,7 @@ export function deriveSetupStatus(input: DeriveSetupStatusInput): SetupStatus {
     // Some orbit has never reported: not an all-clear. Soon after the first report it is still starting;
     // once the first report is older than an orbit may stay silent, an orbit is missing.
     const firstReportMs = Math.min(...ticks.map((t) => Date.parse(t.finishedAt)));
-    const kinds = Math.max(...latest.map((t) => t.kinds));
+    const kinds = Math.max(...latest.map((t) => kindsForStaleness(t)));
     if (nowMs - firstReportMs > orbitStaleThresholdMs(scheduleIntervalMs, kinds)) {
       issues.push(issueOf('stale', fillTemplate(SETUP_COPY.stale.detail, { time: lastCheckedAt })));
     } else {
