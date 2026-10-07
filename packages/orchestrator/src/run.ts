@@ -255,6 +255,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
       }
     }
     namespacesEntered++;
+    const nsTally: ResourceTally = {}; // largest list per resource within this namespace; summed into `tally` below
     const capSkippedBefore = capSkipped;
     let modelCalls = 0;
     const gate = scope ? scopedGate(config.inputGate, ns) : config.inputGate;
@@ -293,7 +294,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
         const contextGate = new ContextGate();
         const onModelCall = (): void => { modelCalls++; };
         const investigationCtx: InvestigationContext = {
-          registry: countingRegistry(config.registry, tally),
+          registry: countingRegistry(config.registry, nsTally),
           namespace: ns,
           triageClient: instrumentClient(config.triageClient, { budgetGate, contextGate, bus: runObserver.bus, runId, onModelCall }),
           verdictClient: instrumentClient(config.verdictClient, { budgetGate, contextGate, bus: runObserver.bus, runId, onModelCall }),
@@ -344,6 +345,10 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
           runFailures.push({ investigationKind: kind, reason: err instanceof Error ? err.message : String(err) });
         }
       }
+    }
+
+    for (const [key, count] of Object.entries(nsTally) as Array<[keyof ResourceTally, number]>) {
+      tally[key] = (tally[key] ?? 0) + count;
     }
 
     if (scope) {

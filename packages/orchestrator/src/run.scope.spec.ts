@@ -394,7 +394,29 @@ describe('triggerRun with a multi-namespace scope (ADR 0011)', () => {
       expect(t).toMatchObject({ orbit: 'workloads', kinds: 4, attempted: 4, completed: 2, failedCount: 2 });
       // The same failure in two namespaces is one distinct triple, but both failures are counted.
       expect(t.failed).toEqual([{ kind: 'kind-b', reason: 'error', cause: kubeDeniedCause('list_pods') }]);
-      expect(t.resourcesRead).toEqual({ pods: 1 });
+      // Stale requirement replaced (ADR 0011 D9, review): resourcesRead is the SUM over visited namespaces (max
+      // within one namespace), so "read N pods" in the status text is honest. The old assertion codified the max.
+      expect(t.resourcesRead).toEqual({ pods: 2 });
+    });
+
+    test('resourcesRead sums the namespaces and keeps the largest list within one namespace', async () => {
+      vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const store = makeStore();
+      const sizes: Record<string, number[]> = { 'ns-01': [3, 1], 'ns-02': [5] };
+      const h = harness({ namespaces: ['ns-01', 'ns-02'], store, over: { recordTickSummary: true } });
+      let call = 0;
+      h.config.registry = new ToolRegistry([{
+        name: 'list_pods', description: 'x',
+        execute: async (input) => {
+          const ns = (input as { namespace: string }).namespace;
+          const n = (sizes[ns] ?? [0])[call++ % (sizes[ns]?.length ?? 1)] ?? 0;
+          return JSON.stringify({ pods: Array.from({ length: n }, () => ({})) });
+        },
+      }]);
+      await triggerRun(h.config);
+      const t = (await ticksOf(store))[0]!;
+      // ns-01 lists 3 then 1 pods (max 3), ns-02 lists 5: 3 + 5
+      expect(t.resourcesRead.pods).toBe(8);
     });
 
     test('a failed namespace discovery is recorded as one failed attempt with a fixed cause', async () => {
