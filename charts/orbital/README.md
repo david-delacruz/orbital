@@ -54,13 +54,19 @@ EndpointSlice (Calico and k3s kube-router match the endpoint IP after DNAT, so t
 blocked there). Nothing to set on a normal install.
 
 Renders that cannot read the cluster (`helm template`, `--dry-run=client`, Argo CD and other GitOps
-tools) fail with a message until you list the addresses (`helm lint` prints the same message but exits 0):
+tools) fail with a message until you list the addresses (`helm lint` only prints the same message as
+`[INFO] Fail:` and exits 0, so it does not catch this):
 
 ```bash
 kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}'
 kubectl get endpointslice kubernetes -n default -o jsonpath='{.endpoints[*].addresses[*]}'
 # helm ... --set 'network.apiServer.cidrs={<clusterIP>/32,<endpointIP>/32}'   (IPv6: /128)
 ```
+
+The Helm user needs read access to the `default/kubernetes` Service and EndpointSlice (and Endpoints)
+for detection, and cluster-wide `roles` read access for the upgrade scope guard. A namespaced Helm user
+without it gets Helm's raw `error calling lookup ... forbidden`; set `network.apiServer.cidrs` and set
+`namespace.watch` or `watch.mode` explicitly to skip both lookups.
 
 `network.kubernetesServiceCIDR` (a single value) still works, alone, exactly as before, but is
 deprecated; setting it together with `network.apiServer.cidrs` fails the render. If your control plane

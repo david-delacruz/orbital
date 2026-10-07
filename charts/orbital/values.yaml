@@ -212,8 +212,9 @@ delivery:
 network:
   # Egress to the Kubernetes API server (ADR 0012). Empty = detected at helm install/upgrade from the
   # default/kubernetes Service (ClusterIP) and its EndpointSlice (the real API endpoints, which is what
-  # Calico and k3s kube-router see after DNAT). Offline renders (helm template, lint, --dry-run=client,
-  # Argo CD) cannot detect it and fail: set the list explicitly, e.g.
+  # Calico and k3s kube-router see after DNAT). Offline renders (helm template, --dry-run=client, Argo CD)
+  # cannot detect it and fail (helm lint prints the same message as [INFO] and still exits 0): set the list
+  # explicitly, e.g.
   #   kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}'
   #   kubectl get endpointslice kubernetes -n default -o jsonpath='{.endpoints[*].addresses[*]}'
   # each + /32 (IPv6: /128). Re-run helm upgrade if your control plane IPs change (for example EKS).

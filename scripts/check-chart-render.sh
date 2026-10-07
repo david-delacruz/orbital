@@ -594,6 +594,18 @@ must 'kubectl get svc kubernetes -n default' "$err"
 # helm lint (3.16) turns a template `fail` into an INFO line and still exits 0, so lint users get the message but not an error
 lint=$(helm lint "$CHART" -f "$V" --set network.apiServer.cidrs=null 2>&1 || true)
 must 'network.apiServer.cidrs' "$lint"
+# the message must not claim a forbidden read is reported as "cannot read it": Helm 3.16 lookup propagates non-NotFound
+# errors as a raw "error calling lookup" instead
+mustnot 'cannot read it' "$err"
+must 'nothing was found for Service default/kubernetes' "$err"
+# docs: lint only informs; install/upgrade/template fail; a namespaced Helm user needs the reads for the guard
+for f in charts/orbital/README.md docs/decisions/0012-api-server-egress-detection.md; do
+  must 'helm lint' "$(cat "$f")"
+  must 'exits 0' "$(cat "$f")"
+  must 'EndpointSlice' "$(cat "$f")"
+  must 'read access' "$(cat "$f")"
+done
+if grep -n -E 'helm lint[^.]*(fail|error)|(fails|fail)[^.]*helm lint' docs/decisions/0012-api-server-egress-detection.md charts/orbital/values.yaml | grep -v -E 'exits 0|informs|INFO'; then echo "FAIL: a doc claims helm lint fails on the chart fail"; exit 1; fi
 echo "ok: api-offline-fails"
 
 # api-conflict-fails: both the deprecated value and the new list

@@ -115,7 +115,7 @@ unless opted in, plus watch.exclude. Sorted and unique.
 No silent privilege widening on upgrade (ADR 0011 D3). When nothing is configured the scope is "all", but a
 live release that still has the old default Role orbit-workloads in the release namespace and no scope
 ClusterRoleBinding has been watching only that namespace: make the operator choose. lookup is empty under
-helm template, helm lint, --dry-run=client and Argo CD, so those never trip it. Include once from
+helm template, --dry-run=client and Argo CD, so those never trip it (helm lint only informs; see ADR 0012). Include once from
 clusterrole-scope.yaml.
 */}}
 {{- define "orbital.watchScopeValidate" -}}
@@ -390,7 +390,8 @@ JSON {"cidrs": [...], "ports": [...]}. Call with (dict "svc" $svc "slice" $slice
 {{- end -}}
 
 {{/* The impure half: the same three reads, made with `lookup` at render time. Empty under helm template, lint,
---dry-run=client and Argo CD. */}}
+--dry-run=client and Argo CD. Helm 3.16 returns empty only for NotFound: a forbidden read surfaces as a raw
+"error calling lookup" from helm install/upgrade (the user needs read access to default/kubernetes). */}}
 {{- define "orbital.apiServerDetect" -}}
 {{- $svc := lookup "v1" "Service" "default" "kubernetes" -}}
 {{- $slice := lookup "discovery.k8s.io/v1" "EndpointSlice" "default" "kubernetes" -}}
@@ -429,7 +430,8 @@ Where the NetworkPolicy lets the pods reach the API server (ADR 0012), as JSON
   2. network.apiServer.cidrs: used verbatim.
   3. Detected from the live default/kubernetes Service and EndpointSlice (the ClusterIP and the endpoint IPs, which
      is what Calico and k3s kube-router match after DNAT).
-  4. Nothing detectable (helm template, lint, --dry-run=client, Argo CD, or no read access): fail with the fix.
+  4. Nothing detectable (helm template, --dry-run=client, Argo CD, or an object that does not exist): fail with the fix.
+     helm template/install/upgrade fail; helm lint prints the message as [INFO] Fail and exits 0.
 Both 1 and 2 set fails. Reads are made with dig so values from older releases render.
 */}}
 {{- define "orbital.apiServer" -}}
@@ -448,7 +450,7 @@ Both 1 and 2 set fails. Reads are made with dig so values from older releases re
 {{- else -}}
 {{- $found := include "orbital.apiServerDetect" . | fromJson -}}
 {{- if not $found.cidrs -}}
-{{- fail "Cannot detect the Kubernetes API server address: helm template, helm lint, --dry-run=client and Argo CD cannot read the cluster, and nothing was found for Service default/kubernetes (or this user cannot read it). Set network.apiServer.cidrs to the ClusterIP and the endpoint IPs, each + /32 (IPv6 /128): kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}' ; kubectl get endpointslice kubernetes -n default -o jsonpath='{.endpoints[*].addresses[*]}'. Or run helm install/upgrade against the cluster so they are detected (ADR 0012)." -}}
+{{- fail "Cannot detect the Kubernetes API server address: helm template, helm lint, --dry-run=client and Argo CD cannot read the cluster, and nothing was found for Service default/kubernetes. Set network.apiServer.cidrs to the ClusterIP and the endpoint IPs, each + /32 (IPv6 /128): kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}' ; kubectl get endpointslice kubernetes -n default -o jsonpath='{.endpoints[*].addresses[*]}'. Or run helm install/upgrade against the cluster so they are detected (ADR 0012)." -}}
 {{- end -}}
 {{- dict "source" "auto" "cidrs" $found.cidrs "ports" $found.ports | toJson -}}
 {{- end -}}

@@ -22,9 +22,11 @@ warning. A wrong value shows up as an orbit that silently cannot read the cluste
    plus EndpointSlice `default/kubernetes` (`endpoints[].addresses[]`, `ports[].port`), falling back to
    Endpoints `default/kubernetes`. Every IP is rendered `/32` (IPv4) or `/128` (IPv6), deduplicated and
    sorted. Ports are `443` and `6443` plus any extra endpoint port.
-4. If the lookup returns nothing (`helm template`, `helm lint`, `--dry-run=client`, Argo CD, or no
-   permission to read `default/kubernetes`), the render fails with an actionable message naming the two
-   `kubectl` commands.
+4. If the lookup returns nothing (`helm template`, `--dry-run=client`, Argo CD, or the object does not
+   exist), `helm template`, `install` and `upgrade` fail with an actionable message naming the
+   `kubectl` commands. `helm lint` does not fail: it prints the message as `[INFO] Fail:` and exits 0.
+   Helm 3.16 `lookup` returns empty only for NotFound; a forbidden read is propagated as a raw
+   `error calling lookup: ... forbidden` from install and upgrade.
 Setting both 1 and 2 fails the render.
 
 **D2 No pre-install hook Job.** It would run before the chart's NetworkPolicy exists, so it would not
@@ -72,8 +74,14 @@ entry equal to its own parent cidr is skipped so the API server never receives a
 
 ## Consequences
 
-- Offline renders (`helm lint`, `helm template`, `--dry-run=client`, Argo CD) need explicit
-  `network.apiServer.cidrs`; in-repo offline callers get fixture values.
+- Offline renders (`helm template`, `--dry-run=client`, Argo CD) need explicit `network.apiServer.cidrs`;
+  in-repo offline callers get fixture values. `helm lint` informs but exits 0, so a CI that relies on lint
+  alone will not catch a missing list.
+- The Helm user needs read access to Service, EndpointSlice and Endpoints `default/kubernetes` for detection,
+  and cluster-wide `roles` for the upgrade scope guard (ADR 0011). Without that read access install and
+  upgrade stop with Helm's raw `error calling lookup ... forbidden`. Workaround for a namespaced Helm
+  user: set `network.apiServer.cidrs` explicitly and set `namespace.watch` or `watch.mode`
+  explicitly, which skips both lookups.
 - Auto-detected endpoint IPs are a snapshot. Managed control planes can move; the self-check says so and
   `helm upgrade` fixes it.
 - `network.kubernetesServiceCIDR` becomes a deprecated alias; an explicit value renders as before.
