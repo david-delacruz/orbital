@@ -16,6 +16,11 @@ import { ScanController, ORCHESTRATOR_CLIENT, createOrchestratorClient } from '.
 import { ClusterController, CLUSTER_READER } from './cluster/cluster.controller.js';
 import { KubeClusterReader, createClusterApis, type ClusterReader } from './cluster/cluster-reader.js';
 import { ScopeResolver, watchScopeFromEnv } from './cluster/scope-resolver.js';
+import { ClustersController } from './cluster/clusters.controller.js';
+import { ClustersService, CLUSTER_HEALTH_SOURCE } from './cluster/clusters.service.js';
+import { createClusterHealthSource } from './cluster/cluster-health-source.js';
+import { readServerClusters, SERVER_CLUSTERS, type ServerClusters } from './cluster/clusters-config.js';
+import { ClusterReaderRegistry, CLUSTER_REGISTRY } from './cluster/cluster-reader-registry.js';
 
 @Module({
   imports: [
@@ -26,7 +31,7 @@ import { ScopeResolver, watchScopeFromEnv } from './cluster/scope-resolver.js';
       exclude: ['/api/{*splat}', '/events', '/health'],
     }),
   ],
-  controllers: [VerdictsController, ApplyController, ApprovalsController, EventsController, HealthController, MetaController, ClusterController, ScanController, StatusController],
+  controllers: [VerdictsController, ApplyController, ApprovalsController, EventsController, HealthController, MetaController, ClusterController, ClustersController, ScanController, StatusController],
   providers: [
     { provide: ApiServerCheckService, useFactory: () => new ApiServerCheckService() },
     {
@@ -59,6 +64,22 @@ import { ScopeResolver, watchScopeFromEnv } from './cluster/scope-resolver.js';
           observe: (ref, snapshot) => get().observe(ref, snapshot),
         };
       },
+    },
+    // The clusters the control room knows (ADR 0013): local plus the chart-rendered remote entries. A bad file
+    // yields local only plus one error line; the server must still serve verdicts.
+    { provide: SERVER_CLUSTERS, useFactory: (): ServerClusters => readServerClusters(process.env) },
+    { provide: CLUSTER_HEALTH_SOURCE, useFactory: () => createClusterHealthSource() },
+    {
+      provide: ClustersService,
+      useFactory: (clusters: ServerClusters, store: VerdictStoreService, source: ReturnType<typeof createClusterHealthSource>) =>
+        new ClustersService(clusters, store, source),
+      inject: [SERVER_CLUSTERS, VerdictStoreService, CLUSTER_HEALTH_SOURCE],
+    },
+    {
+      provide: CLUSTER_REGISTRY,
+      // Remote readers are built lazily on first use, so the server starts with no remote reachable.
+      useFactory: (clusters: ServerClusters, local: ClusterReader) => new ClusterReaderRegistry(local, clusters.remote),
+      inject: [SERVER_CLUSTERS, CLUSTER_READER],
     },
     { provide: ORCHESTRATOR_CLIENT, useFactory: () => createOrchestratorClient() },
     { provide: APP_GUARD, useClass: MutationAuthGuard },

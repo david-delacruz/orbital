@@ -51,3 +51,38 @@ describe('VerdictsController', () => {
     expect(res.body.id).toBeUndefined();
   });
 });
+
+describe('VerdictsController cluster filter (ADR 0013)', () => {
+  let app: INestApplication;
+  const withCluster = (id: string, cluster?: string): Verdict => ({ ...makeVerdict(id), ...(cluster ? { cluster } : {}) });
+  const store = { list: () => [withCluster('A'), withCluster('B', 'remote-b'), withCluster('C', 'remote-c'), withCluster('D', 'local')], getById: () => undefined };
+
+  beforeEach(async () => {
+    const moduleRef = await Test.createTestingModule({
+      controllers: [VerdictsController],
+      providers: [{ provide: VerdictStoreService, useValue: store }],
+    }).compile();
+    app = moduleRef.createNestApplication();
+    await app.init();
+  });
+
+  test('no filter lists every cluster, unchanged', async () => {
+    const res = await request(app.getHttpServer()).get('/api/verdicts');
+    expect(res.body.map((v: Verdict) => v.id)).toEqual(['A', 'B', 'C', 'D']);
+  });
+
+  test('?cluster=remote-b lists only that cluster', async () => {
+    const res = await request(app.getHttpServer()).get('/api/verdicts?cluster=remote-b');
+    expect(res.body.map((v: Verdict) => v.id)).toEqual(['B']);
+  });
+
+  test('?cluster=local lists the unstamped verdicts (absent means local)', async () => {
+    const res = await request(app.getHttpServer()).get('/api/verdicts?cluster=local');
+    expect(res.body.map((v: Verdict) => v.id)).toEqual(['A', 'D']);
+  });
+
+  test.each(['Bad Name', 'x'.repeat(40), '-a', 'a_b'])('a malformed cluster id %j is a 400, not an empty list', async (bad) => {
+    const res = await request(app.getHttpServer()).get('/api/verdicts').query({ cluster: bad });
+    expect(res.status).toBe(400);
+  });
+});

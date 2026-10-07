@@ -4,8 +4,10 @@ import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import type { Verdict } from '@orbital/core';
 import { ClusterController, CLUSTER_READER } from './cluster.controller.js';
+import { CLUSTER_REGISTRY, ClusterReaderRegistry } from './cluster-reader-registry.js';
 import { VerdictStoreService } from '../verdict-store.service.js';
 import { NamespaceOutOfScopeError, type ClusterReader } from './cluster-reader.js';
+import { UnknownClusterError } from './cluster-reader-registry.js';
 
 function verdict(evidenceCount: number): Verdict {
   return {
@@ -128,5 +130,99 @@ describe('ClusterController', () => {
     const res = await request(app.getHttpServer()).get('/api/verdicts/nope/live');
     expect(res.status).toBe(404);
     expect(reader.observe).not.toHaveBeenCalled();
+  });
+});
+
+describe('ClusterController across clusters (ADR 0013)', () => {
+  let app: INestApplication;
+  const localReader = { inventory: vi.fn(), observe: vi.fn(), scope: vi.fn() };
+  const remoteReader = { inventory: vi.fn(), observe: vi.fn(), scope: vi.fn() };
+  const remoteVerdict = { ...verdict(1), id: 'VRD-R', cluster: 'remote-b' };
+  const orphanVerdict = { ...verdict(1), id: 'VRD-O', cluster: 'gone' };
+  const store = { getById: (id: string) => (id === 'VRD-R' ? remoteVerdict : id === 'VRD-O' ? orphanVerdict : id === 'VRD-1' ? verdict(1) : undefined) };
+
+  beforeEach(async () => {
+    for (const r of [localReader, remoteReader]) for (const f of Object.values(r)) f.mockReset();
+    const registry = {
+      has: (id: string) => id === 'local' || id === 'remote-b',
+      reader: (id: string | undefined) => {
+        if (id === undefined || id === 'local') return localReader;
+        if (id === 'remote-b') return remoteReader;
+        throw new UnknownClusterError();
+      },
+    };
+    const mod = await Test.createTestingModule({
+      controllers: [ClusterController],
+      providers: [
+        { provide: VerdictStoreService, useValue: store },
+        { provide: CLUSTER_READER, useValue: localReader },
+        { provide: CLUSTER_REGISTRY, useValue: registry as unknown as ClusterReaderRegistry },
+      ],
+    }).compile();
+    app = mod.createNestApplication();
+    await app.init();
+  });
+
+  test('no cluster param: the local reader, and the response is exactly the local inventory (no cluster key)', async () => {
+    const inv = { namespace: 'apps', fetchedAt: 'now', pods: [], deployments: [], services: [] };
+    localReader.inventory.mockResolvedValue(inv);
+    const res = await request(app.getHttpServer()).get('/api/resources');
+    expect(res.body).toEqual(inv);
+    expect(remoteReader.inventory).not.toHaveBeenCalled();
+  });
+
+  test('?cluster=remote-b&namespace=b2 reads through the remote reader and says which cluster it is', async () => {
+    remoteReader.inventory.mockResolvedValue({ namespace: 'b2', fetchedAt: 'now', pods: [], deployments: [], services: [] });
+    const res = await request(app.getHttpServer()).get('/api/resources?cluster=remote-b&namespace=b2');
+    expect(res.status).toBe(200);
+    expect(res.body.cluster).toBe('remote-b');
+    expect(remoteReader.inventory).toHaveBeenCalledWith('b2');
+    expect(localReader.inventory).not.toHaveBeenCalled();
+  });
+
+  test('E22: an unknown cluster is 404 unknown-cluster with no read', async () => {
+    const res = await request(app.getHttpServer()).get('/api/resources?cluster=nope');
+    expect(res.status).toBe(404);
+    expect(res.body).toMatchObject({ error: 'unknown-cluster' });
+    expect(localReader.inventory).not.toHaveBeenCalled();
+    expect(remoteReader.inventory).not.toHaveBeenCalled();
+  });
+
+  test('a namespace outside the remote cluster is refused as out of scope', async () => {
+    remoteReader.inventory.mockRejectedValue(new NamespaceOutOfScopeError());
+    const res = await request(app.getHttpServer()).get('/api/resources?cluster=remote-b&namespace=kube-system');
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'namespace-out-of-scope' });
+  });
+
+  test('a failing remote read is a 502 with a fixed body that has no address or error text', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    remoteReader.inventory.mockRejectedValue(new Error('connect ECONNREFUSED 192.0.2.10:6443'));
+    const res = await request(app.getHttpServer()).get('/api/resources?cluster=remote-b');
+    expect(res.status).toBe(502);
+    expect(res.body).toEqual({ error: 'cluster-unavailable' });
+    expect(spy.mock.calls.map((c) => c.join(' ')).join('\n')).not.toContain('192.0.2.10');
+  });
+
+  test('verdicts/:id/live reads the verdict\'s own cluster, never the local one', async () => {
+    remoteReader.observe.mockResolvedValue({ ref: 'r', state: 'found', facts: [], drift: [] });
+    const res = await request(app.getHttpServer()).get('/api/verdicts/VRD-R/live');
+    expect(res.status).toBe(200);
+    expect(remoteReader.observe).toHaveBeenCalledTimes(1);
+    expect(localReader.observe).not.toHaveBeenCalled();
+  });
+
+  test('live check of a verdict from a cluster that is no longer configured answers unsupported with zero reads', async () => {
+    const res = await request(app.getHttpServer()).get('/api/verdicts/VRD-O/live');
+    expect(res.status).toBe(200);
+    expect(res.body.results.map((r: { state: string }) => r.state)).toEqual(['unsupported']);
+    expect(localReader.observe).not.toHaveBeenCalled();
+    expect(remoteReader.observe).not.toHaveBeenCalled();
+  });
+
+  test('/api/scope?cluster=remote-b returns that cluster\'s configured namespaces', async () => {
+    remoteReader.scope.mockResolvedValue({ mode: 'list', namespaces: ['b', 'b2'] });
+    const res = await request(app.getHttpServer()).get('/api/scope?cluster=remote-b');
+    expect(res.body).toEqual({ mode: 'list', namespaces: ['b', 'b2'] });
   });
 });

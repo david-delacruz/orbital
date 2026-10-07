@@ -46,7 +46,7 @@ describe('VerdictStoreService local status with remote cluster records in the lo
     expect(store.latestTicks()).toHaveLength(1);
     const health = store.getOrchestratorHealth();
     expect(health.investigations).toMatchObject({ mode: 'ticks', failing: false, degraded: false, failedLastTick: 0 });
-    expect(health.setup?.state).not.toBe('rbac_denied');
+    expect(health.setup?.state).not.toBe('kube_api_unreachable');
   });
 
   test('a failing remote tick does not turn a healthy local status red even when it is the newest entry', async () => {
@@ -87,5 +87,32 @@ describe('VerdictStoreService local status with remote cluster records in the lo
     }));
     await store.onModuleInit();
     expect(store.getOrchestratorHealth().investigations).toMatchObject({ mode: 'ticks', failing: true });
+  });
+
+  test('per-cluster investigation health and setup read that cluster\'s ticks and records only', async () => {
+    const writer = new JsonlAuditStore(auditLogPath);
+    const now = new Date();
+    for (const orbit of ['workloads', 'network', 'identity', 'posture'] as const) {
+      await appendTickSummary(writer, tick(orbit, now.toISOString()));
+      await appendTickSummary(writer, failingRemoteTick(orbit, now.toISOString()));
+    }
+    await store.onModuleInit();
+    expect(store.investigationHealthFor('local')).toMatchObject({ mode: 'ticks', failing: false, attempted: 16, failedLastTick: 0 });
+    expect(store.investigationHealthFor('remote-b')).toMatchObject({ mode: 'ticks', failing: true, attempted: 16, failedLastTick: 16 });
+    expect(store.investigationHealthFor('remote-zzz')).toMatchObject({ mode: 'fallback', failing: false, attempted: null });
+    expect(store.setupFor('remote-b', { namespace: 'orbital-evals' }).state).toBe('kube_api_unreachable');
+    expect(store.setupFor('local', { namespace: 'apps' }).state).toBe('nothing_found');
+    expect(store.setupFor('remote-zzz', { namespace: null }).state).toBe('waiting_for_first_scan');
+  });
+
+  test('remote ticks are cleared with the local ones when the log rotates', async () => {
+    const writer = new JsonlAuditStore(auditLogPath);
+    await appendTickSummary(writer, failingRemoteTick('workloads', new Date().toISOString()));
+    await store.onModuleInit();
+    expect(store.investigationHealthFor('remote-b').mode).toBe('ticks');
+    fs.rmSync(auditLogPath);
+    await appendTickSummary(new JsonlAuditStore(auditLogPath), tick('workloads', new Date().toISOString()));
+    await store.onModuleInit();
+    expect(store.investigationHealthFor('remote-b').mode).toBe('fallback');
   });
 });

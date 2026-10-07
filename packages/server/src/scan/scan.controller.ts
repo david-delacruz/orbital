@@ -1,4 +1,6 @@
-import { BadGatewayException, BadRequestException, Body, Controller, Get, HttpCode, HttpException, Inject, Post } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, Body, Controller, Get, HttpCode, HttpException, Inject, Optional, Post } from '@nestjs/common';
+import { LOCAL_CLUSTER_ID } from '@orbital/core';
+import { ClustersService } from '../cluster/clusters.service.js';
 
 export const ORCHESTRATOR_CLIENT = Symbol('ORCHESTRATOR_CLIENT');
 
@@ -11,7 +13,7 @@ export interface OrchestratorReply {
  *  localhost. It is never exposed outside the pod. */
 export interface OrchestratorClient {
   get(): Promise<OrchestratorReply>;
-  post(body: { orbits?: string[] }): Promise<OrchestratorReply>;
+  post(body: { orbits?: string[]; cluster?: string }): Promise<OrchestratorReply>;
 }
 
 const DEFAULT_ORCHESTRATOR_PORT = 9091;
@@ -46,7 +48,10 @@ const ORBITS = new Set(['workloads', 'network', 'identity', 'posture']);
  *  orchestrator enforces one-at-a-time, a cooldown and the daily spend cap. */
 @Controller('api/scan')
 export class ScanController {
-  constructor(@Inject(ORCHESTRATOR_CLIENT) private readonly orchestrator: OrchestratorClient) {}
+  constructor(
+    @Inject(ORCHESTRATOR_CLIENT) private readonly orchestrator: OrchestratorClient,
+    @Optional() private readonly clusters?: ClustersService,
+  ) {}
 
   @Get()
   async status() {
@@ -61,7 +66,7 @@ export class ScanController {
 
   @Post()
   @HttpCode(202) // accepted: the scan runs in the background and takes minutes
-  async start(@Body() body: { orbits?: unknown }) {
+  async start(@Body() body: { orbits?: unknown; cluster?: unknown }) {
     let orbits: string[] | undefined;
     if (body?.orbits !== undefined) {
       const list = body.orbits;
@@ -70,8 +75,15 @@ export class ScanController {
       }
       orbits = [...new Set(list.map((o: string) => o.toLowerCase()))];
     }
+    // A scan of a remote cluster spends model money on it: only an id the server itself configured is forwarded.
+    let cluster: string | undefined;
+    if (body?.cluster !== undefined) {
+      const known = this.clusters?.knownIds() ?? [LOCAL_CLUSTER_ID];
+      if (typeof body.cluster !== 'string' || !known.includes(body.cluster)) throw new BadRequestException({ error: 'invalid_cluster' });
+      if (body.cluster !== LOCAL_CLUSTER_ID) cluster = body.cluster;
+    }
     try {
-      const r = await this.orchestrator.post(orbits ? { orbits } : {});
+      const r = await this.orchestrator.post({ ...(orbits ? { orbits } : {}), ...(cluster ? { cluster } : {}) });
       // 202 started; 400/409/429 are the orchestrator's own refusals, with a message meant for people.
       if (r.status === 202) return r.body;
       if ([400, 409, 429].includes(r.status)) throw new HttpException(r.body as Record<string, unknown>, r.status);

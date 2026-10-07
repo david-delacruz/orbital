@@ -11,9 +11,15 @@ export interface ClusterApis {
   networking: NetworkingV1Api;
 }
 
-export function createClusterApis(): ClusterApis {
-  const kc = new KubeConfig();
-  kc.loadFromDefault();
+/** The in-cluster apis (default), or those of an injected `KubeConfig` (a remote cluster, ADR 0013). An injected
+ *  config is used as is: `loadFromDefault` is never called for it, so it cannot fall back to the pod's own
+ *  ServiceAccount. */
+export function createClusterApis(injected?: KubeConfig): ClusterApis {
+  let kc = injected;
+  if (!kc) {
+    kc = new KubeConfig();
+    kc.loadFromDefault();
+  }
   return {
     core: kc.makeApiClient(CoreV1Api),
     apps: kc.makeApiClient(AppsV1Api),
@@ -183,6 +189,9 @@ export class KubeClusterReader implements ClusterReader {
   constructor(
     private readonly apis: ClusterApis,
     private readonly scopeSource: ScopeSource,
+    /** Set for a remote cluster: read failures are then logged as a fixed line naming the cluster, never the
+     *  error text (it can carry the remote address). */
+    private readonly remoteLabel?: string,
   ) {}
 
   scope(): Promise<ResolvedScope> {
@@ -240,7 +249,8 @@ export class KubeClusterReader implements ClusterReader {
         };
       }
       // The message can carry endpoints or tokens; operators get it in the server log only.
-      console.error(`[cluster-reader] ${parsed.kind}/${parsed.name} read failed:`, err instanceof Error ? err.message : err);
+      if (this.remoteLabel) console.error(`[cluster-reader] ${this.remoteLabel} ${parsed.kind}/${parsed.name} read failed`);
+      else console.error(`[cluster-reader] ${parsed.kind}/${parsed.name} read failed:`, err instanceof Error ? err.message : err);
       return { ref, state: 'error', facts: [], drift: [] };
     }
   }

@@ -6,6 +6,7 @@ import { HealthController } from './health.controller.js';
 import { deriveSetupStatus } from '../status/setup-status.js';
 import { VerdictStoreService, type OrchestratorHealth, type ChainIntegrity } from '../verdict-store.service.js';
 import { ApiServerCheckService } from './api-server-check.service.js';
+import { ClustersService } from '../cluster/clusters.service.js';
 import type { ApiServerStatus } from '@orbital/core';
 
 describe('HealthController', () => {
@@ -128,5 +129,40 @@ describe('HealthController', () => {
       skippedEntryCount: 0, lastSkipAt: null,
       chainValid: false, chainCorruptionDetected: true, chainCheckedAt: '2026-09-10T00:06:00.000Z',
     });
+  });
+});
+
+describe('HealthController clusters (ADR 0013 D18)', () => {
+  const store = {
+    getOrchestratorHealth: () => ({ degraded: false, lastEntryAt: null, msSinceLastEntry: null, scheduleIntervalMs: 60_000 }),
+    getSkippedEntryCount: () => 0, getLastSkipAt: () => null, getChainIntegrity: () => null,
+  };
+  async function boot(clusters?: unknown) {
+    const mod = await Test.createTestingModule({
+      controllers: [HealthController],
+      providers: [
+        { provide: VerdictStoreService, useValue: store },
+        { provide: ApiServerCheckService, useValue: { status: () => ({ state: 'pending', checkedAt: null, hint: null }) } },
+        ...(clusters ? [{ provide: ClustersService, useValue: clusters }] : []),
+      ],
+    }).compile();
+    const app = mod.createNestApplication();
+    await app.init();
+    return app;
+  }
+
+  test('a single-cluster response has no clusters key at all', async () => {
+    const res = await request((await boot()).getHttpServer()).get('/health');
+    expect('clusters' in res.body).toBe(false);
+    const noRemote = await request((await boot({ hasRemote: () => false, health: () => [] })).getHttpServer()).get('/health');
+    expect('clusters' in noRemote.body).toBe(false);
+  });
+
+  test('with remote clusters the response lists their health and stays 200 whatever their state', async () => {
+    const health = [{ id: 'local', state: 'local' }, { id: 'remote-b', state: 'unreachable' }];
+    const res = await request((await boot({ hasRemote: () => true, health: () => health })).getHttpServer()).get('/health');
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('ok');
+    expect(res.body.clusters).toEqual(health);
   });
 });

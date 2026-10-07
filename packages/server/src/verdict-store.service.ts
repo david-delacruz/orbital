@@ -179,6 +179,8 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
   private pollCount = 0;
   // Newest tick summaries per orbit (see TICKS_PER_ORBIT). Cleared when the live file rotates.
   private readonly ticks = new Map<string, TickSummary[]>();
+  /** Remote clusters' ticks by cluster, then orbit. Never part of the local ticks. */
+  private readonly remoteTicks = new Map<string, Map<string, TickSummary[]>>();
 
   constructor(
     auditLogPath: string = process.env.ORBITAL_AUDIT_LOG_PATH ?? '/data/evidence.jsonl',
@@ -277,6 +279,7 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
         this.lastSeq = 0;
         this.lastHash = null;
         this.ticks.clear();
+        this.remoteTicks.clear();
       }
 
       for (const entry of entries) {
@@ -427,13 +430,46 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
   }
 
   private pushTick(tick: TickSummary): void {
-    // Only local ticks feed the local health and setup rules. Per-cluster presentation reads remote ticks
-    // separately (the server phase); until then they are simply not part of the local picture.
-    if (clusterOf(tick) !== LOCAL_CLUSTER_ID) return;
-    const list = this.ticks.get(tick.orbit) ?? [];
+    // Only local ticks feed the local health and setup rules. A remote cluster's ticks are kept apart, per
+    // cluster, for its own presentation (investigationHealthFor / setupFor).
+    const cluster = clusterOf(tick);
+    const bucket = cluster === LOCAL_CLUSTER_ID ? this.ticks : this.remoteTicksOf(cluster);
+    const list = bucket.get(tick.orbit) ?? [];
     list.push(tick);
     if (list.length > TICKS_PER_ORBIT) list.splice(0, list.length - TICKS_PER_ORBIT);
-    this.ticks.set(tick.orbit, list);
+    bucket.set(tick.orbit, list);
+  }
+
+  private remoteTicksOf(cluster: string): Map<string, TickSummary[]> {
+    let bucket = this.remoteTicks.get(cluster);
+    if (!bucket) {
+      bucket = new Map();
+      this.remoteTicks.set(cluster, bucket);
+    }
+    return bucket;
+  }
+
+  private clusterRecords(cluster: string): { verdicts: Verdict[]; ticks: TickSummary[] } {
+    const ticks = cluster === LOCAL_CLUSTER_ID ? this.getTicks() : [...(this.remoteTicks.get(cluster)?.values() ?? [])].flat();
+    return { verdicts: this.list().filter((v) => clusterOf(v) === cluster), ticks };
+  }
+
+  /** The investigation health of one cluster, from that cluster's records and ticks only (ADR 0013 D17). */
+  investigationHealthFor(cluster: string, nowMs: number = Date.now()): InvestigationHealth {
+    const scheduleIntervalMs = Number(process.env.ORBITAL_SCHEDULE_INTERVAL_MS ?? 60_000);
+    const { verdicts, ticks } = this.clusterRecords(cluster);
+    return computeInvestigationHealth(verdicts, nowMs, scheduleIntervalMs, ticks);
+  }
+
+  /** The setup status of one cluster. The in-pod API-server check describes the local cluster only, so it is
+   *  applied to `local` and left out for a remote cluster (its reachability is its ClusterHealth state). */
+  setupFor(cluster: string, opts: { namespace: string | null }, nowMs: number = Date.now()): SetupStatus {
+    const scheduleIntervalMs = Number(process.env.ORBITAL_SCHEDULE_INTERVAL_MS ?? 60_000);
+    const { verdicts, ticks } = this.clusterRecords(cluster);
+    return deriveSetupStatus({
+      verdicts, ticks, nowMs, scheduleIntervalMs, namespace: opts.namespace,
+      apiServer: cluster === LOCAL_CLUSTER_ID ? this.apiServerSource?.() : undefined,
+    });
   }
 
   /** Every retained tick summary (up to the newest few per orbit). */

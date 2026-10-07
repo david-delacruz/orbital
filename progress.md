@@ -2,6 +2,23 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## Remote cluster support P4: the server reads, filters and guards per cluster
+
+Server (plus the shared fixed health sentences moved to core). Zero-config: no `ORBITAL_CLUSTERS_PATH` means `/api/clusters` lists only `local`, `/health` has no `clusters` key, `?cluster=` other than `local` is 404/400. Local commit.
+
+```
+RED   core verdict/cluster.spec (CLUSTER_FAILURE_MESSAGE)   1 failed                          exit 1 -> GREEN 16 passed (orchestrator re-exports it; clusters specs 70 passed)
+RED   server cluster/clusters-config.spec                   Cannot find module                 exit 1 -> GREEN 7 passed
+RED   server verdict-store.clusters.spec (investigationHealthFor/setupFor, remote tick rotation)  2 failed  exit 1 -> GREEN 6 passed
+RED   server cluster/clusters.controller.spec               Cannot find module                 exit 1 -> GREEN 7 passed (PP4: hostile orchestrator reply -> fixed sentences, no address/token/namespace)
+RED   server cluster.controller.spec (cluster param, live per verdict cluster)  7 failed        exit 1 -> GREEN 81 passed (cluster dir)
+RED   verdicts/apply/scan/health specs                       16 failed                          exit 1 -> GREEN 73 passed
+RED   app.module.integration.spec (real DI: /api/clusters, /health clusters, scan cluster)  2 failed  exit 1 -> GREEN 5 passed
+CHAR  cluster-reader-registry.spec 7 passed; mutation (StaticScope.inScope -> true) -> 1 failed, restored
+GATE  build=0 typecheck=0 lint=0 test=0 (core 3351, orbits 59/91/80/118, ui 233, server 323+2, orchestrator 459, evals 46) chart-render(HEAD script)=0 chart-rbac=0 chart-package=0 release-version=0 remote-reader-rbac=0 ovh-render-identical=0 audit(high)=0
+```
+Deviations from the plan text (current tree): the reader's namespace guard already took a predicate, so `parseEvidenceRefIn` was not added; a remote reader is `KubeClusterReader` over a `StaticScope` of the configured namespaces (no `listNamespace` on the remote); a remote namespace outside the list is 400 `namespace-out-of-scope` like local (not 404); `/api/resources` gains `cluster` only for remote reads (the local body is byte-identical); the local `/api/clusters` namespaces come from the static watch env (empty when the scope is `all`/selector); `/health` reads a synchronous cached snapshot (`ClustersService.health()`) so its handler stays sync; the 409 sits in `apply`/`respond` only (the approvals routes carry an approval id, never a verdict, and an approval is only ever created for a local verdict); remote reader read failures log a fixed line with the cluster id, never the error text; `CLUSTER_FAILURE_MESSAGE` moved to core so the server re-derives messages from the state instead of trusting the orchestrator reply.
+
 ## Remote cluster support P3: orchestrator gate, wiring, scoping, /internal/clusters
 
 Orchestrator (plus one local-only guard in the server store). Zero-config path unchanged: `ORBITAL_CLUSTERS_PATH` unset means no remote loops, no gate, no `/internal/clusters` route, same log lines. Local commit.

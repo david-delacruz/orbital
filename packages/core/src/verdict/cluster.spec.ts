@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'vitest';
-import { LOCAL_CLUSTER_ID, ClusterIdSchema, clusterOf, CLUSTER_HEALTH_STATES } from './cluster.js';
+import { LOCAL_CLUSTER_ID, ClusterIdSchema, clusterOf, CLUSTER_HEALTH_STATES, CLUSTER_FAILURE_MESSAGE } from './cluster.js';
 import { VerdictSchema } from './verdict.js';
 import { vrd0142Fixture } from './__fixtures__/vrd-0142.js';
 
@@ -19,5 +19,9 @@ describe('cluster id', () => {
   });
   test('health states are the fixed contract the server and UI share', () => {
     expect(CLUSTER_HEALTH_STATES).toEqual(['local', 'pending', 'unknown', 'reachable', 'unreachable', 'unauthorized', 'forbidden', 'tls-error', 'credential-missing', 'credential-invalid']);
+  });
+  test('every failing state has one fixed sentence, shared by the orchestrator and the server', () => {
+    expect(Object.keys(CLUSTER_FAILURE_MESSAGE).sort()).toEqual(['credential-invalid', 'credential-missing', 'forbidden', 'tls-error', 'unauthorized', 'unreachable']);
+    for (const m of Object.values(CLUSTER_FAILURE_MESSAGE)) expect(m).toMatch(/^[A-Z][^\n]{10,200}\.$/);
   });
 });

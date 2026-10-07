@@ -26,3 +26,21 @@ export interface ClusterHealth {
   nextAttemptAt: string | null;
   tokenExpiresAt: string | null;
 }
+
+/** The states a failing remote probe can land in. */
+export type ClusterFailureState = Extract<
+  ClusterHealthState,
+  'unreachable' | 'unauthorized' | 'forbidden' | 'tls-error' | 'credential-missing' | 'credential-invalid'
+>;
+
+/** One fixed sentence per failing state. Never error text: a client or provider error can carry endpoints,
+ *  paths or key fragments, so only these strings ever reach a verdict record, a log line or the API. The
+ *  orchestrator writes them; the server re-derives them from the state instead of trusting a reply. */
+export const CLUSTER_FAILURE_MESSAGE: Record<ClusterFailureState, string> = {
+  unreachable: 'No answer from the API server (network path, firewall, or Tailscale ACL).',
+  'tls-error': 'TLS verification failed: wrong ca.crt, or the server address is not in the certificate (set tlsServerName or add --tls-san).',
+  unauthorized: 'The API server rejected the token (expired or revoked); rotate it.',
+  forbidden: 'The token is valid but cannot read the watched namespace; apply the RoleBinding.',
+  'credential-missing': 'No token or ca.crt is mounted; create the Secret named in existingSecret.',
+  'credential-invalid': 'The mounted token is not a valid token; recreate the Secret.',
+};

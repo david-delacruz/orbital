@@ -1,24 +1,9 @@
 import {
-  ApiServerTimeoutError, classifyApiServerError, CredentialError, describeApiServerError,
-  type ClusterHealth, type ClusterHealthState,
+  ApiServerTimeoutError, classifyApiServerError, CLUSTER_FAILURE_MESSAGE, CredentialError, describeApiServerError,
+  type ClusterFailureState, type ClusterHealth,
 } from '@orbital/core';
 
-/** The states a failing remote probe can land in. */
-export type ClusterFailureState = Extract<
-  ClusterHealthState,
-  'unreachable' | 'unauthorized' | 'forbidden' | 'tls-error' | 'credential-missing' | 'credential-invalid'
->;
-
-/** One fixed sentence per failing state. Never error text: a client or provider error can carry endpoints,
- *  paths or key fragments, so only these strings ever reach a verdict record, a log line or the API. */
-export const CLUSTER_FAILURE_MESSAGE: Record<ClusterFailureState, string> = {
-  unreachable: 'No answer from the API server (network path, firewall, or Tailscale ACL).',
-  'tls-error': 'TLS verification failed: wrong ca.crt, or the server address is not in the certificate (set tlsServerName or add --tls-san).',
-  unauthorized: 'The API server rejected the token (expired or revoked); rotate it.',
-  forbidden: 'The token is valid but cannot read the watched namespace; apply the RoleBinding.',
-  'credential-missing': 'No token or ca.crt is mounted; create the Secret named in existingSecret.',
-  'credential-invalid': 'The mounted token is not a valid token; recreate the Secret.',
-};
+export { CLUSTER_FAILURE_MESSAGE, type ClusterFailureState };
 
 /** The remote probe timeout. It is the shared API-server check's own timeout error, so the shared classifier
  *  treats it as unreachable without a second vocabulary. */
