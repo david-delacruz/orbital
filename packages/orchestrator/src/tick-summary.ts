@@ -50,8 +50,9 @@ export interface BuildTickSummaryInput {
   orbit: TickSummary['orbit'];
   startedAt: string;
   finishedAt: string;
-  namespace: string;
-  /** Total investigation kinds the orbit has. */
+  /** The single watched namespace (legacy). Omitted for an aggregated multi-namespace run. */
+  namespace?: string;
+  /** Kind-runs in this tick: the orbit's kinds, times the namespaces entered in a multi-namespace run. */
   kinds: number;
   /** Kinds not attempted because the daily spend cap was already reached (announcement included). */
   capSkipped: number;
@@ -60,7 +61,25 @@ export interface BuildTickSummaryInput {
   kubeApi: TickSummary['kubeApi'];
   dailyCapReached: boolean;
   tally: ResourceTally;
+  /** Aggregated multi-namespace run (ADR 0011 D9): `failed` holds one entry per failed kind-run
+   *  and is collapsed to distinct triples here, with the exact count kept in `failedCount`. */
+  scope?: NonNullable<TickSummary['scope']>;
 }
+
+/** Distinct (kind, reason, cause) triples, in first-seen order, bounded by the schema's list limit. */
+function distinctFailures(failed: TickSummary['failed']): TickSummary['failed'] {
+  const seen = new Set<string>();
+  const out: TickSummary['failed'] = [];
+  for (const f of failed) {
+    const key = `${f.kind}|${f.reason}|${f.cause ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(f);
+  }
+  return out.slice(0, MAX_DISTINCT_FAILURES);
+}
+
+const MAX_DISTINCT_FAILURES = 64;
 
 /** Throws (ZodError) if anything is outside the fixed vocabulary; the caller treats that as a failed append. */
 export function buildTickSummary(i: BuildTickSummaryInput): TickSummary {
@@ -69,12 +88,13 @@ export function buildTickSummary(i: BuildTickSummaryInput): TickSummary {
     orbit: i.orbit,
     startedAt: i.startedAt,
     finishedAt: i.finishedAt,
-    namespace: i.namespace,
+    ...(i.namespace !== undefined ? { namespace: i.namespace } : {}),
     kinds: i.kinds,
     attempted,
     completed: attempted - i.failed.length,
     findings: i.findings,
-    failed: i.failed,
+    failed: i.scope ? distinctFailures(i.failed) : i.failed,
+    ...(i.scope ? { failedCount: i.failed.length, scope: i.scope } : {}),
     kubeApi: i.kubeApi,
     dailyCapReached: i.dailyCapReached,
     resourcesRead: { ...i.tally },

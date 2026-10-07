@@ -174,3 +174,28 @@ describe('computeInvestigationHealth with tick summaries', () => {
     expect(computeInvestigationHealth([], NOW, 15 * MIN, [tick('workloads', 2, nulls(2), MIN)]).cause).toBeNull();
   });
 });
+
+describe('computeInvestigationHealth with aggregated multi-namespace ticks (ADR 0011 D9)', () => {
+  const agg = (orbit: TickSummary['orbit'], attempted: number, failedCount: number, distinct: number): TickSummary => {
+    const { namespace: _ns, ...rest } = tick(orbit, attempted, [], MIN);
+    return {
+      ...rest, kinds: attempted, attempted, completed: attempted - failedCount, failedCount,
+      failed: Array.from({ length: distinct }, (_, i) => ({ kind: `k-${i}`, reason: 'error' as const, cause: null })),
+      scope: { mode: 'all', total: 5, visited: 5, billed: 3, deferred: 0 },
+    };
+  };
+
+  test('failed kind-runs come from failedCount, not from the list of distinct triples', () => {
+    // 20 attempted, 12 failed, but only 1 distinct failure triple: the ratio rule must see 12.
+    const h = computeInvestigationHealth([], NOW, 15 * MIN, [agg('workloads', 20, 12, 1)]);
+    expect(h.failedLastTick).toBe(12);
+    expect(h.failing).toBe(true);
+  });
+
+  test('a minority of failures across namespaces is degraded, not failing', () => {
+    const h = computeInvestigationHealth([], NOW, 15 * MIN, [agg('workloads', 20, 3, 1)]);
+    expect(h.failedLastTick).toBe(3);
+    expect(h.failing).toBe(false);
+    expect(h.degraded).toBe(true);
+  });
+});

@@ -340,3 +340,16 @@ describe('investigations_failing wording (F6)', () => {
     expect(derive(allFailing(null)).detail).toContain('not recognised');
   });
 });
+
+describe('computeOrbitStatuses with aggregated multi-namespace ticks (ADR 0011 D9)', () => {
+  test('failed counts come from failedCount and the orbit is partial when only some kind-runs failed', () => {
+    const { namespace: _ns, ...base } = tk('workloads', 20, [], MIN);
+    const aggregated: TickSummary = {
+      ...base, kinds: 20, attempted: 20, completed: 17, failedCount: 3,
+      failed: [{ kind: 'k-0', reason: 'error', cause: null }],
+      scope: { mode: 'all', total: 5, visited: 5, billed: 2, deferred: 0 },
+    };
+    const w = computeOrbitStatuses([aggregated], NOW, INTERVAL).find((o) => o.orbit === 'Workloads')!;
+    expect(w).toMatchObject({ status: 'partial', attempted: 20, failed: 3 });
+  });
+});

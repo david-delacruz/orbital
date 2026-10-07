@@ -17,28 +17,49 @@ export type ResourceKey = (typeof RESOURCE_KEYS)[number];
 export const TICK_ORBITS = ['workloads', 'network', 'identity', 'posture'] as const;
 export type TickOrbit = (typeof TICK_ORBITS)[number];
 
-const count = z.number().int().min(0).max(64);
+/** Aggregated multi-namespace ticks sum kind-runs over the visited namespaces (ADR 0011 D9). */
+const bigCount = z.number().int().min(0).max(1_000_000);
+
+/** Present only on aggregated ticks (more than one namespace watched): a closed enum and small
+ *  integers, never a namespace name, so the entry stays free of cluster text. */
+export const TickScopeSchema = z.object({
+  mode: z.enum(['all', 'list', 'selector']),
+  total: bigCount,
+  visited: bigCount,
+  billed: bigCount,
+  deferred: bigCount,
+}).strict();
 
 export const TickSummarySchema = z.object({
   orbit: z.enum(TICK_ORBITS),
   startedAt: z.string().datetime(),
   finishedAt: z.string().datetime(),
-  namespace: z.string().regex(/^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/),
-  kinds: count,
-  attempted: count,
-  completed: count,
-  findings: count,
+  /** The single watched namespace. Absent on aggregated ticks (see `scope`). */
+  namespace: z.string().regex(/^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/).optional(),
+  kinds: bigCount,
+  attempted: bigCount,
+  completed: bigCount,
+  findings: bigCount,
   failed: z.array(z.object({
     kind: z.string().regex(/^[a-z0-9-]{1,64}$/),
     reason: z.enum(['budget', 'timeout', 'context', 'error']),
     cause: z.enum(ALL_FAILURE_CAUSES).nullable(),
   }).strict()).max(64),
+  /** Exact number of failed kind-runs when `failed` lists only distinct triples (aggregated ticks). */
+  failedCount: bigCount.optional(),
+  scope: TickScopeSchema.optional(),
   kubeApi: z.enum(['ok', 'unreachable', 'unauthorized', 'error', 'unknown']),
   dailyCapReached: z.boolean(),
   resourcesRead: z.partialRecord(z.enum(RESOURCE_KEYS), z.number().int().min(0)),
 }).strict();
 
 export type TickSummary = z.infer<typeof TickSummarySchema>;
+
+/** Failed kind-runs in a tick: the exact count when the tick carries one, else the list length (every
+ *  legacy single-namespace tick lists one entry per failure). */
+export function tickFailedCount(tick: Pick<TickSummary, 'failed' | 'failedCount'>): number {
+  return tick.failedCount ?? tick.failed.length;
+}
 
 export const TICK_TOOL = 'orbital.tick';
 const TICK_ACTOR = 'orbital-orchestrator';

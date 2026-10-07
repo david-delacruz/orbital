@@ -1,6 +1,9 @@
 import { fileURLToPath } from 'node:url';
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
-import { DailyBudget, InputGate, JsonlAuditStore, createRunObserver, type AuditAppender } from '@orbital/core';
+import {
+  DailyBudget, InputGate, JsonlAuditStore, createRunObserver, effectiveMaxUsdPerRun, formatScope, isMultiNamespace,
+  parseWatchScopeEnv, resolveNamespaces, type AuditAppender, type LiveNamespace,
+} from '@orbital/core';
 import {
   createKubeClients, createWorkloadsTrustedRegistry,
   createListPodsTool, createListDeploymentsTool, createListEventsTool,
@@ -38,15 +41,58 @@ import { NETWORK_ORBIT, IDENTITY_ORBIT, POSTURE_ORBIT } from './orbit-registry.j
 import { readModelConfig, describeModelConfig } from './model-config.js';
 import { buildModelClients } from './model-clients.js';
 import { registerModelPricing } from './model-pricing.js';
+import { createNamespaceLister } from './scope/namespace-lister.js';
+import { RotationStore } from './scope/rotation-store.js';
 import { createKubeProbe } from './kube-probe.js';
 
 const DAY_MS = 1000 * 60 * 60 * 24;
 const HOUR_MS = 1000 * 60 * 60;
 
-function requiredEnv(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`missing required env var: ${name}`);
-  return value;
+const ORBIT_COUNT = 4;
+
+function envNumber(env: Record<string, string | undefined>, name: string): number | undefined {
+  const raw = env[name];
+  if (raw === undefined || raw === '') return undefined;
+  const parsed = Number(raw);
+  if (Number.isNaN(parsed)) throw new Error(`invalid numeric env var: ${name}="${raw}"`);
+  return parsed;
+}
+
+export interface ScopeRunFieldsDeps {
+  createLister(selector?: string): () => Promise<LiveNamespace[]>;
+  createRotation(statePath: string): NonNullable<RunConfig['scope']>['rotation'];
+}
+
+/** The scope-dependent RunConfig fields (ADR 0011): which namespaces to visit and the per-run cap.
+ *  Legacy env (ORBITAL_WATCH_NAMESPACE only) yields no `scope` and today's cap, so the single-namespace
+ *  path is untouched. A multi-namespace scope clamps the per-run cap to its share of the daily cap. */
+export function buildScopeRunFields(
+  env: Record<string, string | undefined>,
+  deps: ScopeRunFieldsDeps,
+): { namespace: string; scope?: NonNullable<RunConfig['scope']>; maxUsdPerRun: number | undefined; description: string } {
+  const watch = parseWatchScopeEnv(env);
+  const configuredRunCap = envNumber(env, 'ORBITAL_MAX_USD_PER_RUN');
+  const description = formatScope(watch);
+  if (!isMultiNamespace(watch)) {
+    return { namespace: watch.namespaces[0]!, maxUsdPerRun: configuredRunCap, description };
+  }
+  const lister = deps.createLister(watch.mode === 'selector' ? watch.selector : undefined);
+  const rotation = deps.createRotation(env.ORBITAL_SCOPE_ROTATION_STATE_PATH || '/data/scope-rotation.json');
+  const scope: NonNullable<RunConfig['scope']> = {
+    mode: watch.mode as 'all' | 'list' | 'selector',
+    resolve: async () => resolveNamespaces(watch, watch.mode === 'list' ? undefined : await lister()),
+    rotation,
+    maxNamespacesPerRun: envNumber(env, 'ORBITAL_MAX_NAMESPACES_PER_RUN') ?? 10,
+  };
+  const maxUsdPerRun = effectiveMaxUsdPerRun({
+    maxUsdPerRun: configuredRunCap,
+    maxUsdPerDay: envNumber(env, 'ORBITAL_MAX_USD_PER_DAY'),
+    dailyCapMinTicks: envNumber(env, 'ORBITAL_DAILY_CAP_MIN_TICKS') ?? 4,
+    orbitCount: ORBIT_COUNT,
+    multi: true,
+  });
+  // `namespace` is unused when `scope` is set (the run visits resolved namespaces); a placeholder keeps the type.
+  return { namespace: '*', scope, maxUsdPerRun, description };
 }
 
 function buildWorkloadsRegistry() {
@@ -208,8 +254,6 @@ export function createInternalAuditListener(
 }
 
 async function main(): Promise<void> {
-  const namespace = requiredEnv('ORBITAL_WATCH_NAMESPACE');
-
   const modelConfig = readModelConfig(process.env);
   registerModelPricing(modelConfig.byo.pricing ? { model: modelConfig.byo.model, ...modelConfig.byo.pricing } : undefined);
   const { triageClient, verdictClient, notes } = buildModelClients(modelConfig);
@@ -265,11 +309,16 @@ async function main(): Promise<void> {
     `daily cap ${maxUsdPerDay ? `$${maxUsdPerDay}` : 'none'}`,
   );
 
+  const scopeFields = buildScopeRunFields(process.env, {
+    createLister: (selector) => createNamespaceLister(createKubeClients().core, selector),
+    createRotation: (statePath) => new RotationStore({ statePath }),
+  });
   const sharedRunConfigFields = {
-    namespace, triageClient, verdictClient, store, runObserver, inputGate, dailyBudget,
+    namespace: scopeFields.namespace, scope: scopeFields.scope,
+    triageClient, verdictClient, store, runObserver, inputGate, dailyBudget,
     // One fixed-vocabulary status record per orbit run, and a read-only GET /version reachability check.
     recordTickSummary: true, kubeProbe: createKubeProbe(),
-    maxUsdPerRun: optionalNumericEnv('ORBITAL_MAX_USD_PER_RUN'),
+    maxUsdPerRun: scopeFields.maxUsdPerRun,
     slack: slackWebhookUrl ? { webhookUrl: slackWebhookUrl, uiBaseUrl: process.env.ORBITAL_UI_BASE_URL } : undefined,
     webhook: webhookUrl ? { url: webhookUrl } : undefined,
   };
@@ -322,11 +371,12 @@ async function main(): Promise<void> {
   // the real, combined exposure visible to whoever configures ORBITAL_MAX_USD_PER_RUN.
   if (sharedRunConfigFields.maxUsdPerRun !== undefined) {
     console.log(
-      `[orchestrator] cost cap: ${sharedRunConfigFields.maxUsdPerRun} USD per orbit per run, ` +
+      `[orchestrator] cost cap: ${sharedRunConfigFields.maxUsdPerRun} USD per orbit per run` +
+      `${scopeFields.scope ? ' (effective: min of ORBITAL_MAX_USD_PER_RUN and the per-tick share of the daily cap)' : ''}, ` +
       `${4 * sharedRunConfigFields.maxUsdPerRun} USD worst-case combined across 4 active orbits`,
     );
   }
-  console.log(`[orchestrator] starting scheduler: namespace=${namespace} intervalMs=${intervalMs} retentionMaxAgeDays=${retentionMaxAgeDays || 'disabled'}`);
+  console.log(`[orchestrator] starting scheduler: scope=${scopeFields.description} intervalMs=${intervalMs} retentionMaxAgeDays=${retentionMaxAgeDays || 'disabled'}`);
   // Four independent orbits, fanned out as four independent runInitialAndSchedule() loops in
   // this one process/pod (Durable Decision: OPEN-1 Option C -- same pod/process, same
   // ServiceAccount, extended Role; no new Deployment). All loops share the same

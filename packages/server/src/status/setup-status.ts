@@ -1,5 +1,5 @@
 import {
-  FAILURE_CAUSE, TICK_ORBITS, type ResourceKey, type TickSummary, type Verdict,
+  FAILURE_CAUSE, TICK_ORBITS, tickFailedCount, type ResourceKey, type TickSummary, type Verdict,
 } from '@orbital/core';
 import { KUBE_DENIED_PREFIX, computeInvestigationHealth, latestPerOrbit } from '../investigation-health.js';
 import { INVESTIGATIONS_FAILING_KUBE_DETAIL, NOTHING_FOUND_EMPTY_DETAIL, SETUP_COPY, fillTemplate, formatResources } from './setup-copy.js';
@@ -55,7 +55,7 @@ export function computeOrbitStatuses(
   return TICK_ORBITS.map((orbit) => {
     const t = latest.get(orbit);
     if (!t) return { orbit: ORBIT_LABEL[orbit], status: 'pending' as const, lastTickAt: null, attempted: 0, failed: 0 };
-    const failed = t.failed.length;
+    const failed = tickFailedCount(t);
     let status: OrbitRunStatus;
     if (isOrbitStale(t, nowMs, scheduleIntervalMs)) status = 'stale';
     else if (t.dailyCapReached && t.attempted === 0) status = 'paused';

@@ -12,6 +12,17 @@ $ git diff --quiet -- charts packages && echo P0-SCOPE-OK  -> P0-SCOPE-OK
 ```
 Deviations: baseline rendered from 9b503b1 (not 4e360c7); ADR numbers are 0011/0012 because 0010 is taken.
 
+### P2 orchestrator multi-namespace fan-out
+
+```
+RED   $ pnpm -F @orbital/orchestrator exec vitest run src/run.scope -> exit 1 (14 failed: result.scope undefined / ctx.namespace unused-in-multi); instrument-client onModelCall 1 failed; 4x assemble-verdict stamping 2 failed each; main buildScopeRunFields not a function (5 failed); core tick scope/failedCount 4 failed; server health/setup-status failedCount 3 failed
+GREEN $ pnpm -F @orbital/orchestrator test -> 35 files, 296 passed (incl. run.scope PP4 grid 108 runs, PP9 spy registry, rotation-store, scoped-gate, namespace-lister, main buildScopeRunFields)
+$ pnpm -r run build && pnpm typecheck && pnpm lint && CI=true pnpm test -> exit 0 (core 3235, server 196, ui 197+1 skipped, orchestrator 296, orbits 117/56/88/77, evals 46)
+$ git diff --numstat 4e360c7 -- run.spec.ts run.cost-guards.spec.ts | awk '{d+=$2} END {exit d!=0}' -> PP7-OK (0 deleted lines)
+$ grep -c 'await appendVerdict(' packages/orchestrator/src/run.ts -> 1 (the plan's literal 'appendVerdict(' grep counts comments: 4 before and after)
+```
+Tick representation (ADR 0011 D9): one aggregated orbital.tick per orbit run, optional namespace/failedCount/scope, strict schema kept.
+
 ### P1 core scope model (pure)
 
 ```

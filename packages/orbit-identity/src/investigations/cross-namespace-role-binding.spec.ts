@@ -56,7 +56,8 @@ describe('investigateCrossNamespaceRoleBinding', () => {
 
     expect(calls).toEqual(['list_role_bindings']);
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
-    expect(verdict.affectedAsset).toEqual({ namespace: 'kube-system', owner: 'cross-ns-binding' });
+    // ADR 0011 D5: the verdict is filed under the namespace the code investigated (where the binding lives); the foreign subject namespace stays in the evidence and the narrative.
+    expect(verdict.affectedAsset).toEqual({ namespace: 'orbital-evals', owner: 'cross-ns-binding' });
     expect(verdict.evidence[0].rawFields).toEqual({
       roleBindings: [{
         name: 'cross-ns-binding', namespace: 'orbital-evals', labels: { 'orbital.dev/incident-id': 'cross-namespace-role-binding' },
@@ -90,7 +91,7 @@ describe('investigateCrossNamespaceRoleBinding', () => {
     if (!verdict) throw new Error('expected a verdict, got null');
 
     expect(VerdictSchema.parse(verdict)).toBeTruthy();
-    expect(verdict.affectedAsset).toEqual({ namespace: 'kube-system', owner: 'rb1' });
+    expect(verdict.affectedAsset).toEqual({ namespace: 'orbital-evals', owner: 'rb1' }); // ADR 0011 D5, see above
     expect(store.append).toHaveBeenCalledTimes(1);
   });
 

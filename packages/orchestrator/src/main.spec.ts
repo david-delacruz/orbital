@@ -8,6 +8,7 @@ import * as runModule from './run.js';
 import * as schedulerModule from './scheduler.js';
 import {
   runInitialAndSchedule, stopSchedulers, startOrbits, exitIfAllOrbitsFailed, createInternalAuditListener,
+  buildScopeRunFields,
 } from './main.js';
 
 // ---------------------------------------------------------------------------
@@ -546,5 +547,76 @@ describe('createInternalAuditListener scan routes', () => {
   test('without a scan service the route does not exist', async () => {
     const base = await start(undefined);
     expect((await fetch(`${base}/internal/scan`)).status).toBe(404);
+  });
+});
+
+describe('buildScopeRunFields (ADR 0011)', () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const deps = () => {
+    const lister = vi.fn(async () => [{ name: 'team-a' }, { name: 'kube-system' }, { name: 'orbital' }]);
+    const rotation = { order: vi.fn((_o: string, ns: string[]) => ns), markVisited: vi.fn() };
+    return {
+      lister, rotation,
+      createLister: vi.fn((_selector?: string) => lister),
+      createRotation: vi.fn((_path: string) => rotation),
+    };
+  };
+  const setEnv = (env: Record<string, string>) => {
+    for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);
+  };
+
+  test('legacy env: no scope, the namespace and the per-run cap pass through unchanged', () => {
+    setEnv({ ORBITAL_WATCH_NAMESPACE: 'apps', ORBITAL_MAX_USD_PER_RUN: '5', ORBITAL_MAX_USD_PER_DAY: '5' });
+    const d = deps();
+    const f = buildScopeRunFields(process.env, d);
+    expect(f.scope).toBeUndefined();
+    expect(f.namespace).toBe('apps');
+    expect(f.maxUsdPerRun).toBe(5);
+    expect(d.createLister).not.toHaveBeenCalled();
+    expect(d.createRotation).not.toHaveBeenCalled();
+  });
+
+  test('all mode: clamps the per-run cap to the daily share, defaults K to 10, resolves live namespaces through the scope', async () => {
+    setEnv({
+      ORBITAL_WATCH_MODE: 'all', ORBITAL_WATCH_EXCLUDE: 'kube-system,orbital',
+      ORBITAL_MAX_USD_PER_RUN: '5', ORBITAL_MAX_USD_PER_DAY: '5',
+    });
+    const d = deps();
+    const f = buildScopeRunFields(process.env, d);
+    expect(f.maxUsdPerRun).toBe(0.3125);
+    expect(f.scope).toBeDefined();
+    expect(f.scope!.mode).toBe('all');
+    expect(f.scope!.maxNamespacesPerRun).toBe(10);
+    expect(await f.scope!.resolve()).toEqual(['team-a']);
+    expect(d.createLister).toHaveBeenCalledWith(undefined);
+    expect(d.createRotation).toHaveBeenCalledWith('/data/scope-rotation.json');
+  });
+
+  test('selector mode passes the selector to the lister; K, the min-ticks divisor and the state path come from env', () => {
+    setEnv({
+      ORBITAL_WATCH_MODE: 'selector', ORBITAL_WATCH_SELECTOR: 'team=x',
+      ORBITAL_MAX_NAMESPACES_PER_RUN: '3', ORBITAL_DAILY_CAP_MIN_TICKS: '8',
+      ORBITAL_MAX_USD_PER_RUN: '5', ORBITAL_MAX_USD_PER_DAY: '16',
+      ORBITAL_SCOPE_ROTATION_STATE_PATH: '/tmp/rot.json',
+    });
+    const d = deps();
+    const f = buildScopeRunFields(process.env, d);
+    expect(d.createLister).toHaveBeenCalledWith('team=x');
+    expect(d.createRotation).toHaveBeenCalledWith('/tmp/rot.json');
+    expect(f.scope).toMatchObject({ mode: 'selector', maxNamespacesPerRun: 3 });
+    expect(f.maxUsdPerRun).toBe(0.5);
+  });
+
+  test('list mode resolves to exactly the listed namespaces without listing the cluster', async () => {
+    setEnv({ ORBITAL_WATCH_MODE: 'list', ORBITAL_WATCH_NAMESPACES: 'b,a' });
+    const d = deps();
+    const f = buildScopeRunFields(process.env, d);
+    expect(await f.scope!.resolve()).toEqual(['a', 'b']);
+    expect(d.lister).not.toHaveBeenCalled();
+    expect(f.maxUsdPerRun).toBeUndefined();
+  });
+
+  test('without any scope variable it throws a clear error', () => {
+    expect(() => buildScopeRunFields({}, deps())).toThrow(/no watch scope configured/);
   });
 });

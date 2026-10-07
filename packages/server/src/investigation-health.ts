@@ -1,4 +1,4 @@
-import { FAILURE_CAUSE, type TickSummary, type Verdict } from '@orbital/core';
+import { FAILURE_CAUSE, tickFailedCount, type TickSummary, type Verdict } from '@orbital/core';
 
 /** Whether investigations are actually completing, as opposed to whether the orchestrator is
  *  alive. The two are different: when the model provider ran out of credit, the orchestrator kept
@@ -106,8 +106,8 @@ export function computeInvestigationHealth(
     // DD8: a ratio over each orbit's latest run. An orbit with every attempted check failing is
     // failing on its own, so one healthy orbit cannot average it away.
     const A = latest.reduce((n, t) => n + t.attempted, 0);
-    const F = latest.reduce((n, t) => n + t.failed.length, 0);
-    const failing = (A > 0 && 2 * F >= A) || latest.some((t) => t.attempted > 0 && t.failed.length === t.attempted);
+    const F = latest.reduce((n, t) => n + tickFailedCount(t), 0);
+    const failing = (A > 0 && 2 * F >= A) || latest.some((t) => t.attempted > 0 && tickFailedCount(t) === t.attempted);
     return {
       failing,
       degraded: F > 0 && !failing,

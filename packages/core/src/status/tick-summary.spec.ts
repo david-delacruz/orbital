@@ -9,7 +9,7 @@ import { appendVerdict } from '../verdict/verdict-log.js';
 import { vrd0142Fixture } from '../verdict/__fixtures__/vrd-0142.js';
 import { kubeDeniedCause } from './failure-causes.js';
 import {
-  appendTickSummary, parseTickSummaryFromEntry, TickSummarySchema, RESOURCE_KEYS, type TickSummary,
+  appendTickSummary, parseTickSummaryFromEntry, tickFailedCount, TickSummarySchema, RESOURCE_KEYS, type TickSummary,
 } from './tick-summary.js';
 
 function makeStore() {
@@ -139,6 +139,64 @@ describe('tick entries and compliance exports', () => {
       const bundle = await exportEvidence(store, 'SOC 2', '2026-10-08T12:00:00.000Z');
       expect(bundle.entries.map((e) => e.tool)).toEqual(['verdict.append', 'verdict.append']);
       expect(bundle.summary.total).toBe(2);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// ADR 0011 D9: one aggregated tick per orbit run when more than one namespace is watched.
+describe('aggregated multi-namespace ticks', () => {
+  const { namespace: _legacyNamespace, ...base } = summary();
+  const multi = (over: Record<string, unknown> = {}) => ({
+    ...base,
+    kinds: 40, attempted: 40, completed: 31, findings: 2,
+    failed: [{ kind: 'crashloop', reason: 'error', cause: kubeDeniedCause('list_pods') }],
+    failedCount: 9,
+    scope: { mode: 'all', total: 12, visited: 10, billed: 6, deferred: 2 },
+    ...over,
+  });
+  const entryOf = (args: Record<string, unknown>): AuditEntry => ({
+    seq: 1, hash: 'h', prevHash: 'p', timestamp: '2026-10-08T10:00:20.000Z',
+    actor: 'orbital-orchestrator', tool: 'orbital.tick', args, decision: 'log',
+  });
+
+  test('parses without a namespace, with scope counts and failedCount', () => {
+    const parsed = parseTickSummaryFromEntry(entryOf(multi()))!;
+    expect(parsed.namespace).toBeUndefined();
+    expect(parsed.scope).toEqual({ mode: 'all', total: 12, visited: 10, billed: 6, deferred: 2 });
+    expect(tickFailedCount(parsed)).toBe(9);
+  });
+
+  test('a legacy single-namespace tick still parses and counts failed by the list length', () => {
+    const parsed = parseTickSummaryFromEntry(entryOf({ ...summary() }))!;
+    expect(parsed.namespace).toBe('firstrun-apps');
+    expect(parsed.scope).toBeUndefined();
+    expect(tickFailedCount(parsed)).toBe(2);
+  });
+
+  test('stays strict: scope takes only small integers and a mode enum, no free text or extra keys', () => {
+    expect(() => parseTickSummaryFromEntry(entryOf(multi({ scope: { mode: 'single', total: 1, visited: 1, billed: 1, deferred: 0 } })))).toThrow();
+    expect(() => parseTickSummaryFromEntry(entryOf(multi({ scope: { mode: 'all', total: 1, visited: 1, billed: 1, deferred: 0, note: 'x' } })))).toThrow();
+    expect(() => parseTickSummaryFromEntry(entryOf(multi({ scope: { mode: 'all', total: -1, visited: 0, billed: 0, deferred: 0 } })))).toThrow();
+    expect(() => parseTickSummaryFromEntry(entryOf(multi({ failedCount: 'many' })))).toThrow();
+    expect(() => parseTickSummaryFromEntry(entryOf(multi({ namespace: 'Bad NS' })))).toThrow();
+  });
+
+  test('counts above the single-namespace bound are valid (kinds x namespaces)', () => {
+    expect(() => TickSummarySchema.parse(multi({ kinds: 400, attempted: 400, completed: 400, failed: [], failedCount: 0 }))).not.toThrow();
+  });
+
+  test('chains in a real hash-chained store next to a legacy tick', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tick-multi-'));
+    try {
+      const store = new JsonlAuditStore(path.join(dir, 'e.jsonl'));
+      await appendTickSummary(store, summary());
+      await appendTickSummary(store, TickSummarySchema.parse(multi()));
+      expect((await store.verifyChain()).valid).toBe(true);
+      const read: AuditEntry[] = [];
+      for await (const e of store.read()) read.push(e);
+      expect(parseTickSummaryFromEntry(read[1]!)).toEqual(TickSummarySchema.parse(multi()));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
