@@ -65,6 +65,17 @@ const FLOW_TARGETS: Record<(typeof LIVE_ORBIT_NAMES)[number], { x: number; y: nu
 /** States that need no banner above the verdict list: all-clear and in-progress states, and the spend
  *  cap (which has its own banner). Every other state is shown whenever verdicts exist, because the
  *  empty-rail panel is not rendered then. */
+/** One fixed, accurate headline per failing API-server check state; the server's fixed hint follows it. */
+const API_ALERT_HEADLINE: Record<'unreachable' | 'unauthorized' | 'tls' | 'error', string> = {
+  unreachable: 'Orbital cannot reach the Kubernetes API server.',
+  unauthorized: "The Kubernetes API server rejected Orbital's credentials.",
+  tls: 'Orbital cannot establish a trusted TLS connection to the Kubernetes API server.',
+  error: 'The Kubernetes API server check failed.',
+};
+
+/** Investigation failure causes (packages/core failure-causes.ts) that the API banner already explains. */
+const API_SERVER_FAILURE_CAUSE = /^the Kubernetes API (server is unreachable|rejected)/;
+
 const NO_BANNER_SETUP_STATES = new Set<string>(['nothing_found', 'healthy', 'waiting_for_first_scan', 'daily_cap_reached']);
 
 /** `orbitStatus.findingSummary` is server-derived from the top open verdict's title
@@ -416,6 +427,8 @@ export function OrbitalView({
 
   const setupState = orchestratorHealth?.setup?.state;
   const apiAlert = apiServer && ['unreachable', 'unauthorized', 'tls', 'error'].includes(apiServer.state) ? apiServer : undefined;
+  const investigationsCause = orchestratorHealth?.investigations?.cause;
+  const investigationsBannerRedundant = !!apiAlert && !!investigationsCause && API_SERVER_FAILURE_CAUSE.test(investigationsCause);
 
   const topBar = (
     <div className="ov-topbar">
@@ -618,7 +631,7 @@ export function OrbitalView({
           Live feed degraded — reconnecting…
         </p>
       )}
-      {orchestratorHealth?.investigations?.failing && (
+      {orchestratorHealth?.investigations?.failing && !investigationsBannerRedundant && (
         <p role="alert" className="orbital-view__investigations-failing-banner ov-banner ov-banner--amber">
           <strong>Orbital is not investigating.</strong>{' '}
           {orchestratorHealth.investigations.cause
@@ -636,7 +649,7 @@ export function OrbitalView({
       )}
       {apiAlert && (
         <p role="alert" className="orbital-view__api-server-banner ov-banner ov-banner--amber" data-api-server-state={apiAlert.state}>
-          Orbital cannot reach the Kubernetes API server. {apiAlert.hint}
+          {API_ALERT_HEADLINE[apiAlert.state as keyof typeof API_ALERT_HEADLINE]} {apiAlert.hint}
         </p>
       )}
       {openVerdicts.length > 0 && setupState && !NO_BANNER_SETUP_STATES.has(setupState) && !(apiAlert && setupState === 'kube_api_unreachable') && orchestratorHealth?.setup && (

@@ -1003,11 +1003,40 @@ describe('OrbitalView API-server banner (ADR 0012 D3)', () => {
     vi.useRealTimers();
   });
 
-  test.each(['unreachable', 'unauthorized', 'tls', 'error'] as const)('state %s shows an alert with the hint', async (state) => {
+  const HEADLINES = {
+    unreachable: 'Orbital cannot reach the Kubernetes API server.',
+    unauthorized: "The Kubernetes API server rejected Orbital's credentials.",
+    tls: 'Orbital cannot establish a trusted TLS connection to the Kubernetes API server.',
+    error: 'The Kubernetes API server check failed.',
+  } as const;
+
+  test.each(['unreachable', 'unauthorized', 'tls', 'error'] as const)('state %s shows an alert with its own accurate headline and the hint', async (state) => {
     vi.spyOn(apiClient, 'fetchHealth').mockResolvedValue({ apiServer: { state, checkedAt: null, hint: 'HINT-TEXT' } });
-    render(<OrbitalView onSelectVerdict={() => {}} />);
-    const alert = await screen.findByText(/^Orbital cannot reach the Kubernetes API server\. HINT-TEXT/);
+    const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+    const alert = await screen.findByText(new RegExp(`^${HEADLINES[state].replace(/[.']/g, '\\$&')} HINT-TEXT`));
     expect(alert.getAttribute('role')).toBe('alert');
+    // only the unreachable state may claim the server cannot be reached
+    const claimsUnreachable = /cannot reach the Kubernetes API server/.test(container.textContent ?? '');
+    expect(claimsUnreachable).toBe(state === 'unreachable');
+  });
+
+  test('the investigations-failing banner does not stack on the API banner when the cause is the Kubernetes API', async () => {
+    vi.spyOn(apiClient, 'fetchHealth').mockResolvedValue({ apiServer: { state: 'unreachable', checkedAt: null, hint: 'H' } });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+    const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const failing = (cause: string) => ({
+      ...HEALTH_OK,
+      investigations: { failing: true, failedInWindow: 4, lastFailureAt: '2026-10-06T08:38:50.000Z', cause, lastFindingAt: null },
+    });
+    act(() => MockEventSource.instances[0].emit('orchestrator-health', failing('the Kubernetes API server is unreachable (check network.kubernetesServiceCIDR)')));
+    await screen.findByText(/Orbital cannot reach the Kubernetes API server/);
+    expect(container.querySelector('.orbital-view__investigations-failing-banner')).toBeNull();
+    act(() => MockEventSource.instances[0].emit('orchestrator-health', failing("the Kubernetes API rejected Orbital's service account token")));
+    await waitFor(() => expect(container.querySelector('.orbital-view__investigations-failing-banner')).toBeNull());
+    // an unrelated cause still shows its own banner next to the API alert
+    act(() => MockEventSource.instances[0].emit('orchestrator-health', failing('the model provider account is out of credit (billing)')));
+    await waitFor(() => expect(container.querySelector('.orbital-view__investigations-failing-banner')).not.toBeNull());
   });
 
   test.each(['ok', 'pending', 'not-in-cluster'] as const)('state %s shows no alert', async (state) => {
