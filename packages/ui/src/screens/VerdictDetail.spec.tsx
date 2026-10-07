@@ -494,9 +494,30 @@ describe('VerdictDetail', () => {
     expect(screen.getByText(/SUGGESTED MANIFESTS/)).toBeInTheDocument();
   });
 
+  const NO_MANIFESTS_NOTE =
+    'Orbital is installed read-only and does not change your cluster. This verdict has no suggested manifests.';
+  const withManifest: Verdict = {
+    ...withRemediation,
+    recommendation: {
+      ...withRemediation.recommendation,
+      suggestedManifests: [{ name: 'sa-admin-binding.yaml', content: 'kind: RoleBinding' }],
+    },
+  };
+
+  test('remediation disabled and no suggested manifests: the note does not point at manifests that are not there', async () => {
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({ remediation: { enabled: false } });
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withRemediation);
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(NO_MANIFESTS_NOTE)).toBeInTheDocument());
+    expect(screen.queryByText(READ_ONLY_INSTALL_NOTE)).toBeNull();
+    expect(screen.queryByText(/SUGGESTED MANIFESTS/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
+  });
+
   test('fetchMeta omitting remediation is treated as disabled (fail closed)', async () => {
     vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
-    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withRemediation);
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withManifest);
     render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
     await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
     await waitFor(() => expect(screen.getByText(READ_ONLY_INSTALL_NOTE)).toBeInTheDocument());
@@ -505,7 +526,7 @@ describe('VerdictDetail', () => {
 
   test('fetchMeta rejecting is treated as disabled (fail closed)', async () => {
     vi.spyOn(apiClient, 'fetchMeta').mockRejectedValue(new Error('meta down'));
-    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withRemediation);
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withManifest);
     render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
     await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
     await waitFor(() => expect(screen.getByText(READ_ONLY_INSTALL_NOTE)).toBeInTheDocument());

@@ -3,6 +3,10 @@ import { render, screen, waitFor, act, fireEvent } from '@testing-library/react'
 import type { Verdict, VerdictStatus } from '@orbital/core';
 import { OrbitalView } from './OrbitalView.js';
 import * as apiClient from '../api-client.js';
+import { SETUP_STATES } from '../setup-status.js';
+import { setupFixture } from '../setup-status.fixtures.js';
+
+const HEALTH_OK = { degraded: false, lastEntryAt: '2026-10-08T09:00:00.000Z', msSinceLastEntry: 1000, scheduleIntervalMs: 900_000 };
 
 function makeVerdict(overrides: Partial<Verdict> & { id: string; status: VerdictStatus }): Verdict {
   return {
@@ -278,6 +282,9 @@ describe('OrbitalView', () => {
 
     const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
 
+    // The headline is no longer unconditional: it shows only once the server says nothing_found.
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture('nothing_found') }));
     await waitFor(() => expect(screen.getByText('Nothing needs your attention')).toBeDefined());
     expect(container.querySelectorAll('.ov-orbit-node--unbuilt')).toHaveLength(0);
   });
@@ -534,7 +541,7 @@ describe('OrbitalView', () => {
     await waitFor(() => {
       expect(screen.queryByText(longSummary)).toBeNull();
     });
-    const rendered = screen.getByText((content) => content.endsWith('…') && content.length < longSummary.length);
+    const rendered = screen.getByText((content) => content.endsWith('…') && content.length < longSummary.length, { selector: 'text' });
     expect(rendered.textContent).not.toBeNull();
     expect(rendered.textContent!.length).toBeLessThanOrEqual(30);
     expect(longSummary.startsWith(rendered.textContent!.slice(0, -1))).toBe(true);
@@ -563,7 +570,7 @@ describe('OrbitalView', () => {
     await waitFor(() => {
       expect(screen.queryByText(longSummary)).toBeNull();
     });
-    const rendered = screen.getByText((content) => content.endsWith('…') && content.length < longSummary.length);
+    const rendered = screen.getByText((content) => content.endsWith('…') && content.length < longSummary.length, { selector: 'text' });
     expect(rendered.textContent).not.toBeNull();
     expect(rendered.textContent!.length).toBeLessThanOrEqual(25);
     expect(longSummary.startsWith(rendered.textContent!.slice(0, -1))).toBe(true);
@@ -585,7 +592,8 @@ describe('OrbitalView', () => {
     await waitFor(() => {
       expect(screen.getByText(shortSummary)).toBeDefined();
     });
-    expect(screen.queryByText(/…/)).toBeNull();
+    // Scoped to the orbit nodes' SVG text: the rail's "Checking Orbital status…" placeholder also has an ellipsis.
+    expect(screen.queryByText(/…/, { selector: 'text' })).toBeNull();
   });
 
   test('Variant: the retry button on the server-unreachable state re-triggers the verdict fetch', async () => {
@@ -799,5 +807,70 @@ describe('OrbitalView cluster header, grouping and filters', () => {
     vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
     render(<OrbitalView onSelectVerdict={() => {}} />);
     expect(await screen.findByRole('button', { name: 'Scan all' })).toBeDefined();
+  });
+  describe('setup status (first-run honesty)', () => {
+    test('with no health event the rail says it is checking, never "Nothing needs your attention"', async () => {
+      vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+      vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+      render(<OrbitalView onSelectVerdict={() => {}} />);
+      await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+      await screen.findByText('Checking Orbital status…');
+      expect(screen.queryByText('Nothing needs your attention')).toBeNull();
+    });
+
+    test.each(SETUP_STATES)('PP6: with 0 verdicts and state %s, the all-clear headline shows iff the state is nothing_found', async (state) => {
+      vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+      vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+      const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+      await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+      act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture(state) }));
+      await waitFor(() => expect(container.querySelector(`[data-setup-state="${state}"]`)).not.toBeNull());
+      expect(screen.queryByText('Nothing needs your attention') !== null).toBe(state === 'nothing_found');
+    });
+
+    test('the topbar says the first scan is in progress while waiting', async () => {
+      vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+      vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+      render(<OrbitalView onSelectVerdict={() => {}} />);
+      await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+      act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture('waiting_for_first_scan') }));
+      await screen.findByText('Starting · first scan in progress');
+      expect(screen.queryByText(/Shield active/)).toBeNull();
+    });
+
+    test('the topbar says the spend cap paused Orbital', async () => {
+      vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+      vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+      render(<OrbitalView onSelectVerdict={() => {}} />);
+      await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+      act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture('daily_cap_reached') }));
+      await screen.findByText('Paused · spend cap reached until 00:00 UTC');
+      expect(screen.queryByText(/Shield active/)).toBeNull();
+    });
+
+    test('open verdicts plus a reached spend cap show a banner saying the findings may be out of date', async () => {
+      vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([makeVerdict({ id: 'VRD-OLD', status: 'Open', title: 'an old finding' })]);
+      vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+      const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+      await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+      act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture('daily_cap_reached') }));
+      const banner = await waitFor(() => {
+        const el = container.querySelector('.orbital-view__spend-cap-banner');
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      expect(banner.getAttribute('role')).toBe('alert');
+      expect(banner.textContent).toBe('Spend cap reached. Investigations are paused until 00:00 UTC; the findings below may be out of date.');
+    });
+
+    test('no spend-cap banner without open verdicts or without the cap state', async () => {
+      vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+      vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+      const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+      await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+      act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture('daily_cap_reached') }));
+      await screen.findByText('Paused · spend cap reached until 00:00 UTC');
+      expect(container.querySelector('.orbital-view__spend-cap-banner')).toBeNull();
+    });
   });
 });

@@ -5,6 +5,8 @@ import { formatRelativeTime } from '../format-relative-time.js';
 import { groupVerdicts, type VerdictGroup } from '../verdict-groups.js';
 import { VerifyBlock } from '../components/VerifyBlock.js';
 import { ScanButton } from '../components/ScanButton.js';
+import { SetupStatusPanel } from '../components/SetupStatusPanel.js';
+import type { SetupStatus } from '../setup-status.js';
 import { SideNav, NavTabs, type View } from '../components/SideNav.js';
 import './orbital-view.css';
 
@@ -32,6 +34,8 @@ interface OrchestratorHealth {
     cause: string | null;
     lastFindingAt: string | null;
   };
+  /** What Orbital is doing right now; absent from an older server (the rail then says it is checking). */
+  setup?: SetupStatus | null;
 }
 
 /** This session's resolved scope decision: Workloads, Network, Identity, and Posture are the
@@ -456,6 +460,22 @@ export function OrbitalView({
         </div>
       );
     }
+    if (orchestratorHealth?.setup?.state === 'daily_cap_reached') {
+      return (
+        <div className="ov-topbar__status ov-topbar__status--stale">
+          <span className="ov-status-dot ov-status-dot--amber" />
+          Paused · spend cap reached until 00:00 UTC
+        </div>
+      );
+    }
+    if (orchestratorHealth?.setup?.state === 'waiting_for_first_scan') {
+      return (
+        <div className="ov-topbar__status ov-topbar__status--stale">
+          <span className="ov-status-dot ov-status-dot--amber blink" />
+          Starting · first scan in progress
+        </div>
+      );
+    }
     if (feedDegraded) {
       return (
         <div className="ov-topbar__status ov-topbar__status--reconnect">
@@ -576,6 +596,11 @@ export function OrbitalView({
           {orchestratorHealth.investigations.lastFindingAt
             ? `The last real finding was ${formatRelativeTime(orchestratorHealth.investigations.lastFindingAt)}, so the issues below may be out of date.`
             : 'No real finding has been recorded yet.'}
+        </p>
+      )}
+      {openVerdicts.length > 0 && orchestratorHealth?.setup?.state === 'daily_cap_reached' && (
+        <p role="alert" className="orbital-view__spend-cap-banner ov-banner ov-banner--amber">
+          Spend cap reached. Investigations are paused until 00:00 UTC; the findings below may be out of date.
         </p>
       )}
       {orchestratorHealth?.degraded && (
@@ -753,14 +778,7 @@ export function OrbitalView({
                 <span className="ov-rail__title">VERDICTS</span>
                 <span className="ov-pill ov-pill--green mono">0 open</span>
               </div>
-              <div className="ov-empty-state rise">
-                <svg className="drift" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#5ee3a1" strokeWidth="1.3">
-                  <path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" />
-                  <path d="M9 12l2 2 4-4" />
-                </svg>
-                <div className="ov-empty-state__headline">Nothing needs your attention</div>
-                <div className="verdicts-panel__header ov-empty-state__body">no open findings</div>
-              </div>
+              <SetupStatusPanel status={orchestratorHealth?.setup ?? null} />
             </div>
           ) : (
             <div className="verdicts-panel">

@@ -512,7 +512,9 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
                 )}
                 <p className="verdict-detail__readonly-note">
                   {!remediationEnabled
-                    ? 'Orbital is installed read-only and does not change your cluster. The suggested manifests below are text for you to review and apply yourself.'
+                    ? verdict.recommendation.suggestedManifests.length > 0
+                      ? 'Orbital is installed read-only and does not change your cluster. The suggested manifests below are text for you to review and apply yourself.'
+                      : 'Orbital is installed read-only and does not change your cluster. This verdict has no suggested manifests.'
                     : verdict.remediationAction
                       ? 'Orbital can apply this recommendation directly, once you approve it below.'
                       : 'Orbital is read-only and does not act on its own. Nothing below is applied until you apply it.'}
