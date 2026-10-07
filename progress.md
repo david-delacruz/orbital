@@ -2,6 +2,18 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## Remote cluster support P0: ADR 0013 and the remote reader RBAC artifact
+
+Plan `docs/plans/2026-10-08-orbital-remote-cluster-support-plan.md`, phases P0-P3 only. The plan's "ADR 0012" is ADR **0013** (0010-0012 were taken by the remediation toggle, watch scope and API-server egress detection). Local commit, nothing pushed.
+
+```
+RED   bash scripts/check-remote-reader-rbac.sh        -> "FAIL: docs/remote-clusters/orbital-remote-reader.yaml missing"  exit 1
+GREEN bash scripts/check-remote-reader-rbac.sh        -> "ok: remote reader RBAC is read-only (2 ClusterRoles, 1 ClusterRoleBinding, 1 ServiceAccount)"  exit 0
+GREEN kubeconform -strict -summary docs/remote-clusters/orbital-remote-reader.yaml -> Valid: 5, Invalid: 0, Errors: 0  exit 0
+NEG   4 mutations (pods/log +create, +secrets, verbs "*", automount true) -> each FAIL, exit 1 (perl instead of the plan's GNU sed)
+```
+Files: `docs/decisions/0013-remote-clusters-pull-over-tailnet.md`, `docs/remote-clusters/orbital-remote-reader.yaml`, `scripts/check-remote-reader-rbac.sh`. No chart or code change. The artifact mirrors the current local Role (`orbital.workloadsRules`) and `clusterrole.yaml`.
+
 ## Fable review remediation (commits 7f85e5c..4e08827)
 
 Local commits only, nothing pushed or tagged. Per-finding gate: build, typecheck, lint, test, the four chart checks, `pnpm audit --audit-level=high`.

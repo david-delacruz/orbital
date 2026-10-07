@@ -1,0 +1,76 @@
+# Orbital remote reader (ADR 0013). Apply BY HAND on the REMOTE cluster, never from the central chart:
+#   kubectl apply -f orbital-remote-reader.yaml
+# then, once per watched namespace (repeat for each entry of clusters[].watch.namespaces):
+#   kubectl -n <namespace> create rolebinding orbital-remote-reader \
+#     --clusterrole=orbital-remote-reader-namespaced --serviceaccount=orbital-remote:orbital-reader
+# Read-only: get/list/watch (pods/log: get). No Secrets, no ConfigMaps, no exec, no tokens.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: orbital-remote
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orbital-reader
+  namespace: orbital-remote
+automountServiceAccountToken: false
+---
+# Namespaced kinds the four orbits and the server's cluster reader read. Bound per namespace with a
+# RoleBinding, so the grant covers only the namespaces Orbital watches. Mirrors the rules of
+# charts/orbital/templates/_helpers.tpl "orbital.workloadsRules" (the local Role).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: orbital-remote-reader-namespaced
+  labels: { app.kubernetes.io/name: orbital-remote-reader }
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles"]
+    verbs: ["get", "list", "watch"]
+---
+# Cluster-scoped RBAC objects (cluster-admin checks). Mirrors charts/orbital/templates/clusterrole.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: orbital-remote-reader-cluster
+  labels: { app.kubernetes.io/name: orbital-remote-reader }
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterrolebindings"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: orbital-remote-reader-cluster
+  labels: { app.kubernetes.io/name: orbital-remote-reader }
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: orbital-remote-reader-cluster
+subjects:
+  - kind: ServiceAccount
+    name: orbital-reader
+    namespace: orbital-remote
