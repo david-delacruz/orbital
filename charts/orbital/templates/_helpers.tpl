@@ -110,12 +110,30 @@ clusterrole-scope.yaml.
 */}}
 {{- define "orbital.watchScopeValidate" -}}
 {{- if and .Release.IsUpgrade (eq (include "orbital.watchMode" .) "all") (not (include "orbital.watchAnyInput" .)) -}}
-{{- $oldRole := lookup "rbac.authorization.k8s.io/v1" "Role" .Release.Namespace "orbit-workloads" -}}
+{{- $roles := lookup "rbac.authorization.k8s.io/v1" "Role" "" "" -}}
 {{- $scope := lookup "rbac.authorization.k8s.io/v1" "ClusterRoleBinding" "" (printf "%s-orbit-workloads-scope" .Release.Name) -}}
-{{- if and $oldRole (not $scope) -}}
-{{- fail (printf "This release watches only namespace %s (the pre-0011 default). The chart default is now every non-system namespace, read through a get/list/watch ClusterRole. Choose explicitly: --set namespace.watch=%s keeps today's scope; --set watch.mode=all widens it (ADR 0011)." .Release.Namespace .Release.Namespace) -}}
+{{- $old := include "orbital.legacyRoleNamespaces" (dict "roles" $roles "release" .Release.Name) | fromJsonArray -}}
+{{- if and $old (not $scope) -}}
+{{- $ns := first $old -}}
+{{- fail (printf "This release watches only namespace %s (the pre-0011 default or a legacy namespace.watch). The chart default is now every non-system namespace, read through a get/list/watch ClusterRole. Choose explicitly: --set namespace.watch=%s keeps today's scope; --set watch.mode=all widens it (ADR 0011). With --reuse-values, clear a stored namespace.watch with --set-string namespace.watch= (--set namespace.watch=null does not clear it)." $ns $ns) -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+Namespaces holding this release's namespaced Role orbit-workloads (the legacy single-namespace shape), as a JSON
+array, from the result of `lookup Role "" ""` (any namespace, so a namespace.watch other than the release namespace
+is found too). Pure; call with (dict "roles" $roles "release" "<name>").
+*/}}
+{{- define "orbital.legacyRoleNamespaces" -}}
+{{- $release := .release -}}
+{{- $out := list -}}
+{{- range ((.roles | default dict).items | default list) }}
+{{- if and (eq .metadata.name "orbit-workloads") (eq (dig "metadata" "labels" "app.kubernetes.io/instance" "" .) $release) }}
+{{- $out = append $out .metadata.namespace -}}
+{{- end -}}
+{{- end -}}
+{{- $out | uniq | sortAlpha | toJson -}}
 {{- end -}}
 
 {{/*

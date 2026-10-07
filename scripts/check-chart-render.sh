@@ -355,6 +355,7 @@ notes=$(render_notes)
 must '(watching: all namespaces except kube-node-lease,kube-public,kube-system,orbital)' "$notes"
 must 'RBAC: read-only ClusterRole orbital-orbit-workloads-scope' "$notes"
 must 'For least privilege use watch.namespaces' "$notes"
+must 'never trigger it' "$notes"; must 'set-string namespace.watch=' "$notes"
 notes=$(render_notes --set 'watch.namespaces={b,a}')
 must '(watching: a,b)' "$notes"
 mustnot 'ClusterRole orbital-orbit-workloads-scope' "$notes"
@@ -541,6 +542,21 @@ fi
 # scope-upgrade-guard-offline-noop: lookup is empty offline, so the upgrade guard (DD3) must not fire
 render --is-upgrade >/dev/null
 echo "ok: scope-upgrade-guard-offline-noop"
+
+# scope-upgrade-guard-detect: the guard must see a legacy install whose namespace.watch is NOT the release
+# namespace (the OVH shape): the pure helper over `lookup Role "" ""` output, rendered from fixtures.
+mkdir -p "$TMPDIR_/guard-chart"
+cp -R "$CHART/." "$TMPDIR_/guard-chart/"
+cp scripts/fixtures/guard-detect-test.yaml.tpl "$TMPDIR_/guard-chart/templates/guard-detect-test.yaml"
+gd=$(helm template orbital "$TMPDIR_/guard-chart" -n orbital -f "$V" --show-only templates/guard-detect-test.yaml)
+gfield() { yq ".data.\"$1\"" <<<"$gd"; }
+eqn "$(gfield release-namespace)" '["orbital"]' guard-detect-release-namespace
+eqn "$(gfield other-namespace)" '["apps"]' guard-detect-other-namespace
+eqn "$(gfield other-release)" '[]' guard-detect-other-release
+eqn "$(gfield no-labels)" '[]' guard-detect-no-labels
+eqn "$(gfield several)" '["a","b"]' guard-detect-several
+eqn "$(gfield empty)" '[]' guard-detect-empty
+echo "ok: scope-upgrade-guard-detect"
 
 # --- API-server egress (ADR 0012) ---
 # api-explicit: an explicit list is rendered verbatim, in order, in both NetworkPolicies and in the env

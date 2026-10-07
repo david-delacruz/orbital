@@ -112,6 +112,12 @@ and are not failures.
 - In `all` and `selector` modes with remediation on, deleting a namespaced RoleBinding through
   remediation is unavailable (403, fail closed).
 - Releases on the old implicit default must choose explicitly on `helm upgrade` (D3).
+- The D3 guard looks up this release's `orbit-workloads` Role in every namespace, so it also fires for a
+  legacy `namespace.watch` other than the release namespace (the OVH shape). It runs only on a real
+  `helm upgrade` or `--dry-run=server`: `helm template`, `--dry-run=client` and Argo CD/GitOps see no live
+  objects and never trigger it, so GitOps users must set `namespace.watch` or `watch.mode` explicitly.
+- With `--reuse-values`, `--set namespace.watch=null` does not clear a stored value; use
+  `--set-string namespace.watch=`.
 - kind's `local-path-storage` namespace is watched under the default; add it to `watch.exclude`.
 - `orbital.tick` entries gain optional fields; older readers that ignore unknown fields are not
   supported (the schema is strict), so server and orchestrator must be upgraded together (they ship in
