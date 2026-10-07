@@ -15,6 +15,7 @@ export * from './prometheus-sink.js';
 export * from './run-observer.js';
 export * from './investigation-defaults.js';
 export * from './model-json.js';
+export * from './redact/index.js';
 // prometheus-sink.js and run-observer.js were extracted after the user explicitly
 // approved scoped risk acceptance for the AgentRunEvent/Sink type-shape divergence
 // found by Task P0.4 step 0's gate — see docs/decisions/0001-runtime-and-reuse.md §5
