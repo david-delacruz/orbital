@@ -60,6 +60,11 @@ const FLOW_TARGETS: Record<(typeof LIVE_ORBIT_NAMES)[number], { x: number; y: nu
 
 /** "current findings" for this panel means unresolved verdicts only -- Resolved/Dismissed/
  *  Inconclusive verdicts are real data but not an open finding requiring attention here. */
+/** States that need no banner above the verdict list: all-clear and in-progress states, and the spend
+ *  cap (which has its own banner). Every other state is shown whenever verdicts exist, because the
+ *  empty-rail panel is not rendered then. */
+const NO_BANNER_SETUP_STATES = new Set<string>(['nothing_found', 'healthy', 'waiting_for_first_scan', 'daily_cap_reached']);
+
 const OPEN_VERDICT_STATUSES = new Set(['Open', 'Investigating']);
 
 /** `orbitStatus.findingSummary` is server-derived from the top open verdict's title
@@ -386,6 +391,8 @@ export function OrbitalView({
   const clusterDetails = [meta.flavour, nodeLabel].filter(Boolean).join(' · ');
   const clusterLabel = meta.clusterName || clusterDetails;
 
+  const setupState = orchestratorHealth?.setup?.state;
+
   const topBar = (
     <div className="ov-topbar">
       <div className="ov-topbar__brand">
@@ -601,6 +608,11 @@ export function OrbitalView({
       {openVerdicts.length > 0 && orchestratorHealth?.setup?.state === 'daily_cap_reached' && (
         <p role="alert" className="orbital-view__spend-cap-banner ov-banner ov-banner--amber">
           Spend cap reached. Investigations are paused until 00:00 UTC; the findings below may be out of date.
+        </p>
+      )}
+      {openVerdicts.length > 0 && setupState && !NO_BANNER_SETUP_STATES.has(setupState) && orchestratorHealth?.setup && (
+        <p role="alert" className="orbital-view__setup-banner ov-banner ov-banner--amber" data-setup-state={setupState}>
+          <strong>{orchestratorHealth.setup.headline}.</strong> The findings below may be out of date.
         </p>
       )}
       {orchestratorHealth?.degraded && (

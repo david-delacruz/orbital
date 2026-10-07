@@ -4,7 +4,7 @@ import type { Verdict, VerdictStatus } from '@orbital/core';
 import { OrbitalView } from './OrbitalView.js';
 import * as apiClient from '../api-client.js';
 import { SETUP_STATES } from '../setup-status.js';
-import { setupFixture } from '../setup-status.fixtures.js';
+import { HEADLINE, setupFixture } from '../setup-status.fixtures.js';
 
 const HEALTH_OK = { degraded: false, lastEntryAt: '2026-10-08T09:00:00.000Z', msSinceLastEntry: 1000, scheduleIntervalMs: 900_000 };
 
@@ -861,6 +861,48 @@ describe('OrbitalView cluster header, grouping and filters', () => {
       });
       expect(banner.getAttribute('role')).toBe('alert');
       expect(banner.textContent).toBe('Spend cap reached. Investigations are paused until 00:00 UTC; the findings below may be out of date.');
+    });
+
+    test.each(['rbac_denied', 'model_rejected', 'stale', 'partially_degraded'] as const)(
+      'an old open verdict does not hide state %s: a role=alert banner shows its headline',
+      async (state) => {
+        vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([makeVerdict({ id: 'VRD-OLD', status: 'Open', title: 'an old finding' })]);
+        vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+        const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+        await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+        act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture(state) }));
+        const banner = await waitFor(() => {
+          const el = container.querySelector('.orbital-view__setup-banner');
+          expect(el).not.toBeNull();
+          return el!;
+        });
+        expect(banner.getAttribute('role')).toBe('alert');
+        expect(banner.textContent).toContain(HEADLINE[state]);
+        expect(banner.getAttribute('data-setup-state')).toBe(state);
+      },
+    );
+
+    test.each(['nothing_found', 'healthy', 'waiting_for_first_scan', 'daily_cap_reached'] as const)(
+      'no generic setup banner for state %s with an open verdict',
+      async (state) => {
+        vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([makeVerdict({ id: 'VRD-OLD', status: 'Open', title: 'an old finding' })]);
+        vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+        const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+        await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+        act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture(state) }));
+        await screen.findByText(/an old finding/);
+        expect(container.querySelector('.orbital-view__setup-banner')).toBeNull();
+      },
+    );
+
+    test('with 0 verdicts the panel carries the state and the generic banner does not duplicate it', async () => {
+      vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+      vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+      const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+      await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+      act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture('rbac_denied') }));
+      await screen.findByText(HEADLINE.rbac_denied);
+      expect(container.querySelector('.orbital-view__setup-banner')).toBeNull();
     });
 
     test('no spend-cap banner without open verdicts or without the cap state', async () => {
