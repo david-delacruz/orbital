@@ -1,0 +1,70 @@
+Orbital {{ .Chart.AppVersion }} installed in namespace {{ .Release.Namespace }} (watching {{ include "orbital.watchNamespace" . }}).
+
+Open the control room:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/orbital-server 8080:80
+  then browse http://localhost:8080
+
+{{- $provider := include "orbital.byoProvider" . }}
+{{- $model := .Values.models.byo.model }}
+{{- if not $model }}
+{{- if eq $provider "anthropic" }}{{ $model = "claude-sonnet-5-5" }}
+{{- else if eq $provider "openai-compatible" }}{{ $model = "byo-verdict" }}
+{{- else }}{{ $model = "(required: set models.byo.model)" }}
+{{- end }}
+{{- end }}
+{{- $triage := .Values.models.byo.triageModel }}
+{{- if not $triage }}
+{{- if eq $provider "anthropic" }}{{ $triage = "claude-haiku-4-5-20251001" }}
+{{- else }}{{ $triage = $model }}
+{{- end }}
+{{- end }}
+
+Model: {{ $provider }} / {{ $model }} (triage: {{ if .Values.models.local.baseUrl }}local {{ .Values.models.local.model }}{{ else }}{{ $triage }}, no local model{{ end }})
+{{- if .Values.models.local.baseUrl }}
+  models.local.baseUrl                       = {{ .Values.models.local.baseUrl }}
+{{- end }}
+{{- if .Values.models.byo.baseUrl }}
+  models.byo.baseUrl                         = {{ .Values.models.byo.baseUrl }}
+{{- end }}
+  network.kubernetesServiceCIDR              = {{ .Values.network.kubernetesServiceCIDR }}
+{{- if and (not .Values.models.local.baseUrl) (ne $provider "openai-compatible") }}
+
+Cluster data leaves the cluster: triage and verdict inputs (pod specs and annotations, events, RBAC objects, pod logs with best-effort secret redaction) are sent to {{ $provider }}. See docs/model-providers.md.
+{{- end }}
+{{- if include "orbital.byoExternalEgress" . }}
+
+External egress: TCP {{ .Values.models.byo.networkPolicy.external.port }} to public IPv4 (private ranges and the API server excluded).
+{{- end }}
+
+Daily spend cap: ${{ .Values.orchestrator.maxUsdPerDay }} (0 = none), per run per orbit: ${{ .Values.orchestrator.maxUsdPerRun }}
+{{- if and (or (eq $provider "anthropic") (eq $provider "openai")) (not .Values.models.byo.apiKey) (not .Values.models.byo.existingSecret) }}
+{{- $live := lookup "v1" "Secret" .Release.Namespace (printf "%s-model-keys" .Release.Name) }}
+{{- $liveKey := "" }}
+{{- if and $live $live.data (hasKey $live.data "byo-api-key") }}{{ $liveKey = index $live.data "byo-api-key" }}{{ end }}
+{{- if or (not $liveKey) (eq $liveKey ("stub" | b64enc)) }}
+
+WARNING: no models.byo API key set. Investigations will show "no model API key is configured" until you set models.byo.existingSecret (or apiKey).
+{{- end }}
+{{- end }}
+{{- if eq .Values.network.kubernetesServiceCIDR "10.96.0.1/32" }}
+
+WARNING: network.kubernetesServiceCIDR is the kind default. On any other cluster the agents cannot
+reach the API server until you set it to the API endpoint, e.g.:
+  kubectl get endpoints kubernetes -n default -o jsonpath='{.subsets[0].addresses[0].ip}'   # then append /32
+{{- end }}
+{{- range $tier := list "local" "byo" }}
+{{- $m := index $.Values.models $tier }}
+{{- if $m.existingSecret }}
+{{- if not (lookup "v1" "Secret" $.Release.Namespace $m.existingSecret) }}
+
+NOTE: models.{{ $tier }}.existingSecret={{ $m.existingSecret }} was not found in {{ $.Release.Namespace }} (or this is a dry run).
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if not .Values.server.auth.existingSecret }}
+
+NOTE: server.auth.existingSecret is empty, so apply/approve requests are rejected (read-only control room).
+{{- end }}
+
+Model API keys: leave models.<tier>.apiKey empty on upgrade to keep the stored key, or use
+models.<tier>.existingSecret. A first install with no key stores "stub".

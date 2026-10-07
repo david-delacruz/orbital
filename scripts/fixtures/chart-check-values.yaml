@@ -1,0 +1,14 @@
+# Minimal valid values for chart render/upgrade checks. No real keys.
+models:
+  local:
+    baseUrl: http://local-model.models.svc.cluster.local:8080/v1
+    networkPolicy:
+      podSelector: { app: local-model }
+      namespaceSelector: { kubernetes.io/metadata.name: models }
+      port: 8080
+  byo:
+    baseUrl: http://byo-model.models.svc.cluster.local:8080/v1
+    networkPolicy:
+      podSelector: { app: byo-model }
+      namespaceSelector: { kubernetes.io/metadata.name: models }
+      port: 8080

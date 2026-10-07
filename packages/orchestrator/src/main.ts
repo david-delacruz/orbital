@@ -1,9 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
-import { createOpenAI } from '@ai-craft/agent-llm';
 import { DailyBudget, InputGate, JsonlAuditStore, createRunObserver, type AuditAppender } from '@orbital/core';
 import {
-  createKubeClients, createTriageClient, createWorkloadsTrustedRegistry,
+  createKubeClients, createWorkloadsTrustedRegistry,
   createListPodsTool, createListDeploymentsTool, createListEventsTool,
   createReadPodLogsTool, createListRoleBindingsTool, createListClusterRoleBindingsTool,
 } from '@orbital/orbit-workloads';
@@ -36,6 +35,9 @@ import {
 } from './load-config.js';
 import { touchHeartbeat, DEFAULT_HEARTBEAT_PATH } from './heartbeat.js';
 import { NETWORK_ORBIT, IDENTITY_ORBIT, POSTURE_ORBIT } from './orbit-registry.js';
+import { readModelConfig, describeModelConfig } from './model-config.js';
+import { buildModelClients } from './model-clients.js';
+import { registerModelPricing } from './model-pricing.js';
 
 const DAY_MS = 1000 * 60 * 60 * 24;
 const HOUR_MS = 1000 * 60 * 60;
@@ -204,24 +206,18 @@ export function createInternalAuditListener(
 
 async function main(): Promise<void> {
   const namespace = requiredEnv('ORBITAL_WATCH_NAMESPACE');
-  const localBaseUrl = requiredEnv('ORBITAL_MODEL_LOCAL_BASE_URL');
-  const byoBaseUrl = requiredEnv('ORBITAL_MODEL_BYO_BASE_URL');
 
-  const triageClient = createTriageClient({
-    local: createOpenAI({
-      apiKey: process.env.ORBITAL_MODEL_LOCAL_API_KEY ?? '', baseUrl: localBaseUrl,
-      model: process.env.ORBITAL_MODEL_LOCAL_MODEL ?? 'local-triage', tier: 'routine',
-    }),
-    emergencyFallback: createOpenAI({
-      apiKey: process.env.ORBITAL_MODEL_BYO_API_KEY ?? '', baseUrl: byoBaseUrl,
-      model: process.env.ORBITAL_MODEL_BYO_MODEL ?? 'byo-verdict', tier: 'routine',
-    }),
-    fallback: (process.env.ORBITAL_MODEL_FALLBACK as 'byo' | 'fail' | undefined) ?? 'fail',
-  });
-  const verdictClient = createOpenAI({
-    apiKey: process.env.ORBITAL_MODEL_BYO_API_KEY ?? '', baseUrl: byoBaseUrl,
-    model: process.env.ORBITAL_MODEL_BYO_MODEL ?? 'byo-verdict', tier: 'routine',
-  });
+  const modelConfig = readModelConfig(process.env);
+  registerModelPricing(modelConfig.byo.pricing ? { model: modelConfig.byo.model, ...modelConfig.byo.pricing } : undefined);
+  const { triageClient, verdictClient, notes } = buildModelClients(modelConfig);
+  console.log(`[orchestrator] ${describeModelConfig(modelConfig)}`);
+  for (const n of notes) console.warn(`[orchestrator] ${n}`);
+  if (modelConfig.byo.keyState !== 'set' && modelConfig.byo.provider !== 'openai-compatible') {
+    console.error(
+      '[orchestrator] ERROR: models.byo has no API key (set models.byo.existingSecret or models.byo.apiKey); ' +
+      'investigations will record "no model API key is configured" until it is set',
+    );
+  }
 
   const store = new JsonlAuditStore(process.env.ORBITAL_AUDIT_LOG_PATH ?? '/data/evidence.jsonl');
   const internalAuditPort = optionalNumericEnv('ORBITAL_INTERNAL_AUDIT_PORT', 9091);
@@ -298,6 +294,7 @@ async function main(): Promise<void> {
     ],
     inputGate,
     dailyBudget,
+    dailyCapUsd: maxUsdPerDay,
     cooldownMs: optionalNumericEnv('ORBITAL_SCAN_COOLDOWN_MS', 60_000),
   });
 

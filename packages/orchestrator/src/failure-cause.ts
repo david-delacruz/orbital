@@ -28,7 +28,22 @@ function messagesOf(err: unknown): string {
   return parts.join(' ');
 }
 
+/** True when any error in the bounded cause chain carries the given `name`. */
+function chainHasName(err: unknown, name: string): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = err;
+  for (let depth = 0; depth < MAX_CAUSE_DEPTH && current instanceof Error && !seen.has(current); depth++) {
+    if (current.name === name) return true;
+    seen.add(current);
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 export function classifyFailure(err: unknown): string | undefined {
+  if (chainHasName(err, 'ModelNotConfiguredError')) {
+    return 'no model API key is configured (set models.byo.existingSecret or models.byo.apiKey)';
+  }
   const text = messagesOf(err);
   if (/credit balance|billing|insufficient[ _-]?(funds|quota|credit)|payment required/i.test(text)) {
     return 'the model provider account is out of credit (billing)';
@@ -39,7 +54,7 @@ export function classifyFailure(err: unknown): string | undefined {
   if (/\b429\b|rate[ _-]?limit|overloaded/i.test(text)) {
     return 'the model provider rate-limited the request';
   }
-  if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|fetch failed|socket hang up|endpoint unavailable/i.test(text)) {
+  if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|fetch failed|socket hang up|endpoint unavailable|timed out/i.test(text)) {
     return 'the model endpoint is unreachable';
   }
   return undefined;

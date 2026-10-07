@@ -8,8 +8,13 @@ import {
   BYO_VERDICT_STUB_RESPONSES,
 } from '../fixtures/stub-responses.js';
 import { resolvePort } from './resolve-port.js';
+import { resolveStubKind } from './stub-kind.js';
+import { startModelWireStub } from '@orbital/orchestrator';
 
-const kind = process.env.STUB_KIND;
+const CANNED_VERDICT_TEXT =
+  '{"incidentDetected":false,"subject":{"namespace":"none"},"summary":"stub","supportingEvidenceIds":[],"confidence":0}';
+
+const kind = resolveStubKind(process.env.STUB_KIND);
 const port = resolvePort(process.env);
 
 async function main(): Promise<void> {
@@ -29,7 +34,13 @@ async function main(): Promise<void> {
   } else if (kind === 'byo') {
     await startByoVerdictStub(BYO_VERDICT_STUB_RESPONSES, { port });
   } else {
-    throw new Error(`STUB_KIND must be "local" or "byo", got: ${kind}`);
+    // Anthropic Messages + OpenAI wire format; the orchestrator logs requests (never keys) when STUB_LOG=1.
+    process.env.STUB_LOG = '1';
+    await startModelWireStub({
+      port, host: '0.0.0.0',
+      expectedKeySha256: process.env.EXPECTED_KEY_SHA256,
+      text: process.env.STUB_TEXT ?? CANNED_VERDICT_TEXT,
+    });
   }
   console.log(`[stub-server] ${kind} stub listening on :${port}`);
 }

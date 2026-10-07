@@ -24,6 +24,12 @@ export interface ScanStatus {
   /** Investigations that could not run (model unavailable, timeout, budget). A run records these
    *  as results instead of throwing, so without this a scan over a dead model would read as done. */
   investigationsFailed?: number;
+  /** Estimated model spend of the last finished scan, from each run's totalCostUsd. */
+  estimatedUsd?: number;
+  /** Spend recorded against the daily cap so far today (UTC). */
+  spentTodayUsd?: number;
+  /** The configured daily cap in USD, or null when none is set. */
+  dailyCapUsd?: number | null;
   error?: string;
 }
 
@@ -35,6 +41,8 @@ export interface ScanServiceOptions {
   targets: ScanTarget[];
   inputGate?: InputGate;
   dailyBudget?: DailyBudget;
+  /** The daily cap configured for dailyBudget, reported in status() (DailyBudget does not expose it). */
+  dailyCapUsd?: number;
   /** Minimum time between the end of one scan and the start of the next. */
   cooldownMs?: number;
   now?: () => number;
@@ -46,6 +54,7 @@ export class ScanService {
   private readonly targets: Map<string, RunConfig>;
   private readonly inputGate?: InputGate;
   private readonly dailyBudget?: DailyBudget;
+  private readonly dailyCapUsd: number | null;
   private readonly cooldownMs: number;
   private readonly now: () => number;
   private readonly run: (config: RunConfig) => Promise<RunResult>;
@@ -55,6 +64,7 @@ export class ScanService {
     this.targets = new Map(opts.targets.map((t) => [t.orbit, t.config]));
     this.inputGate = opts.inputGate;
     this.dailyBudget = opts.dailyBudget;
+    this.dailyCapUsd = opts.dailyCapUsd && opts.dailyCapUsd > 0 ? opts.dailyCapUsd : null;
     this.cooldownMs = opts.cooldownMs ?? 60_000;
     this.now = opts.now ?? Date.now;
     this.run = opts.run ?? triggerRun;
@@ -95,11 +105,22 @@ export class ScanService {
         if (failed) console.error('[scan] a scan run failed:', failed.reason);
         const investigationsFailed = outcomes.reduce(
           (n, o) => n + (o.status === 'fulfilled' ? o.value.inconclusive.length : 0), 0);
+        const estimatedUsd = Math.round(
+          outcomes.reduce((sum, o) => sum + (o.status === 'fulfilled' ? o.value.totalCostUsd ?? 0 : 0), 0) * 1e4,
+        ) / 1e4;
+        const spentTodayUsd = this.dailyBudget?.spentToday() ?? 0;
+        const cap = this.dailyCapUsd === null ? 'no' : `$${this.dailyCapUsd}`;
+        console.log(
+          `[scan] finished: est. cost $${estimatedUsd.toFixed(4)}, today $${Math.round(spentTodayUsd * 1e4) / 1e4} of ${cap} cap`,
+        );
         this.state = {
           ...this.state,
           running: false,
           finishedAt: new Date(this.now()).toISOString(),
           investigationsFailed,
+          estimatedUsd,
+          spentTodayUsd,
+          dailyCapUsd: this.dailyCapUsd,
           ...(failed ? { error: 'A scan run failed; see the orchestrator log.' } : {}),
         };
       });

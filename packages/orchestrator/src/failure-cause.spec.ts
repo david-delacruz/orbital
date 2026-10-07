@@ -52,3 +52,17 @@ describe('classifyFailure', () => {
     expect(classifyFailure(err)).not.toMatch(/10\.43|sk-secret/);
   });
 });
+
+describe('classifyFailure: SaaS provider causes', () => {
+  test('names a missing model key with a fixed sentence', () => {
+    const err = Object.assign(new Error('model API key not configured'), { name: 'ModelNotConfiguredError' });
+    expect(classifyFailure(err)).toBe('no model API key is configured (set models.byo.existingSecret or models.byo.apiKey)');
+  });
+  test.each([['Request timed out.'], ['Connection error.']])('classifies Anthropic SDK transport error %s as unreachable when cause is fetch failed', (msg) => {
+    const err = Object.assign(new Error(msg), { cause: new Error('fetch failed') });
+    expect(classifyFailure(err)).toBe('the model endpoint is unreachable');
+  });
+  test('classifies a bare SDK timeout as unreachable', () => {
+    expect(classifyFailure(new Error('Request timed out.'))).toBe('the model endpoint is unreachable');
+  });
+});

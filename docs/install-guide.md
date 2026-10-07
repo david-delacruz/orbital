@@ -59,6 +59,19 @@ local-triage and BYO-verdict model endpoints, and set `namespace.watch` to the n
 want Orbital to observe. See `charts/orbital/values.yaml` for every available field, including
 `retention.maxAgeDays` (verdict evidence-log retention, default 90 days, `0` disables pruning).
 
+### SaaS model (no local SLM)
+
+With only an Anthropic API key, no in-cluster model is needed:
+
+```bash
+kubectl -n orbital create secret generic my-key --from-literal=api-key="$ANTHROPIC_API_KEY"
+helm install orbital charts/orbital -n orbital --create-namespace --set models.byo.provider=anthropic --set models.byo.existingSecret=my-key
+```
+
+Triage then runs on the same provider with a cheaper model, which means cluster data is sent to
+that provider. See [model-providers.md](model-providers.md) for models, the egress rule, what leaves
+the cluster, cost and troubleshooting.
+
 ## 5. Open the UI
 
 ```bash

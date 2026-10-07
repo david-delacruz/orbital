@@ -1,3 +1,12 @@
+{{- if and (eq (include "orbital.byoProvider" .) "openai-compatible") (not .Values.models.byo.baseUrl) }}
+{{- fail "models.byo.baseUrl is required for provider openai-compatible (or set models.byo.provider=anthropic|openai to use a SaaS API with just a key)" }}
+{{- end }}
+{{- if and (eq (include "orbital.byoProvider" .) "openai") (not .Values.models.byo.model) }}
+{{- fail "models.byo.model is required for provider openai" }}
+{{- end }}
+{{- if and (eq (include "orbital.byoProvider" .) "anthropic") (regexMatch "/v1/?$" (.Values.models.byo.baseUrl | toString)) }}
+{{- fail "models.byo.baseUrl for provider anthropic must be the gateway root without the /v1 suffix (the client appends /v1/messages)" }}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -43,16 +52,33 @@ spec:
           command: ["node", "packages/orchestrator/dist/main.js"]
           env:
             - { name: ORBITAL_WATCH_NAMESPACE, value: "{{ include "orbital.watchNamespace" . }}" }
+            {{- if .Values.models.local.baseUrl }}
             - { name: ORBITAL_MODEL_LOCAL_BASE_URL, value: "{{ required "models.local.baseUrl is required" .Values.models.local.baseUrl }}" }
             - { name: ORBITAL_MODEL_LOCAL_MODEL, value: "{{ .Values.models.local.model }}" }
             - name: ORBITAL_MODEL_LOCAL_API_KEY
               valueFrom:
-                secretKeyRef: { name: "{{ .Release.Name }}-model-keys", key: local-api-key }
-            - { name: ORBITAL_MODEL_BYO_BASE_URL, value: "{{ required "models.byo.baseUrl is required" .Values.models.byo.baseUrl }}" }
+                secretKeyRef: { name: {{ include "orbital.modelKeySecretName" (dict "root" $ "tier" "local") | quote }}, key: {{ include "orbital.modelKeySecretKey" (dict "root" $ "tier" "local") | quote }} }
+            {{- end }}
+            - { name: ORBITAL_MODEL_BYO_PROVIDER, value: "{{ include "orbital.byoProvider" . }}" }
+            {{- if .Values.models.byo.baseUrl }}
+            - { name: ORBITAL_MODEL_BYO_BASE_URL, value: "{{ .Values.models.byo.baseUrl }}" }
+            {{- end }}
+            {{- if and (eq (include "orbital.byoProvider" .) "anthropic") .Values.models.byo.baseUrl }}
+            - { name: ANTHROPIC_BASE_URL, value: "{{ .Values.models.byo.baseUrl }}" }
+            {{- end }}
             - { name: ORBITAL_MODEL_BYO_MODEL, value: "{{ .Values.models.byo.model }}" }
+            - { name: ORBITAL_MODEL_BYO_TRIAGE_MODEL, value: "{{ .Values.models.byo.triageModel }}" }
+            {{- with .Values.models.byo.pricing }}
+            {{- if not (kindIs "invalid" .inputUsdPerMtok) }}
+            - { name: ORBITAL_MODEL_BYO_PRICE_IN, value: "{{ .inputUsdPerMtok }}" }
+            {{- end }}
+            {{- if not (kindIs "invalid" .outputUsdPerMtok) }}
+            - { name: ORBITAL_MODEL_BYO_PRICE_OUT, value: "{{ .outputUsdPerMtok }}" }
+            {{- end }}
+            {{- end }}
             - name: ORBITAL_MODEL_BYO_API_KEY
               valueFrom:
-                secretKeyRef: { name: "{{ .Release.Name }}-model-keys", key: byo-api-key }
+                secretKeyRef: { name: {{ include "orbital.modelKeySecretName" (dict "root" $ "tier" "byo") | quote }}, key: {{ include "orbital.modelKeySecretKey" (dict "root" $ "tier" "byo") | quote }} }
             - { name: ORBITAL_MODEL_FALLBACK, value: "{{ .Values.models.byo.fallback }}" }
             - { name: ORBITAL_SCHEDULE_INTERVAL_MS, value: "{{ .Values.orchestrator.scheduleIntervalMs }}" }
             - { name: ORBITAL_MAX_USD_PER_RUN, value: "{{ .Values.orchestrator.maxUsdPerRun }}" }

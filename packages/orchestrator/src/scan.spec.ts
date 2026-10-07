@@ -113,3 +113,30 @@ describe('ScanService', () => {
     expect(service.status().error).toBeDefined();
   });
 });
+
+describe('ScanService cost reporting', () => {
+  test('reports the scan estimated cost, today spend and the daily cap, and logs one summary line', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const dailyBudget = new DailyBudget({ maxUsd: 5 });
+    const costs = [0.01, 0.02];
+    const run = vi.fn(async (_c: RunConfig) => {
+      const totalCostUsd = costs.shift() ?? 0;
+      dailyBudget.record(totalCostUsd);
+      return { inconclusive: [], totalCostUsd } as unknown as RunResult;
+    });
+    const { service } = setup({ run, dailyBudget, dailyCapUsd: 5 });
+    service.request(['workloads', 'network']);
+    await vi.waitFor(() => expect(service.status().running).toBe(false));
+    expect(service.status()).toMatchObject({ estimatedUsd: 0.03, dailyCapUsd: 5 });
+    expect(service.status().spentTodayUsd).toBeCloseTo(0.03, 6);
+    expect(log).toHaveBeenCalledWith('[scan] finished: est. cost $0.0300, today $0.03 of $5 cap');
+  });
+
+  test('reports a null cap when none is configured', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const { service } = setup({ run: vi.fn(async () => ({ inconclusive: [], totalCostUsd: 0.5 }) as unknown as RunResult) });
+    service.request(['network']);
+    await vi.waitFor(() => expect(service.status().running).toBe(false));
+    expect(service.status()).toMatchObject({ estimatedUsd: 0.5, dailyCapUsd: null });
+  });
+});

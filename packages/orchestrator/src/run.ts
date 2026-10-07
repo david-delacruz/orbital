@@ -181,9 +181,13 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
         // A failure must NOT count as handled, or an outage (e.g. no credit) would be remembered
         // as "already seen" and the input would never be retried.
         config.inputGate?.discard(kind);
-        console.error(`[orchestrator] investigation "${kind}" did not complete:`, err);
         const reason = err instanceof TimeoutError ? 'timeout' : err instanceof ContextGateHaltError ? 'context' : 'error';
-        inconclusiveVerdict = buildInconclusiveVerdict(kind, config.namespace, reason, nowFn(), reason === 'error' ? classifyFailure(err) : undefined);
+        // Never log the raw error: provider 401 bodies can echo a partially masked API key. Only the
+        // error class name and the fixed, classified cause are safe to emit.
+        const errName = err instanceof Error ? err.name : typeof err;
+        const cause = reason === 'error' ? classifyFailure(err) : undefined;
+        console.error(`[orchestrator] investigation "${kind}" did not complete: ${reason} (${errName})${cause ? ` - ${cause}` : ''}`);
+        inconclusiveVerdict = buildInconclusiveVerdict(kind, config.namespace, reason, nowFn(), cause);
         inconclusiveReason = reason;
       }
     }

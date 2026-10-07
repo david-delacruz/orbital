@@ -1,0 +1,187 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "definitions": {
+    "model": {
+      "type": "object",
+      "properties": {
+        "baseUrl": {
+          "type": "string",
+          "description": "OpenAI-compatible base URL (local tier, byo openai-compatible) or gateway URL (byo anthropic, without /v1)."
+        },
+        "model": {
+          "type": "string"
+        },
+        "apiKey": {
+          "type": "string"
+        },
+        "existingSecret": {
+          "type": "string"
+        },
+        "existingSecretKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fallback": {
+          "type": "string"
+        },
+        "networkPolicy": {
+          "type": "object",
+          "properties": {
+            "podSelector": {
+              "type": "object"
+            },
+            "namespaceSelector": {
+              "type": "object"
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          }
+        }
+      }
+    },
+    "byoModel": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/model"
+        },
+        {
+          "properties": {
+            "provider": {
+              "enum": [
+                "anthropic",
+                "openai",
+                "openai-compatible"
+              ]
+            },
+            "triageModel": {
+              "type": "string"
+            },
+            "pricing": {
+              "type": "object",
+              "properties": {
+                "inputUsdPerMtok": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "outputUsdPerMtok": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "minimum": 0
+                }
+              }
+            },
+            "networkPolicy": {
+              "properties": {
+                "external": {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "auto",
+                        "on",
+                        "off"
+                      ]
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "cidrs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"
+                      }
+                    },
+                    "except": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"
+                      }
+                    },
+                    "additionalCIDRs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "provider": {
+                "const": "openai-compatible"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "baseUrl"
+            ],
+            "properties": {
+              "baseUrl": {
+                "minLength": 1
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "properties": {
+    "models": {
+      "type": "object",
+      "required": [
+        "byo"
+      ],
+      "properties": {
+        "local": {
+          "$ref": "#/definitions/model"
+        },
+        "byo": {
+          "$ref": "#/definitions/byoModel"
+        }
+      }
+    },
+    "network": {
+      "type": "object",
+      "properties": {
+        "kubernetesServiceCIDR": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"
+        }
+      }
+    },
+    "server": {
+      "type": "object",
+      "properties": {
+        "auth": {
+          "type": "object",
+          "properties": {
+            "existingSecret": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}

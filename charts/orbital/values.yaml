@@ -77,10 +77,20 @@ server:
     limits: { cpu: 500m, memory: 512Mi }
 
 models:
+  # Optional. Leave local.baseUrl empty to run triage on the BYO model (cluster data then goes to
+  # that provider; see docs/model-providers.md). When set, behaviour is unchanged: triage runs on
+  # this in-cluster OpenAI-compatible endpoint and fails closed if it is down.
   local:
     baseUrl: ""
     model: "local-triage"
-    apiKey: "stub"
+    # Leave empty to keep whatever key the chart-managed Secret already holds (helm upgrade never
+    # blanks it). First install with nothing set stores "stub". A value set here is stored in the
+    # Helm release record; prefer existingSecret. `helm template`/--dry-run always show "stub".
+    apiKey: ""
+    # Name of an EXISTING Secret holding this model's API key (same pattern as server.auth.existingSecret).
+    # When set, apiKey is ignored and the chart-managed Secret omits this key.
+    existingSecret: ""
+    existingSecretKey: "api-key"
     # Required coupling, enforced at template-render time (charts/orbital/templates/networkpolicy.yaml):
     # if baseUrl is set, podSelector must also be set, or egress to this model is silently
     # blocked by the NetworkPolicy. And if podSelector is set, namespaceSelector must also be
@@ -91,19 +101,56 @@ models:
       namespaceSelector: {}
       port: 8080
   byo:
+    # openai-compatible (default; in-cluster LiteLLM/vLLM/Ollama or any OpenAI-compatible URL, needs
+    # baseUrl) | anthropic | openai (SaaS APIs, need only a key and no baseUrl).
+    # See docs/model-providers.md.
+    provider: "openai-compatible"
+    # OpenAI-compatible base URL (provider openai-compatible), or an optional gateway root WITHOUT
+    # /v1 (provider anthropic). Empty for anthropic/openai = the provider public API.
     baseUrl: ""
-    model: "byo-verdict"
-    apiKey: "stub"
+    # Verdict model. Empty = default for the provider: anthropic claude-sonnet-5-5,
+    # openai-compatible byo-verdict, openai required. Other Anthropic IDs: claude-opus-5-5,
+    # claude-haiku-4-5-20251001, claude-fable-5-1 (any other string is passed through unchanged).
+    model: ""
+    # Triage model, used only when models.local.baseUrl is empty. Empty = anthropic
+    # claude-haiku-4-5-20251001, otherwise the same as model.
+    triageModel: ""
+    # Optional price override (USD per million tokens) for the byo model, used for cost estimates.
+    pricing:
+      inputUsdPerMtok: null
+      outputUsdPerMtok: null
+    # Leave empty to keep whatever key the chart-managed Secret already holds (helm upgrade never
+    # blanks it). First install with nothing set stores "stub". A value set here is stored in the
+    # Helm release record; prefer existingSecret. `helm template`/--dry-run always show "stub".
+    apiKey: ""
+    # Name of an EXISTING Secret holding this model's API key (same pattern as server.auth.existingSecret).
+    # When set, apiKey is ignored and the chart-managed Secret omits this key.
+    existingSecret: ""
+    existingSecretKey: "api-key"
     fallback: "fail"
-    # Required coupling, enforced at template-render time (charts/orbital/templates/networkpolicy.yaml):
-    # if baseUrl is set, podSelector must also be set, or egress to this model is silently
-    # blocked by the NetworkPolicy. And if podSelector is set, namespaceSelector must also be
-    # set explicitly — an empty namespaceSelector ({}) matches ALL namespaces cluster-wide in
+    # Egress path to the byo model, enforced at template-render time (templates/networkpolicy.yaml):
+    # you need podSelector (in-cluster endpoint) OR external egress (SaaS endpoint), or egress to the
+    # model is silently blocked by the NetworkPolicy. If podSelector is set, namespaceSelector must
+    # also be set explicitly: an empty namespaceSelector ({}) matches ALL namespaces cluster-wide in
     # Kubernetes, not "none"/"this namespace only". Both must target the model's real Service.
     networkPolicy:
       podSelector: {}
       namespaceSelector: {}
       port: 8080
+      # Egress to a SaaS/external model API. mode: auto (default) = on for provider anthropic/openai
+      # with no baseUrl, off otherwise; on / off force it. A string enum (not a null tri-state) so it
+      # can be set and reverted with `--set` under `helm upgrade --reuse-values`. The old boolean
+      # `enabled` is removed: setting it fails the render. If on, cidrs and additionalCIDRs must not
+      # both be empty (an empty list would allow ALL destinations; render fails). Core NetworkPolicy cannot match hostnames, so this
+      # allows `port` to public IPv4 only (cidrs minus except, plus the IPv4 API-server CIDR). For
+      # FQDN pinning use Cilium toFQDNs or Calico domains (docs/model-providers.md); to allow a
+      # private egress proxy use additionalCIDRs (rendered without except).
+      external:
+        mode: auto
+        port: 443
+        cidrs: ["0.0.0.0/0"]
+        except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8]
+        additionalCIDRs: []
 
 policy: {}
 
