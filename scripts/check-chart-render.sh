@@ -685,6 +685,14 @@ notes=$(render_notes --set network.apiServer.cidrs=null --set network.kubernetes
 must '203.0.113.10/32 (explicit, deprecated network.kubernetesServiceCIDR)' "$notes"
 echo "ok: api-notes"
 
+# chart-version-moved: 0.3.0 is published; the defaults changed after it (default Role to ClusterRole watch scope, empty
+# default API-server CIDRs and a failing offline render, new schema keys and env, budget deferral), so a chart with
+# 0.3.0 would silently differ from the published one (ADR 0012 D6). release-version keeps the docs pins in lockstep.
+case "$(helm show chart "$CHART" | awk '/^version:/{print $2}')" in
+  0.3.0) echo "FAIL: chart-version-moved: Chart.yaml is still the published 0.3.0 but its defaults changed; bump it"; exit 1 ;;
+esac
+echo "ok: chart-version-moved"
+
 # --- distribution: image defaults, digest, pull secrets, non-root (distribution plan PP3) ---
 APPV=$(helm show chart "$CHART" | awk '/^appVersion:/{gsub(/"/,"",$2);print $2}')
 

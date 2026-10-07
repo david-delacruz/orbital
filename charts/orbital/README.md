@@ -25,7 +25,7 @@ network:
 EOF
 kubectl create namespace orbital
 kubectl -n orbital create secret generic orbital-llm --from-literal=api-key="$LLM_API_KEY"
-helm install orbital oci://ghcr.io/volkz/charts/orbital --version 0.3.0 -n orbital -f orbital-values.yaml \
+helm install orbital oci://ghcr.io/volkz/charts/orbital --version 0.4.0 -n orbital -f orbital-values.yaml \
   --set models.local.existingSecret=orbital-llm --set models.byo.existingSecret=orbital-llm
 kubectl -n orbital port-forward svc/orbital-server 8080:80   # then open http://localhost:8080
 ```
@@ -154,6 +154,20 @@ without it removes the executor and its RBAC (privilege only goes down) and NOTE
 Apply, upgrade with `--set remediation.enabled=true` or put `remediation: { enabled: true }` in your
 values file. See `docs/decisions/0010-remediation-opt-in-and-first-run-status.md`.
 
+Upgrading from chart 0.3.x (0.4.0 changes defaults, ADR 0011 and 0012):
+
+- The default watch scope is now every non-system namespace, read through a `get`/`list`/`watch`
+  ClusterRole (0.3.x watched only the release namespace through a Role). `helm upgrade` of a release
+  that still has the old Role stops with a message until you choose: `--set namespace.watch=<ns>` keeps
+  today's scope, `--set watch.mode=all` widens it. With `--reuse-values`, clear a stored
+  `namespace.watch` with `--set-string namespace.watch=`.
+- `network.kubernetesServiceCIDR` no longer defaults to kind's `10.96.0.1/32`. `helm install` and
+  `helm upgrade` detect the API server addresses; `helm template`, `--dry-run=client` and Argo CD fail
+  until `network.apiServer.cidrs` lists them. An existing `kubernetesServiceCIDR` keeps working as before.
+- New keys: `watch.*`, `network.apiServer.cidrs`, `orchestrator.maxNamespacesPerRun` and the run-time
+  budget (see `values.yaml`). A per-run budget halt in a multi-namespace scope is now a deferral, not an
+  Inconclusive verdict.
+
 ## Provenance
 
 - Images and charts are built by `.github/workflows/release.yml` in `volkz/orbital` from a `vX.Y.Z`
@@ -167,14 +181,14 @@ values file. See `docs/decisions/0010-remediation-opt-in-and-first-run-status.md
   SHA are recorded in the public Rekor transparency log.
 
 ```bash
-cosign verify ghcr.io/volkz/orbital:0.3.0 \
-  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.3.0 \
+cosign verify ghcr.io/volkz/orbital:0.4.0 \
+  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.4.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-cosign verify ghcr.io/volkz/charts/orbital:0.3.0 \
-  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.3.0 \
+cosign verify ghcr.io/volkz/charts/orbital:0.4.0 \
+  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.4.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-docker buildx imagetools inspect ghcr.io/volkz/orbital:0.3.0 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/volkz/orbital:0.3.0 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/volkz/orbital:0.4.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/volkz/orbital:0.4.0 --format '{{ json .Provenance }}'
 ```
 
 There is no `latest` tag; pin a version or digest (`image.digest`).

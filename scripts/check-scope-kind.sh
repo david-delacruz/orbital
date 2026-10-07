@@ -14,7 +14,7 @@
 # Scenarios (printed as `ok: <ID>`):
 #   K1 default-scope RBAC (can-i matrix)      K2 /api/scope resolves the default scope
 #   K3 /api/resources scope check (400)       K4 list mode        K5 selector mode      K6 legacy mode
-#   K7 upgrade guard from a 0.3.0 install     K7b upgrade guard for a legacy namespace.watch outside the release namespace
+#   K7 upgrade guard, 0.3.0 -> 0.4.0 install    K7b upgrade guard for a legacy namespace.watch outside the release namespace
 #   K8 orchestrator scope log + model call    N1 API-server egress is detected (ClusterIP + endpoint IP)
 #   N2 a wrong CIDR is loud (/health, /api/status, orchestrator ERROR line)   N3 ClusterIP-only (observation)
 #   N4 enforcement required on calico         S50 fifty namespaces (ORBITAL_SCOPE_STRESS=1, kindnet)
@@ -311,7 +311,7 @@ k rollout status deploy/orchestrator --timeout=180s >/dev/null
 until_ok 120 K6-back-to-default scope_has '"team-c"'
 echo "ok: K7c"
 
-# ---- K7 upgrade guard: a 0.3.0 install (old default scope) must choose explicitly when upgraded
+# ---- K7 upgrade guard: a 0.3.0 install (old default scope, chart ref $OLD_REF) must choose explicitly when upgraded to 0.4.0
 if git cat-file -e "$OLD_REF" 2>/dev/null; then
   OLD=$(mktemp -d)
   git archive "$OLD_REF" charts/orbital | tar -x -C "$OLD"

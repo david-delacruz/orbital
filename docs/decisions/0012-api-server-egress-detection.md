@@ -54,6 +54,15 @@ no override: a /32 per control-plane address is always possible, and a flag that
 (an OVH node IP `/32`, a `/32` ClusterIP, a `/24`) render byte-identically. In SaaS external mode an `except`
 entry equal to its own parent cidr is skipped so the API server never receives a self-contradicting policy.
 
+**D6 Chart version 0.4.0.** The chart changed defaults after the published 0.3.0: the default watch scope
+(namespaced Role to ClusterRole, ADR 0011), the empty default API-server CIDRs and the failing offline
+render, new schema keys and orchestrator env, and the multi-namespace budget deferral. `Chart.yaml`
+`version` and `appVersion` move to `0.4.0` together with the pins in both READMEs (`--version`, image tag,
+cosign identity), which `scripts/check-release-version.sh` keeps in lockstep. The upgrade live proof
+(`check-scope-kind.sh` K7, `check-chart-upgrade-kind.sh`) installs the 0.3.0 chart from git ref `9b503b1`
+(chart templates identical to the 0.3.0 release commit `5fa03a3`; only the schema and README moved) and
+upgrades to 0.4.0. Nothing is tagged or published by this change.
+
 ## CNI matrix
 
 | Environment | Status |
