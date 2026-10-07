@@ -52,6 +52,13 @@ describe('buildRemoteScopeFields (composes with the multi-namespace clamp and bu
     expect(f.scope).toBeUndefined();
   });
 
+  test('Fable review SHOULD: one namespace: a per-run cap above the cluster\'s own daily cap is clamped to it (and an unset one defaults to it)', () => {
+    const c = cluster({ maxUsdPerDay: 0.2 });
+    expect(buildRemoteScopeFields(c, { ORBITAL_MAX_USD_PER_RUN: '0.5' }, createRotation).maxUsdPerRun).toBe(0.2);
+    expect(buildRemoteScopeFields(c, { ORBITAL_MAX_USD_PER_RUN: '0.1' }, createRotation).maxUsdPerRun).toBe(0.1);
+    expect(buildRemoteScopeFields(c, {}, createRotation).maxUsdPerRun).toBe(0.2);
+  });
+
   test('several namespaces: a list scope with its own rotation, the default K and a clamp from the CLUSTER cap', async () => {
     createRotation.mockClear();
     const f = buildRemoteScopeFields(cluster({ namespaces: ['a', 'b', 'c'], maxUsdPerDay: 2 }), { ORBITAL_MAX_USD_PER_DAY: '10' }, createRotation);

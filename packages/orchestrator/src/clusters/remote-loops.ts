@@ -60,7 +60,8 @@ export function buildRemoteScopeFields(
 ): RemoteScopeFields {
   const configuredRunCap = envNumber(env, 'ORBITAL_MAX_USD_PER_RUN');
   if (cfg.namespaces.length === 1) {
-    return { namespace: cfg.namespaces[0]!, maxUsdPerRun: configuredRunCap };
+    // A run can never be allowed more than the cluster's whole daily cap.
+    return { namespace: cfg.namespaces[0]!, maxUsdPerRun: Math.min(configuredRunCap ?? cfg.maxUsdPerDay, cfg.maxUsdPerDay) };
   }
   const namespaces = [...cfg.namespaces];
   const scope: Scope = {
