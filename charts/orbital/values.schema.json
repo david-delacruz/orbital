@@ -147,6 +147,17 @@
     }
   },
   "properties": {
+    "namespace": {
+      "type": "object",
+      "properties": {
+        "watch": {
+          "type": "string",
+          "maxLength": 63,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+          "description": "Namespace the workloads orbit reads from: a DNS label, or empty for the release namespace."
+        }
+      }
+    },
     "remediation": {
       "type": "object",
       "properties": {

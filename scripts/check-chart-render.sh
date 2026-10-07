@@ -88,6 +88,18 @@ echo "ok: schema-ipv6-ok"
 if render --set models.byo.networkPolicy.port=abc >/dev/null 2>&1; then echo "FAIL: expected type error for port=abc"; exit 1; fi
 echo "ok: schema-bad-type"
 
+# 11b. schema-watch-namespace: a non-DNS-label watch namespace would make every tick append fail
+# (the tick schema only accepts DNS labels) and leave the UI on "Waiting for the first scan".
+for bad in 'Apps' 'my_ns' '-apps' 'apps-' 'a.b' 'ns with space'; do
+  if err=$(render --set-string "namespace.watch=$bad" 2>&1); then echo "FAIL: expected namespace.watch schema error for '$bad'"; exit 1; fi
+  must 'watch' "$err"
+done
+if render --set-string "namespace.watch=$(printf 'a%.0s' $(seq 1 64))" >/dev/null 2>&1; then echo "FAIL: expected namespace.watch >63 chars to be rejected"; exit 1; fi
+render --set-string namespace.watch=apps >/dev/null
+render --set-string namespace.watch=firstrun-apps >/dev/null
+render --set-string namespace.watch= >/dev/null
+echo "ok: schema-watch-namespace"
+
 SAAS() { helm template orbital "$CHART" -n orbital "$@"; }
 EXCEPT_LIST="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8"
 
