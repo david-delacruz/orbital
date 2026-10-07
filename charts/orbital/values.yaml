@@ -9,7 +9,9 @@ watch:
   mode: ""                 # "" (auto) | all | list | selector
   namespaces: []           # list mode: namespaced Roles only (least privilege); each must exist
   namespaceSelector: {}    # selector mode: matchLabels; filtering is not an RBAC boundary
-  exclude: []              # extra namespaces to skip in all/selector mode
+  # Extra namespaces to skip in all/selector mode. Exclusion is applied by Orbital, not by RBAC: the ClusterRole
+  # can still read them (kube-system included). Use watch.namespaces for a real boundary.
+  exclude: []
   includeSystemNamespaces: false
   includeReleaseNamespace: false
 

@@ -355,6 +355,7 @@ notes=$(render_notes)
 must '(watching: all namespaces except kube-node-lease,kube-public,kube-system,orbital)' "$notes"
 must 'RBAC: read-only ClusterRole orbital-orbit-workloads-scope' "$notes"
 must 'For least privilege use watch.namespaces' "$notes"
+must 'Exclusion is applied by Orbital, not by RBAC' "$notes"
 must 'never trigger it' "$notes"; must 'set-string namespace.watch=' "$notes"
 notes=$(render_notes --set 'watch.namespaces={b,a}')
 must '(watching: a,b)' "$notes"
@@ -474,6 +475,14 @@ must 'watch.namespaceSelector' "$err"
 if err=$(render --set watch.mode=all --set 'watch.namespaces={a}' 2>&1); then echo "FAIL: mode=all with namespaces accepted"; exit 1; fi
 must 'watch.mode=all' "$err"
 if err=$(render --set watch.mode=list --set watch.namespaceSelector.t=x --set 'watch.namespaces={a}' 2>&1); then echo "FAIL: mode=list with a selector accepted"; exit 1; fi
+# exclusion only applies to all/selector: in list mode it would be silently ignored, so it fails instead
+for extra in "watch.exclude={a}" "watch.includeSystemNamespaces=true" "watch.includeReleaseNamespace=true"; do
+  if err=$(render --set 'watch.namespaces={team-a}' --set "$extra" 2>&1); then echo "FAIL: list mode accepted $extra"; exit 1; fi
+  must 'only apply to all and selector' "$err"
+  if err=$(render --set watch.mode=list --set 'watch.namespaces={team-a}' --set "$extra" 2>&1); then echo "FAIL: explicit list mode accepted $extra"; exit 1; fi
+done
+render --set watch.namespaceSelector.t=x --set 'watch.exclude={a}' --set watch.includeSystemNamespaces=true >/dev/null
+render --set 'watch.exclude={a}' --set watch.includeReleaseNamespace=true >/dev/null
 if err=$(render --set watch.mode=bogus 2>&1); then echo "FAIL: mode=bogus accepted"; exit 1; fi
 must 'mode' "$err"
 if err=$(render --set 'watch.namespaces={Bad_Name}' 2>&1); then echo "FAIL: invalid namespace name accepted"; exit 1; fi

@@ -1,7 +1,7 @@
 {{- $watchMode := include "orbital.watchMode" . -}}
 Orbital {{ .Chart.AppVersion }} installed in namespace {{ .Release.Namespace }} {{ if eq $watchMode "legacy" }}(watching {{ include "orbital.watchNamespace" . }}){{ else if eq $watchMode "list" }}(watching: {{ include "orbital.watchNamespacesCSV" . }}){{ else if eq $watchMode "selector" }}(watching namespaces labelled {{ include "orbital.watchSelectorCSV" . }}){{ else }}(watching: all namespaces except {{ include "orbital.watchExcludeCSV" . }}){{ end }}.
 {{- if or (eq $watchMode "all") (eq $watchMode "selector") }}
-RBAC: read-only ClusterRole {{ .Release.Name }}-orbit-workloads-scope (pods, pods/log, events, services, deployments, roles, rolebindings, networkpolicies, namespaces; no secrets). For least privilege use watch.namespaces.
+RBAC: read-only ClusterRole {{ .Release.Name }}-orbit-workloads-scope (pods, pods/log, events, services, deployments, roles, rolebindings, networkpolicies, namespaces; no secrets). For least privilege use watch.namespaces. Exclusion is applied by Orbital, not by RBAC; use watch.namespaces for a real boundary.
 Upgrade guard: a release that watched one namespace (namespace.watch) must choose explicitly on helm upgrade. It only runs on a real helm upgrade (or --dry-run=server); helm template, --dry-run=client and Argo CD/GitOps never trigger it, so set namespace.watch or watch.mode explicitly there. With --reuse-values, clear a stored value with --set-string namespace.watch= (--set namespace.watch=null does not clear it).
 {{- end }}
 

@@ -74,7 +74,7 @@ namespace would make "the latest tick" mean "the last namespace visited" and hid
 Instead the run still writes exactly one `orbital.tick` per orbit (4 per interval, same evidence cost):
 `attempted`, `completed`, `findings`, `kinds` (kinds times visited namespaces, so the staleness
 threshold scales with the work done) and `resourcesRead` are summed over the visited namespaces;
-`failed` lists distinct `{kind, reason, cause}` triples and a new optional `failedCount` carries the
+`resourcesRead` takes the largest list within one namespace and sums across the visited namespaces; `failed` lists distinct `{kind, reason, cause}` triples and a new optional `failedCount` carries the
 exact number of failed kind-runs (health reads `failedCount ?? failed.length`, so a legacy entry means
 what it always meant). `namespace` becomes optional: present on legacy single-namespace ticks, absent on
 aggregated ticks, which instead carry an optional strict `scope: {mode, total, visited, billed,
@@ -107,6 +107,11 @@ and are not failures.
 - `all` and `selector` grant cluster-wide read of pods, `pods/log`, events, services, deployments,
   roles, rolebindings and networkpolicies, including `kube-system`. Exclusion is application-level only
   and log redaction is best-effort. `list` mode is the documented least-privilege alternative.
+- A run is bounded by time as well as by billed namespaces: `orchestrator.maxRunSeconds` (default 80% of the
+  schedule interval, at least 60 s) stops new namespaces from starting and defers the rest in rotation order, and an
+  orbit never starts a run while its previous one is still going. The rotation file is written once per run and
+  pruned to the live scope. The stale threshold counts at most 10 namespaces' worth of kinds.
+- `watch.exclude` and the `include*` switches are rejected in `list` mode (they would be silently ignored).
 - Cluster-scoped RBAC objects are re-read once per namespace per orbit per tick (API load only; model
   cost is still gated).
 - In `all` and `selector` modes with remediation on, deleting a namespaced RoleBinding through

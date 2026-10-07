@@ -35,6 +35,7 @@ legacy
 {{- else if eq $mode "list" -}}
 {{- if not $nss -}}{{- fail "watch.mode=list needs watch.namespaces." -}}{{- end -}}
 {{- if $sel -}}{{- fail "watch.mode=list cannot be combined with watch.namespaceSelector." -}}{{- end -}}
+{{- include "orbital.watchListNoFilters" . -}}
 list
 {{- else if eq $mode "selector" -}}
 {{- if not $sel -}}{{- fail "watch.mode=selector needs watch.namespaceSelector." -}}{{- end -}}
@@ -48,11 +49,20 @@ all
 {{- else if and $nss $sel -}}
 {{- fail "watch.namespaces and watch.namespaceSelector are mutually exclusive; set only one (or watch.mode)." -}}
 {{- else if $nss -}}
+{{- include "orbital.watchListNoFilters" . -}}
 list
 {{- else if $sel -}}
 selector
 {{- else -}}
 all
+{{- end -}}
+{{- end -}}
+
+{{/* watch.exclude and the include* switches only apply to all and selector; in list mode they would be silently ignored. */}}
+{{- define "orbital.watchListNoFilters" -}}
+{{- $w := .Values.watch | default dict -}}
+{{- if or (dig "exclude" (list) $w) (dig "includeSystemNamespaces" false $w) (dig "includeReleaseNamespace" false $w) -}}
+{{- fail "watch.exclude, watch.includeSystemNamespaces and watch.includeReleaseNamespace only apply to all and selector scopes; with watch.namespaces the listed namespaces are exactly what is watched. Remove them, or drop watch.namespaces." -}}
 {{- end -}}
 {{- end -}}
 
