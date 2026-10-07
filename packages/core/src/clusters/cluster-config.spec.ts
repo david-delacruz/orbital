@@ -57,6 +57,12 @@ describe('parseClustersFile', () => {
     [{ ...entry, namespaces: ['a'] }, /namespaces/],
     [{ ...entry, credentialsDir: 'relative' }, /credentialsDir/],
     [{ ...entry, credentialsDir: '/etc/../etc/x' }, /credentialsDir/],
+    // Fable review SHOULD 6: only the chart's per-cluster mount, never the pod's own ServiceAccount token directory
+    [{ ...entry, credentialsDir: '/var/run/secrets/kubernetes.io/serviceaccount' }, /credentialsDir/],
+    [{ ...entry, credentialsDir: '/etc/orbital-clusters/creds/' }, /credentialsDir/],
+    [{ ...entry, credentialsDir: '/etc/orbital-clusters/creds/a/b' }, /credentialsDir/],
+    [{ ...entry, credentialsDir: '/etc/orbital-clusters/creds/..' }, /credentialsDir/],
+    [{ ...entry, credentialsDir: '/etc/orbital-clusters/config' }, /credentialsDir/],
     [{ ...entry, maxUsdPerDay: 0 }, /maxUsdPerDay/],
     [{ ...entry, skipTLSVerify: true }, /skipTLSVerify/],
     [{ ...entry, token: 'x' }, /token/],

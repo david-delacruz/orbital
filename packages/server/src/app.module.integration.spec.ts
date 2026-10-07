@@ -108,7 +108,7 @@ describe('AppModule clusters (real wiring)', () => {
     const path = await import('node:path');
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'orbital-int-clusters-')), 'clusters.json');
     fs.writeFileSync(file, JSON.stringify({ version: 1, clusters: [{
-      name: 'remote-b', server: 'https://192.0.2.10:6443', credentialsDir: '/nonexistent/creds/remote-b',
+      name: 'remote-b', server: 'https://192.0.2.10:6443', credentialsDir: '/etc/orbital-clusters/creds/remote-b',
       watch: { namespaces: ['orbital-evals'] }, maxUsdPerDay: 1,
     }] }));
     process.env.ORBITAL_CLUSTERS_PATH = file;

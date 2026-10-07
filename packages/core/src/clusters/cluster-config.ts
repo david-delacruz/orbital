@@ -18,7 +18,9 @@ const RemoteClusterEntrySchema = z.object({
   displayName: z.string().max(64).optional(),
   server: z.string().regex(SERVER),
   tlsServerName: z.string().max(253).optional(),
-  credentialsDir: z.string().regex(/^\/[A-Za-z0-9._\-/]+$/).refine((p) => !p.split('/').includes('..')),
+  // Exactly the chart's per-cluster mount (one DNS-style segment under it): a config must not be able to point the
+  // token reader at another directory, the pod's own ServiceAccount token included.
+  credentialsDir: z.string().regex(/^\/etc\/orbital-clusters\/creds\/[a-z0-9]([-a-z0-9]*[a-z0-9])?$/),
   watch: RemoteWatchSchema,
   scheduleOffsetMs: z.number().int().min(0).default(0),
   maxUsdPerDay: z.number().positive(),
