@@ -23,3 +23,4 @@ export * from './redact/index.js';
 export * from './verdict/index.js';
 export * from './verdict/fingerprint.js';
 export * from './cost-guards.js';
+export * from './status/index.js';

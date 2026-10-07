@@ -1,4 +1,5 @@
 import { describe, test, expect } from 'vitest';
+import { FAILURE_CAUSE, kubeDeniedCause } from '@orbital/core';
 import { classifyFailure } from './failure-cause.js';
 
 describe('classifyFailure', () => {
@@ -64,5 +65,56 @@ describe('classifyFailure: SaaS provider causes', () => {
   });
   test('classifies a bare SDK timeout as unreachable', () => {
     expect(classifyFailure(new Error('Request timed out.'))).toBe('the model endpoint is unreachable');
+  });
+});
+
+describe('classifyFailure: Kubernetes tool failures are not model failures', () => {
+  const TOOLS = [
+    'list_pods', 'list_deployments', 'list_events', 'read_pod_logs', 'list_role_bindings',
+    'list_cluster_role_bindings', 'list_roles', 'list_cluster_roles', 'list_network_policies', 'list_services',
+  ];
+
+  test.each(TOOLS)('%s: an RBAC 403 is the RBAC cause, never "model provider rejected the credentials"', (tool) => {
+    const err = new Error(`${tool} failed: HTTP-Code: 403\nMessage: Forbidden\nBody: {"message":"pods is forbidden"}`);
+    const cause = classifyFailure(err);
+    expect(cause).toBe(kubeDeniedCause(tool));
+    expect(cause).not.toBe(FAILURE_CAUSE.modelCredentials);
+  });
+
+  test('PP7 sentence for list_pods', () => {
+    expect(classifyFailure(new Error('list_pods failed: HTTP-Code: 403\nMessage: Forbidden')))
+      .toBe('the Kubernetes API denied list pods (RBAC)');
+  });
+
+  test('a 401 from the Kubernetes API is the service account token cause', () => {
+    expect(classifyFailure(new Error('list_pods failed: HTTP-Code: 401\nMessage: Unauthorized')))
+      .toBe(FAILURE_CAUSE.kubeUnauthorized);
+  });
+
+  test.each([
+    'list_pods failed: fetch failed',
+    'list_pods failed: connect ECONNREFUSED 10.96.0.1:443',
+    'list_pods failed: ETIMEDOUT',
+  ])('%s is the Kubernetes-unreachable cause', (message) => {
+    expect(classifyFailure(new Error(message))).toBe(FAILURE_CAUSE.kubeUnreachable);
+  });
+
+  test('any other Kubernetes read failure is the generic read-failed cause', () => {
+    expect(classifyFailure(new Error('list_pods failed: HTTP-Code: 500\nMessage: boom'))).toBe(FAILURE_CAUSE.kubeReadFailed);
+  });
+
+  test('an unknown tool name falls through to the model rules (E10)', () => {
+    expect(classifyFailure(new Error('list_bogus failed: HTTP-Code: 403'))).toBe(FAILURE_CAUSE.modelCredentials);
+  });
+
+  test('a missing model key wins over a wrapped Kubernetes 403 (precedence)', () => {
+    const inner = new Error('list_pods failed: HTTP-Code: 403\nMessage: Forbidden');
+    const err = Object.assign(new Error('model API key not configured'), { name: 'ModelNotConfiguredError', cause: inner });
+    expect(classifyFailure(err)).toBe(FAILURE_CAUSE.noModelKey);
+  });
+
+  test('never echoes Kubernetes text', () => {
+    const err = new Error('list_pods failed: HTTP-Code: 403\nMessage: User "system:serviceaccount:secret-ns:x" cannot list');
+    expect(classifyFailure(err)).not.toMatch(/secret-ns/);
   });
 });

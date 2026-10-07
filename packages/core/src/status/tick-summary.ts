@@ -1,0 +1,63 @@
+import { z } from 'zod';
+import type { AuditEntry } from '../audit-log/types.js';
+import type { AuditAppender } from '../hitl/approval-log.js';
+import { ALL_FAILURE_CAUSES } from './failure-causes.js';
+
+/** One summary per orbit run, written to the hash-chained evidence log so the server can tell what
+ *  actually happened (what ran, what failed and why, what was read) even when nothing was found.
+ *
+ *  Every string is an enum, a fixed regex or a member of the closed failure-cause set, so no
+ *  cluster or provider text can enter an entry (ADR 0010 D6). */
+export const RESOURCE_KEYS = [
+  'pods', 'deployments', 'events', 'rolebindings', 'clusterrolebindings',
+  'roles', 'clusterroles', 'networkpolicies', 'services',
+] as const;
+export type ResourceKey = (typeof RESOURCE_KEYS)[number];
+
+export const TICK_ORBITS = ['workloads', 'network', 'identity', 'posture'] as const;
+export type TickOrbit = (typeof TICK_ORBITS)[number];
+
+const count = z.number().int().min(0).max(64);
+
+export const TickSummarySchema = z.object({
+  orbit: z.enum(TICK_ORBITS),
+  startedAt: z.string().datetime(),
+  finishedAt: z.string().datetime(),
+  namespace: z.string().regex(/^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/),
+  kinds: count,
+  attempted: count,
+  completed: count,
+  findings: count,
+  failed: z.array(z.object({
+    kind: z.string().regex(/^[a-z0-9-]{1,64}$/),
+    reason: z.enum(['budget', 'timeout', 'context', 'error']),
+    cause: z.enum(ALL_FAILURE_CAUSES).nullable(),
+  }).strict()).max(64),
+  kubeApi: z.enum(['ok', 'unreachable', 'unauthorized', 'error', 'unknown']),
+  dailyCapReached: z.boolean(),
+  resourcesRead: z.partialRecord(z.enum(RESOURCE_KEYS), z.number().int().min(0)),
+}).strict();
+
+export type TickSummary = z.infer<typeof TickSummarySchema>;
+
+export const TICK_TOOL = 'orbital.tick';
+const TICK_ACTOR = 'orbital-orchestrator';
+
+export async function appendTickSummary(store: AuditAppender, summary: TickSummary): Promise<AuditEntry> {
+  const args = TickSummarySchema.parse(summary);
+  return store.append({
+    timestamp: args.finishedAt,
+    actor: TICK_ACTOR,
+    tool: TICK_TOOL,
+    args: args as unknown as Record<string, unknown>,
+    decision: 'log',
+    compliance_mapping: ['SOC 2'],
+  });
+}
+
+/** Returns undefined for any other entry; throws when a tick entry is malformed (the caller skips
+ *  and logs it, as for verdicts). */
+export function parseTickSummaryFromEntry(entry: AuditEntry): TickSummary | undefined {
+  if (entry.tool !== TICK_TOOL) return undefined;
+  return TickSummarySchema.parse(entry.args);
+}

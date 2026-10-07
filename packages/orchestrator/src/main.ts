@@ -38,6 +38,7 @@ import { NETWORK_ORBIT, IDENTITY_ORBIT, POSTURE_ORBIT } from './orbit-registry.j
 import { readModelConfig, describeModelConfig } from './model-config.js';
 import { buildModelClients } from './model-clients.js';
 import { registerModelPricing } from './model-pricing.js';
+import { createKubeProbe } from './kube-probe.js';
 
 const DAY_MS = 1000 * 60 * 60 * 24;
 const HOUR_MS = 1000 * 60 * 60;
@@ -266,6 +267,8 @@ async function main(): Promise<void> {
 
   const sharedRunConfigFields = {
     namespace, triageClient, verdictClient, store, runObserver, inputGate, dailyBudget,
+    // One fixed-vocabulary status record per orbit run, and a read-only GET /version reachability check.
+    recordTickSummary: true, kubeProbe: createKubeProbe(),
     maxUsdPerRun: optionalNumericEnv('ORBITAL_MAX_USD_PER_RUN'),
     slack: slackWebhookUrl ? { webhookUrl: slackWebhookUrl, uiBaseUrl: process.env.ORBITAL_UI_BASE_URL } : undefined,
     webhook: webhookUrl ? { url: webhookUrl } : undefined,

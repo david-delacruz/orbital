@@ -1,7 +1,10 @@
 import { classifyFailure } from './failure-cause.js';
+import type { KubeApiProbe } from './kube-probe.js';
+import { buildTickSummary, countingRegistry, type ResourceTally } from './tick-summary.js';
 import {
-  appendVerdict, BudgetGate, ContextGate, createRunObserver, DEFAULT_INVESTIGATION_TIMEOUT_MS,
-  type AuditStore, type DailyBudget, type InputGate, type RunObserver, type ToolRegistry, type Verdict,
+  appendTickSummary, appendVerdict, BudgetGate, ContextGate, createRunObserver, DEFAULT_INVESTIGATION_TIMEOUT_MS,
+  FAILURE_CAUSE,
+  type AuditStore, type DailyBudget, type InputGate, type RunObserver, type TickSummary, type ToolRegistry, type Verdict,
 } from '@orbital/core';
 import type { LLMClient } from '@ai-craft/agent-llm';
 import type { InvestigationContext } from '@orbital/orbit-workloads';
@@ -56,6 +59,14 @@ export interface RunConfig {
   inputGate?: Pick<InputGate, 'unchanged' | 'commit' | 'discard'>;
   /** Cost guard: hard ceiling on estimated spend per UTC day, shared across every orbit and tick. */
   dailyBudget?: Pick<DailyBudget, 'exhausted' | 'announceExhaustion' | 'record' | 'spentToday'>;
+  /** Appends one fixed-vocabulary `orbital.tick` summary to the evidence log after every run, so the
+   *  server can tell what ran, what failed and why, and what was read even when nothing was found.
+   *  Off unless set: only production wiring (main.ts) opts in, so direct triggerRun() callers keep
+   *  their entry counts. */
+  recordTickSummary?: boolean;
+  /** Read-only check that the Kubernetes API answers (GET /version). `unreachable` or `unauthorized`
+   *  fast-fails every kind with a fixed cause instead of waiting out the investigation timeout. */
+  kubeProbe?: () => Promise<KubeApiProbe>;
 }
 
 export interface RunResult {
@@ -135,6 +146,26 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
   const inconclusive: RunResult['inconclusive'] = [];
   const runFailures: RunResult['runFailures'] = [];
 
+  // Tick-summary bookkeeping (see RunConfig.recordTickSummary). Counts and fixed causes only.
+  const startedAt = nowFn();
+  const tally: ResourceTally = {};
+  const tickFailed: TickSummary['failed'] = [];
+  let capSkipped = 0;
+  let dailyCapReached = false;
+  let findings = 0;
+  let kubeApi: TickSummary['kubeApi'] = 'unknown';
+  if (config.kubeProbe) {
+    try {
+      kubeApi = await config.kubeProbe();
+    } catch {
+      kubeApi = 'unknown'; // the probe is advisory: never let it abort the run
+    }
+  }
+  const kubeBlockedCause =
+    kubeApi === 'unreachable' ? FAILURE_CAUSE.kubeUnreachable
+    : kubeApi === 'unauthorized' ? FAILURE_CAUSE.kubeUnauthorized
+    : undefined;
+
   // NOTE: exactly one appendVerdict() call site below (awaited once, per iteration) -- each
   // failure branch only *builds* an Inconclusive Verdict and records its reason; the append
   // itself happens once, after
@@ -148,19 +179,29 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
     if (config.dailyBudget?.exhausted()) {
       // Paused for the day. Record it ONCE (not once per investigation per tick, which would
       // refill the store with ~1,000 identical entries a day); later calls skip silently.
+      // Either way nothing was attempted: the announcement is not counted as a failure in the tick.
+      dailyCapReached = true;
+      capSkipped++;
       if (!config.dailyBudget.announceExhaustion()) continue;
       inconclusiveVerdict = buildInconclusiveVerdict(
-        kind, config.namespace, 'budget', nowFn(),
-        'the daily spend cap was reached; investigations resume at 00:00 UTC',
+        kind, config.namespace, 'budget', nowFn(), FAILURE_CAUSE.dailyCap,
       );
       inconclusiveReason = 'budget';
     } else if (budgetCheck.halt) {
       inconclusiveVerdict = buildInconclusiveVerdict(kind, config.namespace, 'budget', nowFn());
       inconclusiveReason = 'budget';
+      tickFailed.push({ kind, reason: 'budget', cause: null });
+    } else if (kubeBlockedCause) {
+      // The API server is known to be unreachable/unauthorised: say so now instead of waiting out
+      // the investigation timeout, and do not remember this input as handled.
+      config.inputGate?.discard(kind);
+      inconclusiveVerdict = buildInconclusiveVerdict(kind, config.namespace, 'error', nowFn(), kubeBlockedCause);
+      inconclusiveReason = 'error';
+      tickFailed.push({ kind, reason: 'error', cause: kubeBlockedCause });
     } else {
       const contextGate = new ContextGate();
       const investigationCtx: InvestigationContext = {
-        registry: config.registry,
+        registry: countingRegistry(config.registry, tally),
         namespace: config.namespace,
         triageClient: instrumentClient(config.triageClient, { budgetGate, contextGate, bus: runObserver.bus, runId }),
         verdictClient: instrumentClient(config.verdictClient, { budgetGate, contextGate, bus: runObserver.bus, runId }),
@@ -176,7 +217,10 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
         );
         // Finished, with or without a finding: this input has been handled, don't pay for it again.
         config.inputGate?.commit(kind);
-        if (verdict) collected.push({ investigationKind: kind, verdict });
+        if (verdict) {
+          findings++;
+          collected.push({ investigationKind: kind, verdict });
+        }
       } catch (err) {
         // A failure must NOT count as handled, or an outage (e.g. no credit) would be remembered
         // as "already seen" and the input would never be retried.
@@ -189,6 +233,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
         console.error(`[orchestrator] investigation "${kind}" did not complete: ${reason} (${errName})${cause ? ` - ${cause}` : ''}`);
         inconclusiveVerdict = buildInconclusiveVerdict(kind, config.namespace, reason, nowFn(), cause);
         inconclusiveReason = reason;
+        tickFailed.push({ kind, reason, cause: cause ?? null });
       }
     }
 
@@ -232,6 +277,20 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
       }
     }
     if (anyDelivery) delivered.push({ investigationKind: entry.investigationKind, verdictId: entry.verdict.id });
+  }
+
+  if (config.recordTickSummary) {
+    try {
+      await appendTickSummary(config.store, buildTickSummary({
+        orbit: orbit.kind as TickSummary['orbit'], startedAt, finishedAt: nowFn(), namespace: config.namespace,
+        kinds: orbit.investigationKinds.length, capSkipped, findings, failed: tickFailed,
+        kubeApi, dailyCapReached, tally,
+      }));
+    } catch (err) {
+      // Never throw out of the run for a status record; the class name is the only safe thing to log.
+      console.error('[orchestrator] tick summary append failed:', err instanceof Error ? err.name : typeof err);
+      runFailures.push({ investigationKind: 'tick-summary', reason: 'tick summary append failed' });
+    }
   }
 
   const runCostUsd = budgetGate.estimatedUsd();
