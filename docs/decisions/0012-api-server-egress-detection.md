@@ -40,6 +40,18 @@ must show the problem. The orchestrator runs the same check once at startup and 
 Kubernetes reachability probe (`packages/orchestrator/src/kube-probe.ts`, ADR 0010 D8) rather than adding a
 second one.
 
+**D5 Explicit CIDRs are validated, not rendered blindly.** `network.apiServer.cidrs` and the deprecated
+`network.kubernetesServiceCIDR` must be control-plane addresses. `values.schema.json` accepts only a
+well-formed CIDR with a prefix length valid for its family (IPv4 0-32, IPv6 0-128, octets 0-255; RE2 safe).
+The chart then fails the render, naming the value and the `kubectl get endpointslices -n default -l
+kubernetes.io/service-name=kubernetes` command that lists the addresses, for: any IPv4 range shorter than
+/24 (so `0.0.0.0/0` and `10.0.0.0/8`), any IPv6 range shorter than /64 (`::/0`), loopback, link-local and
+cloud metadata (`169.254.0.0/16`, `fe80::/10`, and IPv4-mapped forms), and the unspecified address. There is
+no override: a /32 per control-plane address is always possible, and a flag that re-opens the
+`0.0.0.0/0` hole ADR 0012 rejects below would be the same hole with a switch. Values that worked before
+(an OVH node IP `/32`, a `/32` ClusterIP, a `/24`) render byte-identically. In SaaS external mode an `except`
+entry equal to its own parent cidr is skipped so the API server never receives a self-contradicting policy.
+
 ## CNI matrix
 
 | Environment | Status |

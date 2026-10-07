@@ -341,7 +341,10 @@ IPv4 (an IPv6 except under an IPv4 cidr is rejected by the API server). Render w
 */}}
 {{- define "orbital.byoExternalExcept" -}}
 {{- range .Values.models.byo.networkPolicy.external.except }}
+{{- /* an except equal to its parent cidr would make the policy self-contradicting (rejected by the API server) */}}
+{{- if ne . "0.0.0.0/0" }}
 - {{ . }}
+{{- end }}
 {{- end }}
 {{- $api := include "orbital.apiServer" . | fromJson -}}
 {{- range $api.cidrs }}
@@ -396,6 +399,30 @@ JSON {"cidrs": [...], "ports": [...]}. Call with (dict "svc" $svc "slice" $slice
 {{- end -}}
 
 {{/*
+Explicit API-server CIDRs are for the control-plane addresses, not for ranges (ADR 0012 D5). The schema already
+enforces the per-family prefix range; this rejects what is valid CIDR syntax but not a control-plane address:
+anything broader than /24 (IPv4) or /64 (IPv6) including 0.0.0.0/0 and ::/0, loopback, link-local and cloud
+metadata (169.254.0.0/16, fe80::/10), and the unspecified address. Call with (dict "name" "<value path>" "cidr" "<cidr>").
+Renders nothing; fails with the fix.
+*/}}
+{{- define "orbital.apiServerCIDRGuard" -}}
+{{- $parts := splitList "/" .cidr -}}
+{{- $addr := lower (first $parts) -}}
+{{- $len := int (last $parts) -}}
+{{- $v6 := contains ":" $addr -}}
+{{- $why := "" -}}
+{{- if and $v6 (lt $len 64) }}{{ $why = "an IPv6 range broader than /64" }}
+{{- else if and (not $v6) (lt $len 24) }}{{ $why = "an IPv4 range broader than /24 (0.0.0.0/0 and private supernets such as 10.0.0.0/8 included)" }}
+{{- else if or (hasPrefix "169.254." $addr) (hasPrefix "fe80:" $addr) (hasPrefix "::ffff:169.254." $addr) }}{{ $why = "a link-local or cloud-metadata address (169.254.0.0/16, fe80::/10)" }}
+{{- else if or (hasPrefix "127." $addr) (eq $addr "::1") (hasPrefix "::ffff:127." $addr) }}{{ $why = "a loopback address" }}
+{{- else if or (hasPrefix "0." $addr) (eq $addr "::") }}{{ $why = "the unspecified address" }}
+{{- end -}}
+{{- if $why -}}
+{{- fail (printf "%s contains %q, which is %s. The API server rule must list the control-plane /32 (IPv4) or /128 (IPv6) addresses, not a range. List them with: kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes -o jsonpath='{.items[*].endpoints[*].addresses[*]}' (plus the ClusterIP from kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}'). ADR 0012 D5." .name .cidr $why) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Where the NetworkPolicy lets the pods reach the API server (ADR 0012), as JSON
 {"source": "legacy|explicit|auto", "cidrs": [...], "ports": [...]}. Precedence:
   1. network.kubernetesServiceCIDR (deprecated single value): used verbatim and alone, exactly as before.
@@ -413,8 +440,10 @@ Both 1 and 2 set fails. Reads are made with dig so values from older releases re
 {{- fail "network.kubernetesServiceCIDR (deprecated) and network.apiServer.cidrs are both set; keep only network.apiServer.cidrs." -}}
 {{- end -}}
 {{- if $legacy -}}
+{{- include "orbital.apiServerCIDRGuard" (dict "name" "network.kubernetesServiceCIDR" "cidr" $legacy) -}}
 {{- dict "source" "legacy" "cidrs" (list $legacy) "ports" (list 443 6443) | toJson -}}
 {{- else if $explicit -}}
+{{- range $explicit }}{{- include "orbital.apiServerCIDRGuard" (dict "name" "network.apiServer.cidrs" "cidr" .) -}}{{- end -}}
 {{- dict "source" "explicit" "cidrs" $explicit "ports" (list 443 6443) | toJson -}}
 {{- else -}}
 {{- $found := include "orbital.apiServerDetect" . | fromJson -}}

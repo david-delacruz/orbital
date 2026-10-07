@@ -615,6 +615,39 @@ if err=$(render --set 'network.apiServer.cidrs={not-a-cidr}' 2>&1); then echo "F
 must 'cidrs' "$err"
 echo "ok: api-schema-bad-cidr"
 
+# api-cidr-guard: explicit and legacy CIDRs are validated (ADR 0012 D5): the schema rejects impossible prefix
+# lengths per family, the template rejects broad ranges, loopback and link-local/metadata. Message names the value
+# and the fix.
+for bad in '0.0.0.0/0' '::/0' '10.0.0.0/8' '192.0.2.0/23' 'fd00::/48' '169.254.169.254/32' '169.254.0.0/24' '127.0.0.1/32' '::1/128' 'fe80::1/128'; do
+  if err=$(render --set "network.apiServer.cidrs={$bad}" 2>&1); then echo "FAIL: api cidr $bad accepted"; exit 1; fi
+  must 'network.apiServer.cidrs' "$err"; must 'kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes' "$err"
+  if err=$(render --set network.apiServer.cidrs=null --set "network.kubernetesServiceCIDR=$bad" 2>&1); then echo "FAIL: legacy cidr $bad accepted"; exit 1; fi
+  must 'network.kubernetesServiceCIDR' "$err"; must 'kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes' "$err"
+done
+for bad in '1.2.3.4/999' '1.2.3.4/33' '1.2.3.4/-1' '999.1.1.1/32' 'fd00::1/129' '10.0.0.1'; do
+  if err=$(render --set "network.apiServer.cidrs={$bad}" 2>&1); then echo "FAIL: schema accepted $bad"; exit 1; fi
+  must 'cidrs' "$err"
+  if err=$(render --set network.apiServer.cidrs=null --set "network.kubernetesServiceCIDR=$bad" 2>&1); then echo "FAIL: schema accepted legacy $bad"; exit 1; fi
+  must 'kubernetesServiceCIDR' "$err"
+done
+# one bad entry in a good list still fails; a mixed hostile list is rejected
+if err=$(render --set 'network.apiServer.cidrs={0.0.0.0/0,169.254.169.254/32,10.0.0.0/8,1.2.3.4/999}' 2>&1); then echo "FAIL: hostile list accepted"; exit 1; fi
+if err=$(render --set 'network.apiServer.cidrs={10.96.0.1/32,0.0.0.0/0}' 2>&1); then echo "FAIL: list with 0.0.0.0/0 accepted"; exit 1; fi
+# reasonable values still render: /32, /24, IPv6 /128 and /64
+for ok in '203.0.113.10/32' '198.51.100.0/24' '10.43.0.1/32' 'fd00::1/128' 'fd00:1:2:3::/64'; do
+  out=$(render --set "network.apiServer.cidrs={$ok}")
+  must "- ipBlock: { cidr: \"$ok\" }" "$out"
+  out=$(render --set network.apiServer.cidrs=null --set "network.kubernetesServiceCIDR=$ok")
+  must "- ipBlock: { cidr: \"$ok\" }" "$out"
+done
+# SaaS external mode: 0.0.0.0/0 for the API server is a chart message, not a Kubernetes validation error
+if err=$(SAAS --set models.byo.provider=anthropic --set models.byo.existingSecret=k --set 'network.apiServer.cidrs={0.0.0.0/0}' 2>&1); then echo "FAIL: SaaS 0.0.0.0/0 accepted"; exit 1; fi
+must 'network.apiServer.cidrs' "$err"; must 'control-plane' "$err"
+# an except entry equal to its parent cidr is skipped (the API server would reject a self-contradicting policy)
+out=$(SAAS --set models.byo.provider=anthropic --set models.byo.existingSecret=k --set 'models.byo.networkPolicy.external.except={0.0.0.0/0,100.64.0.0/10}')
+mustnot '- 0.0.0.0/0' "$out"; must '- 100.64.0.0/10' "$out"
+echo "ok: api-cidr-guard"
+
 # api-detect-objects: the lookup result parsing, offline. `lookup` itself cannot be faked, so the pure helper
 # orbital.apiServerFromObjects is rendered from fixture objects shaped like the API's answers (a throwaway chart
 # copy with one extra template, as notes-status does). The live path is proven on kind by check-scope-kind.sh.
