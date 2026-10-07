@@ -2,6 +2,35 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## Remediation toggle and first run (ADR 0010; the plan text says 0011) — P7 throwaway-kind proofs
+
+All clusters were throwaway kind clusters in their own `--kubeconfig` temp file (`orbital-remediation-check`,
+`orbital-firstrun-check`, and a scratch `orbital-calico-check`), each deleted by an EXIT trap. Every run printed
+`kubectl current-context after: kind-thaamiru-local (unchanged; kubeconfig checksum unchanged)` and
+`cluster <name> deleted`; `~/.kube/config` sha256 stayed `355dd30c…0038e`. No real provider, no real key.
+
+```
+$ bash scripts/check-remediation-toggle-kind.sh        -> exit 0, last line: check-remediation-toggle-kind: all scenarios passed
+    R2 upgrade from 4e360c7: NOTES "remediation-executor was removed", executor Deployment/SA/ClusterRole/Binding gone,
+       can-i delete rolebindings/clusterrolebindings as orbital-remediation = no, no RoleBinding names it (R5)
+    R1 orbit-workloads has no write verb (34 can-i rows, 3 self-review resources allowlisted)
+    R3 remediation.enabled=true restores executor + cluster delete; clusterRoleBindings=false removes only the cluster delete
+$ bash scripts/check-firstrun-kind.sh                  -> exit 0, last line: check-firstrun-kind: all scenarios passed (SKIPPED-ENFORCEMENT)
+    F2-pre orbit SA can GET /version = yes; F1 waiting_for_first_scan; F2 nothing_found (10 checks, 4 orbits, 1 network policy,
+    namespace firstrun-apps); F3 model_rejected; F4 model_unreachable; F5 model_not_configured (+ hint); F6 rbac_denied;
+    F8 daily_cap_reached + POST /api/scan 429 (401 without token); F9 canary/key/token absent from 7 payloads + /health + live status;
+    F9b no executor, apply 404 (401 without token); F10 jsdom renders all 7 payloads. F7 SKIPPED-ENFORCEMENT under kindnet.
+$ scratch Calico run (F7 only, not committed)           -> exit 0: kube_api_unreachable provoked on an enforcing CNI, cleared after restoring the API endpoint /32
+$ pnpm -F @orbital/orchestrator exec vitest run src/model-wire-stub.spec.ts  -> exit 0 (10 tests, incl. delayMs on 200 and 401)
+$ pnpm -r run build && pnpm typecheck && pnpm lint && CI=true pnpm test       -> exit 0 (core 3188, server 193, ui 197 + 1 skipped live-fixture, orchestrator 260, evals 46)
+$ bash scripts/check-chart-render.sh / check-chart-rbac.sh / check-chart-package.sh / check-release-version.sh  -> exit 0 each (release: ok 0.3.0)
+```
+
+Findings: default kindnet does not enforce NetworkPolicy (F7 skipped there); on Calico the chart default
+`network.kubernetesServiceCIDR=10.96.0.1/32` is already `kube_api_unreachable` because policy is evaluated after DNAT
+(set it to the API endpoint IP/32, as the README says). Review fixes F1-F6 and the namespace.watch schema landed as
+separate commits before these proofs. Plan-text deviations: ADR number (0010), F6 asserts "denied list …(RBAC)" instead of "list pods" (which orbit ticks last varies), live-fixture spec requires F1-F6+F8 by name (the plan's count of 8 is 7 without F7), stubs in orbital-evals not applied for the toggle script (no model involved).
+
 ## 2026-09-11 — Applying recommendations with human approval (first v2 feature) — BUILD COMPLETE, 8/8 PHASES
 
 **What was done:**
