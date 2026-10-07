@@ -2,6 +2,13 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## Fable review remediation (commits 7f85e5c..4e08827)
+
+Local commits only, nothing pushed or tagged. Per-finding gate: build, typecheck, lint, test, the four chart checks, `pnpm audit --audit-level=high`.
+
+- F1 (b620edc) explicit and legacy API-server CIDRs validated (schema per-family prefix, template guard for <=/24 IPv4, <=/64 IPv6, loopback, link-local/metadata, unspecified), SaaS `except` equal to its parent skipped; ADR 0012 D5. RED: check-chart-render.sh `FAIL: api cidr 0.0.0.0/0 accepted` (exit 1); GREEN exit 0; real values-ovh parity and scope-diff unchanged.
+- F3 the two OVH production node IPs (first octets 141, 227, 158; last octets 148 and 149) in `scripts/check-chart-render.sh` and `scripts/fixtures/api-detect-test.yaml.tpl` are replaced by RFC 5737 `198.51.100.148/149`. HISTORY NOTE: those two addresses still exist in earlier LOCAL commits (introduced by b984409 feat(chart): detect API-server egress, and carried by later commits on feat/plug-and-play). History was not rewritten. Decide whether to squash or rewrite before any push.
+
 ## Multi-namespace budget halt is a deferral, not a record (ADR 0011 D-budget-deferral)
 
 ```
