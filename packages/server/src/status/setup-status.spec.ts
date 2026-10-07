@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import {
-  ALL_FAILURE_CAUSES, FAILURE_CAUSE, kubeDeniedCause, type TickSummary, type Verdict,
+  ALL_FAILURE_CAUSES, FAILURE_CAUSE, kubeDeniedCause, type ApiServerStatus, type TickSummary, type Verdict,
 } from '@orbital/core';
 import { SETUP_TEMPLATE_REGEXES } from './setup-copy.js';
 import {
@@ -106,7 +106,8 @@ describe('deriveSetupStatus: one test per state', () => {
   test('kube_api_unreachable: a latest tick found the API unreachable', () => {
     const s = derive(allFailing(FAILURE_CAUSE.kubeUnreachable, MIN, { kubeApi: 'unreachable' }));
     expect(s.state).toBe('kube_api_unreachable');
-    expect(s.detail).toContain('network.kubernetesServiceCIDR');
+    expect(s.detail).toContain('network.apiServer.cidrs');
+    expect(s.detail).not.toContain('kubernetesServiceCIDR');
   });
 
   test('rbac_denied: names the denied verb and resource and the namespace (E9)', () => {
@@ -451,5 +452,41 @@ describe('status text for aggregated multi-namespace ticks (ADR 0011 D9)', () =>
       }
       expect(JSON.stringify(s)).not.toContain('CANARY');
     }
+  });
+});
+
+describe('the in-pod API-server check feeds the same kube_api_unreachable state (ADR 0012 D3)', () => {
+  const api = (state: ApiServerStatus['state']): ApiServerStatus => ({ state, checkedAt: at(MIN), hint: state === 'ok' ? null : 'HINT' });
+  const withApi = (ticks: TickSummary[], state: ApiServerStatus['state'], verdicts: Verdict[] = []) =>
+    deriveSetupStatus({ verdicts, ticks, nowMs: NOW, scheduleIntervalMs: INTERVAL, namespace: NS, apiServer: api(state) });
+
+  test('an unreachable API reported by the server wins even when the latest ticks look healthy', () => {
+    const s = withApi(allOk(), 'unreachable');
+    expect(s.state).toBe('kube_api_unreachable');
+    expect(s.headline).toBe('Cannot reach the Kubernetes API');
+    expect(s.issues.map((i) => i.state)).toContain('kube_api_unreachable');
+  });
+
+  test('with no tick yet (the orchestrator is blocked too) it is not hidden behind waiting_for_first_scan', () => {
+    const s = withApi([], 'unreachable');
+    expect(s.state).toBe('kube_api_unreachable');
+    expect(s.orbits.every((o) => o.status === 'pending')).toBe(true);
+  });
+
+  test('the same state appears once when the ticks already said so', () => {
+    const s = withApi(allFailing(FAILURE_CAUSE.kubeUnreachable, MIN, { kubeApi: 'unreachable' }), 'unreachable');
+    expect(s.issues.filter((i) => i.state === 'kube_api_unreachable')).toHaveLength(1);
+  });
+
+  test.each(['ok', 'pending', 'not-in-cluster', 'unauthorized', 'tls', 'error'] as const)('state %s changes nothing', (state) => {
+    expect(withApi(allOk(), state)).toEqual(derive(allOk()));
+    expect(withApi([], state).state).toBe('waiting_for_first_scan');
+  });
+
+  test('the status carries only fixed sentences: the hint (CIDRs, host) stays out of it', () => {
+    const s = withApi(allOk(), 'unreachable');
+    expect(JSON.stringify(s)).not.toContain('HINT');
+    const matches = (text: string) => SETUP_TEMPLATE_REGEXES.some((re) => re.test(text));
+    for (const t of [s.headline, s.detail, ...s.issues.flatMap((i) => [i.headline, i.detail])]) if (t !== null) expect(matches(t)).toBe(true);
   });
 });

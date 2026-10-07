@@ -8,7 +8,7 @@ import * as runModule from './run.js';
 import * as schedulerModule from './scheduler.js';
 import {
   runInitialAndSchedule, stopSchedulers, startOrbits, exitIfAllOrbitsFailed, createInternalAuditListener,
-  buildScopeRunFields,
+  buildScopeRunFields, reportApiServerAtStartup,
 } from './main.js';
 
 // ---------------------------------------------------------------------------
@@ -630,5 +630,29 @@ describe('buildScopeRunFields (ADR 0011)', () => {
 
   test('without any scope variable it throws a clear error', () => {
     expect(() => buildScopeRunFields({}, deps())).toThrow(/no watch scope configured/);
+  });
+});
+
+describe('reportApiServerAtStartup (ADR 0012 D3)', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const status = (state: string, hint: string | null) => ({ state, checkedAt: null, hint }) as never;
+
+  test('an unreachable API logs one ERROR line that starts with the fixed phrase and carries the hint', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await reportApiServerAtStartup(async () => status('unreachable', 'HINT network.apiServer.cidrs'));
+    expect(err).toHaveBeenCalledTimes(1);
+    expect(err.mock.calls[0]![0]).toBe('[orchestrator] ERROR: Kubernetes API server unreachable: HINT network.apiServer.cidrs');
+  });
+
+  test.each(['ok', 'not-in-cluster', 'pending'])('state %s logs nothing', async (state) => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await reportApiServerAtStartup(async () => status(state, null));
+    expect(err).not.toHaveBeenCalled();
+  });
+
+  test('a failing check never throws out of the startup path', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(reportApiServerAtStartup(async () => { throw new Error('boom'); })).resolves.toBeUndefined();
+    expect(err).not.toHaveBeenCalled();
   });
 });

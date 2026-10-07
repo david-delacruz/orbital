@@ -46,7 +46,7 @@ export const SETUP_COPY: Record<SetupState, { headline: string; detail: string }
   },
   kube_api_unreachable: {
     headline: 'Cannot reach the Kubernetes API',
-    detail: "The NetworkPolicy only allows network.kubernetesServiceCIDR. Set it to the API server address: kubectl get endpoints kubernetes -n default -o jsonpath='{.subsets[0].addresses[0].ip}' and append /32.",
+    detail: "The NetworkPolicy only allows the API server addresses in network.apiServer.cidrs (detected when the chart is installed or upgraded). Run helm upgrade against the cluster to re-detect them, or set network.apiServer.cidrs to the ClusterIP and the endpoint IPs, each + /32 (kubectl get svc kubernetes -n default; kubectl get endpointslice kubernetes -n default).",
   },
   rbac_denied: {
     headline: 'RBAC denied a read',

@@ -196,3 +196,23 @@ describe('fetchScope and fetchInventory(namespace)', () => {
     expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(['/api/resources?namespace=team-b', '/api/resources', '/api/resources?namespace=a%26b']);
   });
 });
+
+describe('fetchHealth', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  test('returns the apiServer field, undefined on a malformed answer, an HTTP error or a network failure', async () => {
+    const { fetchHealth } = await import('./api-client.js');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: 'ok', apiServer: { state: 'unreachable', checkedAt: null, hint: 'h' } }), { status: 200 })));
+    expect(await fetchHealth()).toEqual({ apiServer: { state: 'unreachable', checkedAt: null, hint: 'h' } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: 'ok' }), { status: 200 })));
+    expect(await fetchHealth()).toEqual({});
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ apiServer: { state: 'weird' } }), { status: 200 })));
+    expect(await fetchHealth()).toEqual({});
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('no', { status: 500 })));
+    expect(await fetchHealth()).toBeUndefined();
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')));
+    expect(await fetchHealth()).toBeUndefined();
+  });
+});

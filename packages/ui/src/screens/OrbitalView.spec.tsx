@@ -988,3 +988,61 @@ describe('OrbitalView namespace filter and summary (ADR 0011)', () => {
     expect(screen.queryByLabelText('Namespace')).toBeNull();
   });
 });
+
+describe('OrbitalView API-server banner (ADR 0012 D3)', () => {
+  beforeEach(() => {
+    MockEventSource.instances = [];
+    vi.stubGlobal('EventSource', MockEventSource);
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue(undefined);
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  test.each(['unreachable', 'unauthorized', 'tls', 'error'] as const)('state %s shows an alert with the hint', async (state) => {
+    vi.spyOn(apiClient, 'fetchHealth').mockResolvedValue({ apiServer: { state, checkedAt: null, hint: 'HINT-TEXT' } });
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    const alert = await screen.findByText(/^Orbital cannot reach the Kubernetes API server\. HINT-TEXT/);
+    expect(alert.getAttribute('role')).toBe('alert');
+  });
+
+  test.each(['ok', 'pending', 'not-in-cluster'] as const)('state %s shows no alert', async (state) => {
+    const spy = vi.spyOn(apiClient, 'fetchHealth').mockResolvedValue({ apiServer: { state, checkedAt: null, hint: null } });
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    await waitFor(() => expect(spy).toHaveBeenCalled());
+    expect(screen.queryByText(/Orbital cannot reach the Kubernetes API server/)).toBeNull();
+  });
+
+  test('an unavailable /health (undefined) shows no alert', async () => {
+    const spy = vi.spyOn(apiClient, 'fetchHealth').mockResolvedValue(undefined);
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    await waitFor(() => expect(spy).toHaveBeenCalled());
+    expect(screen.queryByText(/Orbital cannot reach the Kubernetes API server/)).toBeNull();
+  });
+
+  test('polls /health again every 60 s and clears the alert once the API is reachable', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const spy = vi.spyOn(apiClient, 'fetchHealth')
+      .mockResolvedValueOnce({ apiServer: { state: 'unreachable', checkedAt: null, hint: 'H' } })
+      .mockResolvedValue({ apiServer: { state: 'ok', checkedAt: null, hint: null } });
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    await screen.findByText(/Orbital cannot reach the Kubernetes API server/);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await waitFor(() => expect(screen.queryByText(/Orbital cannot reach the Kubernetes API server/)).toBeNull());
+    expect(spy.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test('the generic kube_api_unreachable banner does not duplicate the alert when verdicts exist', async () => {
+    vi.spyOn(apiClient, 'fetchHealth').mockResolvedValue({ apiServer: { state: 'unreachable', checkedAt: null, hint: 'H' } });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([makeVerdict({ id: 'VRD-1', status: 'Open', title: 'a finding' })]);
+    const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture('kube_api_unreachable') }));
+    await screen.findByText(/Orbital cannot reach the Kubernetes API server/);
+    expect(container.querySelector('.orbital-view__setup-banner')).toBeNull();
+  });
+});

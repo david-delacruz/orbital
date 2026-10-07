@@ -84,6 +84,14 @@ describe('VerdictStoreService tick summaries', () => {
     expect(health.investigations?.mode).toBe('fallback');
   });
 
+  test('an in-pod API-server check that says unreachable shows up as the kube_api_unreachable setup state', async () => {
+    await store.onModuleInit();
+    store.setApiServerSource(() => ({ state: 'unreachable', checkedAt: new Date().toISOString(), hint: 'h' }));
+    expect(store.getOrchestratorHealth().setup?.state).toBe('kube_api_unreachable');
+    store.setApiServerSource(() => ({ state: 'ok', checkedAt: new Date().toISOString(), hint: null }));
+    expect(store.getOrchestratorHealth().setup?.state).toBe('waiting_for_first_scan');
+  });
+
   test('a server restart re-reads the log and recovers the latest ticks (E13)', async () => {
     const writer = new JsonlAuditStore(auditLogPath);
     await appendTickSummary(writer, tick('identity', '2026-10-06T08:00:00.000Z'));

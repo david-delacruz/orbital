@@ -8,6 +8,7 @@ import { ApplyController } from './verdicts/apply.controller.js';
 import { ApprovalsController } from './approvals/approvals.controller.js';
 import { EventsController } from './events/events.controller.js';
 import { HealthController } from './health/health.controller.js';
+import { ApiServerCheckService } from './health/api-server-check.service.js';
 import { MetaController } from './meta/meta.controller.js';
 import { MutationAuthGuard } from './auth/mutation-auth.guard.js';
 import { VerdictStoreService } from './verdict-store.service.js';
@@ -27,7 +28,17 @@ import { ScopeResolver, watchScopeFromEnv } from './cluster/scope-resolver.js';
   ],
   controllers: [VerdictsController, ApplyController, ApprovalsController, EventsController, HealthController, MetaController, ClusterController, ScanController, StatusController],
   providers: [
-    { provide: VerdictStoreService, useFactory: () => new VerdictStoreService() },
+    { provide: ApiServerCheckService, useFactory: () => new ApiServerCheckService() },
+    {
+      provide: VerdictStoreService,
+      // The setup status (SSE and /api/status) folds in the in-pod API-server check.
+      useFactory: (check: ApiServerCheckService) => {
+        const store = new VerdictStoreService();
+        store.setApiServerSource(() => check.status());
+        return store;
+      },
+      inject: [ApiServerCheckService],
+    },
     {
       provide: CLUSTER_READER,
       // Built lazily so the server still starts (and serves verdicts) where no cluster is reachable.

@@ -5,7 +5,7 @@ import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/com
 import {
   JsonlAuditStore, parseVerdictFromEntry, parseApprovalEventFromEntry, parseTickSummaryFromEntry,
   DEFAULT_INVESTIGATION_TIMEOUT_MS,
-  type Verdict, type ReadStats, type AuditEntry, type ApprovalLifecycleEvent, type TickSummary,
+  type Verdict, type ReadStats, type AuditEntry, type ApprovalLifecycleEvent, type TickSummary, type ApiServerStatus,
 } from '@orbital/core';
 
 export interface OrbitStatus {
@@ -143,6 +143,8 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
   private readonly order: string[] = []; // verdict ids, newest-first
   private lastSeq = 0;
   private pollTimer?: ReturnType<typeof setInterval>;
+  /** The in-pod API-server check, wired by the module (ADR 0012 D3); absent in unit tests. */
+  private apiServerSource?: () => ApiServerStatus;
   private readonly listeners = new Set<(event: VerdictStoreEvent) => void>();
   // REM-FIX HIGH: re-entrancy guard — a slow tick's async work can outlive
   // this.pollIntervalMs, otherwise letting two poll() calls race on
@@ -396,6 +398,10 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
     return this.cache.get(id);
   }
 
+  setApiServerSource(source: () => ApiServerStatus): void {
+    this.apiServerSource = source;
+  }
+
   currentOrbitStatus(orbitName: string): OrbitStatus {
     return deriveOrbitStatus(this.list(), orbitName);
   }
@@ -412,6 +418,7 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
       setup: deriveSetupStatus({
         verdicts: this.list(), ticks, nowMs, scheduleIntervalMs,
         namespace: staticNamespaceFromEnv(process.env),
+        apiServer: this.apiServerSource?.(),
       }),
     };
   }

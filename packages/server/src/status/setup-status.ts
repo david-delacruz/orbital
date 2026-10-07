@@ -1,5 +1,5 @@
 import {
-  FAILURE_CAUSE, TICK_ORBITS, tickFailedCount, type ResourceKey, type TickSummary, type Verdict,
+  FAILURE_CAUSE, TICK_ORBITS, type ApiServerStatus, tickFailedCount, type ResourceKey, type TickSummary, type Verdict,
 } from '@orbital/core';
 import { KUBE_DENIED_PREFIX, computeInvestigationHealth, latestPerOrbit } from '../investigation-health.js';
 import {
@@ -92,6 +92,9 @@ export interface DeriveSetupStatusInput {
   scheduleIntervalMs: number;
   /** The single statically-configured watch namespace (single mode, or a list of one); null otherwise. */
   namespace: string | null;
+  /** The server's own in-pod API-server check (ADR 0012 D3). Only `unreachable` changes the status: it is the
+   *  same state as ticks that found the API unreachable, never a second competing one. */
+  apiServer?: ApiServerStatus;
 }
 
 export function deriveSetupStatus(input: DeriveSetupStatusInput): SetupStatus {
@@ -107,8 +110,14 @@ export function deriveSetupStatus(input: DeriveSetupStatusInput): SetupStatus {
     ...issues[0]!, issues, generatedAt, ...rest,
   });
 
+  const apiUnreachable = input.apiServer?.state === 'unreachable';
   if (latest.length === 0) {
-    return toStatus([issueOf('waiting_for_first_scan', SETUP_COPY.waiting_for_first_scan.detail)], {
+    // Nothing has ticked yet. A blocked API (the orchestrator shares this pod's policy) is the better answer
+    // than "waiting", which would otherwise last forever.
+    const first = apiUnreachable
+      ? issueOf('kube_api_unreachable', SETUP_COPY.kube_api_unreachable.detail)
+      : issueOf('waiting_for_first_scan', SETUP_COPY.waiting_for_first_scan.detail);
+    return toStatus([first], {
       orbits,
       checked: { namespace: input.namespace, namespaces: null, orbits: 0, checks: 0, resources: {}, lastCheckedAt: null },
       dailyCap: { reached: false, resumesAt: null },
@@ -143,7 +152,7 @@ export function deriveSetupStatus(input: DeriveSetupStatusInput): SetupStatus {
   const issues: SetupIssue[] = [];
   const ns = namespace ?? '';
 
-  if (latest.some((t) => t.kubeApi === 'unreachable') || causes.has(FAILURE_CAUSE.kubeUnreachable)) {
+  if (apiUnreachable || latest.some((t) => t.kubeApi === 'unreachable') || causes.has(FAILURE_CAUSE.kubeUnreachable)) {
     issues.push(issueOf('kube_api_unreachable', SETUP_COPY.kube_api_unreachable.detail));
   }
   const rbacCause =

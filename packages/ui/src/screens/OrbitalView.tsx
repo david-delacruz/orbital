@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Verdict, Severity } from '@orbital/core';
-import { fetchVerdicts, fetchMeta, fetchScope, type ClusterMeta, type WatchScopeInfo } from '../api-client.js';
+import { fetchVerdicts, fetchMeta, fetchScope, fetchHealth, type ApiServerHealth, type ClusterMeta, type WatchScopeInfo } from '../api-client.js';
 import {
   ALL_NAMESPACES, OPEN_VERDICT_STATUSES, matchesNamespaceFilter, summariseByNamespace,
 } from '../namespace-summary.js';
@@ -254,6 +254,7 @@ export function OrbitalView({
   const [visibleGroups, setVisibleGroups] = useState(GROUPS_PAGE_SIZE);
   const [scope, setScope] = useState<WatchScopeInfo | undefined>();
   const [nsFilter, setNsFilter] = useState(ALL_NAMESPACES);
+  const [apiServer, setApiServer] = useState<ApiServerHealth | undefined>();
 
   useEffect(() => {
     let cancelled = false;
@@ -263,6 +264,13 @@ export function OrbitalView({
     fetchScope().then((s) => {
       if (!cancelled) setScope(s);
     });
+    // In-pod reachability of the Kubernetes API (ADR 0012 D3): once on load, then every 60 s.
+    const loadApiServer = () =>
+      fetchHealth().then((h) => {
+        if (!cancelled) setApiServer(h?.apiServer);
+      });
+    void loadApiServer();
+    const apiTimer = setInterval(() => void loadApiServer(), 60_000);
 
     const loadVerdicts = () =>
       fetchVerdicts()
@@ -318,6 +326,7 @@ export function OrbitalView({
 
     return () => {
       cancelled = true;
+      clearInterval(apiTimer);
       source.close();
     };
     // retryToken is a deliberate re-run trigger: clicking Retry closes the stale SSE
@@ -406,6 +415,7 @@ export function OrbitalView({
   const clusterLabel = meta.clusterName || clusterDetails;
 
   const setupState = orchestratorHealth?.setup?.state;
+  const apiAlert = apiServer && ['unreachable', 'unauthorized', 'tls', 'error'].includes(apiServer.state) ? apiServer : undefined;
 
   const topBar = (
     <div className="ov-topbar">
@@ -624,7 +634,12 @@ export function OrbitalView({
           Spend cap reached. Investigations are paused until 00:00 UTC; the findings below may be out of date.
         </p>
       )}
-      {openVerdicts.length > 0 && setupState && !NO_BANNER_SETUP_STATES.has(setupState) && orchestratorHealth?.setup && (
+      {apiAlert && (
+        <p role="alert" className="orbital-view__api-server-banner ov-banner ov-banner--amber" data-api-server-state={apiAlert.state}>
+          Orbital cannot reach the Kubernetes API server. {apiAlert.hint}
+        </p>
+      )}
+      {openVerdicts.length > 0 && setupState && !NO_BANNER_SETUP_STATES.has(setupState) && !(apiAlert && setupState === 'kube_api_unreachable') && orchestratorHealth?.setup && (
         <p role="alert" className="orbital-view__setup-banner ov-banner ov-banner--amber" data-setup-state={setupState}>
           <strong>{orchestratorHealth.setup.headline}.</strong> The findings below may be out of date.
         </p>

@@ -36,6 +36,8 @@ export interface RunConfig {
   now?: () => string;
   /** Monotonic-enough millisecond clock for the per-run wall-clock budget (default Date.now). */
   nowMs?: () => number;
+  /** Called before each namespace of a multi-namespace run is entered (the liveness heartbeat). */
+  heartbeat?: () => void;
   slack?: SlackDeliveryOpts;
   webhook?: WebhookDeliveryOpts;
   prometheusPort?: number;
@@ -243,6 +245,13 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
       if (halted || dailyCapReached || outOfTime || (limit > 0 && billed.length >= limit)) {
         deferred.push(ns);
         continue;
+      }
+    }
+    if (scope) {
+      try {
+        config.heartbeat?.(); // a long multi-namespace run must keep the liveness probe fresh between ticks
+      } catch {
+        // advisory: never let the heartbeat abort the run
       }
     }
     namespacesEntered++;

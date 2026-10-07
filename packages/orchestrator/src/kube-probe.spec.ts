@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { probeKubeApi } from './kube-probe.js';
+import { checkApiServer, probeKubeApi } from './kube-probe.js';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -14,8 +14,35 @@ describe('probeKubeApi', () => {
     expect(await probeKubeApi(() => Promise.reject({ code: 401 }))).toBe('unauthorized');
   });
 
-  test.each([500, 403])('an HTTP %i is a generic error (the API answered)', async (code) => {
-    expect(await probeKubeApi(() => Promise.reject({ code }))).toBe('error');
+  test('an HTTP 500 is a generic error (the API answered)', async () => {
+    expect(await probeKubeApi(() => Promise.reject({ code: 500 }))).toBe('error');
+  });
+
+  // Stale requirement replaced (ADR 0012 D3): a 403 on /version used to be 'error' only because any numeric code
+  // other than 401 fell through. The shared classifier (core runApiServerCheck, which this probe now delegates to)
+  // defines 401 and 403 as the same fixed state: the API answered and refused this ServiceAccount.
+  test('an HTTP 403 is unauthorized, like 401 (one shared classification)', async () => {
+    expect(await probeKubeApi(() => Promise.reject({ code: 403 }))).toBe('unauthorized');
+  });
+
+  test('a TLS failure is reported as a generic error, not as unreachable', async () => {
+    expect(await probeKubeApi(() => Promise.reject({ code: 'DEPTH_ZERO_SELF_SIGNED_CERT' }))).toBe('error');
+  });
+
+  test('checkApiServer returns the shared status (state, checkedAt, fixed hint) from the same probe', async () => {
+    const status = await checkApiServer(() => Promise.reject({ code: 'ETIMEDOUT' }), {
+      allowedCidrs: '10.96.0.1/32', serviceHost: '10.96.0.1', now: () => '2026-10-08T00:00:00.000Z',
+    });
+    expect(status.state).toBe('unreachable');
+    expect(status.checkedAt).toBe('2026-10-08T00:00:00.000Z');
+    expect(status.hint).toContain('network.apiServer.cidrs');
+    expect(status.hint).toContain('10.96.0.1/32');
+  });
+
+  test('probeKubeApi always probes (it is not gated on being in a cluster)', async () => {
+    const getVersion = vi.fn(async () => ({}));
+    expect(await probeKubeApi(getVersion)).toBe('ok');
+    expect(getVersion).toHaveBeenCalledTimes(1);
   });
 
   test('a transport failure (no HTTP code) is unreachable', async () => {

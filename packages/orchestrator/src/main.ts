@@ -43,7 +43,8 @@ import { buildModelClients } from './model-clients.js';
 import { registerModelPricing } from './model-pricing.js';
 import { createNamespaceLister } from './scope/namespace-lister.js';
 import { RotationStore } from './scope/rotation-store.js';
-import { createKubeProbe } from './kube-probe.js';
+import { createApiServerCheck, createKubeProbe } from './kube-probe.js';
+import type { ApiServerStatus } from '@orbital/core';
 
 const DAY_MS = 1000 * 60 * 60 * 24;
 const HOUR_MS = 1000 * 60 * 60;
@@ -56,6 +57,19 @@ function envNumber(env: Record<string, string | undefined>, name: string): numbe
   const parsed = Number(raw);
   if (Number.isNaN(parsed)) throw new Error(`invalid numeric env var: ${name}="${raw}"`);
   return parsed;
+}
+
+/** Runs the shared API-server check once and logs ONE actionable ERROR line when the API cannot be used
+ *  (ADR 0012 D3). The line starts `Kubernetes API server <state>:` and carries only the fixed hint, never a
+ *  raw error. A failing check is advisory and never throws. */
+export async function reportApiServerAtStartup(check: () => Promise<ApiServerStatus>): Promise<void> {
+  try {
+    const status = await check();
+    if (status.state === 'ok' || status.state === 'not-in-cluster' || status.state === 'pending') return;
+    console.error(`[orchestrator] ERROR: Kubernetes API server ${status.state}: ${status.hint ?? ''}`);
+  } catch {
+    // advisory only
+  }
 }
 
 export interface ScopeRunFieldsDeps {
@@ -320,6 +334,7 @@ async function main(): Promise<void> {
     triageClient, verdictClient, store, runObserver, inputGate, dailyBudget,
     // One fixed-vocabulary status record per orbit run, and a read-only GET /version reachability check.
     recordTickSummary: true, kubeProbe: createKubeProbe(),
+    heartbeat: () => touchHeartbeat(process.env.ORBITAL_HEARTBEAT_PATH ?? DEFAULT_HEARTBEAT_PATH),
     maxUsdPerRun: scopeFields.maxUsdPerRun,
     slack: slackWebhookUrl ? { webhookUrl: slackWebhookUrl, uiBaseUrl: process.env.ORBITAL_UI_BASE_URL } : undefined,
     webhook: webhookUrl ? { url: webhookUrl } : undefined,
@@ -378,6 +393,7 @@ async function main(): Promise<void> {
       `${4 * sharedRunConfigFields.maxUsdPerRun} USD worst-case combined across 4 active orbits`,
     );
   }
+  void reportApiServerAtStartup(createApiServerCheck());
   console.log(`[orchestrator] starting scheduler: scope=${scopeFields.description} intervalMs=${intervalMs} retentionMaxAgeDays=${retentionMaxAgeDays || 'disabled'}`);
   // Four independent orbits, fanned out as four independent runInitialAndSchedule() loops in
   // this one process/pod (Durable Decision: OPEN-1 Option C -- same pod/process, same

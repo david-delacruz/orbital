@@ -1,5 +1,6 @@
 import { Controller, Get } from '@nestjs/common';
 import { VerdictStoreService } from '../verdict-store.service.js';
+import { ApiServerCheckService } from './api-server-check.service.js';
 
 /** Liveness/readiness target for the Deployment's httpGet probes (P4.9 REM-FIX) — always 200
  *  once Nest's router is serving (`server` itself has no dependency-availability question:
@@ -19,7 +20,10 @@ import { VerdictStoreService } from '../verdict-store.service.js';
  *  this) were never wired to anything. */
 @Controller('health')
 export class HealthController {
-  constructor(private readonly store: VerdictStoreService) {}
+  constructor(
+    private readonly store: VerdictStoreService,
+    private readonly apiServer: ApiServerCheckService,
+  ) {}
 
   @Get()
   check() {
@@ -38,6 +42,8 @@ export class HealthController {
         investigations: orchestratorHealth.investigations,
       },
       setup: orchestratorHealth.setup ?? null,
+      // In-pod reachability of the Kubernetes API (ADR 0012 D3). Never changes the HTTP status of /health.
+      apiServer: this.apiServer.status(),
       evidenceLog: {
         skippedEntryCount: this.store.getSkippedEntryCount(),
         lastSkipAt: this.store.getLastSkipAt(),

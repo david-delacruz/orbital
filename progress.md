@@ -12,6 +12,16 @@ $ git diff --quiet -- charts packages && echo P0-SCOPE-OK  -> P0-SCOPE-OK
 ```
 Deviations: baseline rendered from 9b503b1 (not 4e360c7); ADR numbers are 0011/0012 because 0010 is taken.
 
+### P6 API-server self-check in /health, logs and the UI (ADR 0012 D3)
+
+```
+RED   core api-server-check: 1 failed (TypeError fetch failed -> unreachable); kube-probe.spec: 3 failed (403, tls, checkApiServer); main.spec reportApiServerAtStartup 5 failed; run.scope heartbeat 1 failed;
+      server: api-server-check.service module not found, setup-status 3 failed, health apiServer field failed; ui: fetchHealth + 11 OrbitalView/api-client failed
+GREEN core 3236 | orchestrator 323 | server 250 | ui 228 + 1 skipped ; typecheck exit 0
+```
+One probe, not two: orchestrator kube-probe.ts now delegates to core runApiServerCheck (probeKubeApi maps its state; checkApiServer returns the full status for the startup ERROR line "Kubernetes API server <state>: <fixed hint>"). The server ApiServerCheckService feeds /health.apiServer (always 200) AND the existing setup state kube_api_unreachable (deriveSetupStatus input; the status text stays a fixed sentence, the CIDR-bearing hint lives only in /health.apiServer). UI: role=alert banner "Orbital cannot reach the Kubernetes API server. <hint>" polled every 60 s; it suppresses the generic setup banner for the same state.
+Deviations: core classifier gained "TypeError fetch failed / type system -> unreachable" (kube-probe previously treated any non-numeric code as unreachable); kube-probe.spec 403 changed from 'error' to 'unauthorized' (stale requirement: one shared 401/403 classification) and TLS maps to 'error'; the chart's kubeUnreachable failure-cause string still names kubernetesServiceCIDR (changing a closed-enum member would invalidate old tick entries; deferred). GAP 3: RunConfig.heartbeat touched before each namespace of a multi-namespace run (main wires touchHeartbeat).
+
 ### P5 API-server egress detection in the chart (ADR 0012)
 
 ```

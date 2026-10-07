@@ -300,6 +300,21 @@ describe('triggerRun with a multi-namespace scope (ADR 0011)', () => {
     expect((await triggerRun(h.config)).scope!.visited).toHaveLength(5);
   });
 
+  test('heartbeat: touched once before each namespace entered, so a long run keeps the liveness probe fresh', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const heartbeat = vi.fn();
+    const h = harness({ namespaces: nsNames(4), maxNamespacesPerRun: 2, over: { heartbeat } });
+    await triggerRun(h.config);
+    // K=2 billed namespaces are entered; the deferred ones are not worked on
+    expect(heartbeat).toHaveBeenCalledTimes(2);
+  });
+
+  test('heartbeat: a throwing callback never aborts the run', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const h = harness({ namespaces: nsNames(2), over: { heartbeat: () => { throw new Error('disk'); } } });
+    expect((await triggerRun(h.config)).scope!.visited).toEqual(['ns-01', 'ns-02']);
+  });
+
   test('legacy configs (no scope) keep bare gate keys, one namespace and no scope result', async () => {
     const seen: unknown[] = [];
     const gate = { unchanged: vi.fn(() => false), commit: vi.fn(), discard: vi.fn() };

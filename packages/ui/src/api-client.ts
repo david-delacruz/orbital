@@ -72,6 +72,35 @@ export interface Inventory {
   services: ServiceInfo[];
 }
 
+export const API_SERVER_STATES = ['pending', 'ok', 'unreachable', 'unauthorized', 'tls', 'error', 'not-in-cluster'] as const;
+export interface ApiServerHealth {
+  state: (typeof API_SERVER_STATES)[number];
+  checkedAt: string | null;
+  hint: string | null;
+}
+
+/** The in-pod API-server check from /health (ADR 0012 D3). `/health` always answers 200, so an unreachable API
+ *  shows up here, not as an HTTP error. Never throws: `undefined` means /health could not be read; `{}` means it
+ *  answered without a usable apiServer field (an older server). */
+export async function fetchHealth(): Promise<{ apiServer?: ApiServerHealth } | undefined> {
+  try {
+    const res = await fetch('/health');
+    if (!res.ok) return undefined;
+    const body = (await res.json()) as { apiServer?: Partial<ApiServerHealth> };
+    const a = body.apiServer;
+    if (!a || !(API_SERVER_STATES as readonly unknown[]).includes(a.state)) return {};
+    return {
+      apiServer: {
+        state: a.state as ApiServerHealth['state'],
+        checkedAt: typeof a.checkedAt === 'string' ? a.checkedAt : null,
+        hint: typeof a.hint === 'string' ? a.hint : null,
+      },
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 /** What Orbital watches (packages/server GET /api/scope): the mode and the namespaces resolved now. */
 export interface WatchScopeInfo {
   mode: string;

@@ -44,6 +44,8 @@ export function classifyApiServerError(err: unknown): ApiServerFailure {
     if (TLS_CODES.has(code)) return 'tls';
     if (NETWORK_CODES.has(code)) return 'unreachable';
   }
+  // A socket failure that carries no code: undici's `TypeError: fetch failed` and node-fetch's `type: 'system'`.
+  if (e.type === 'system' || (err instanceof TypeError && err.message === 'fetch failed')) return 'unreachable';
   return 'error';
 }
 

@@ -5,9 +5,12 @@ import request from 'supertest';
 import { HealthController } from './health.controller.js';
 import { deriveSetupStatus } from '../status/setup-status.js';
 import { VerdictStoreService, type OrchestratorHealth, type ChainIntegrity } from '../verdict-store.service.js';
+import { ApiServerCheckService } from './api-server-check.service.js';
+import type { ApiServerStatus } from '@orbital/core';
 
 describe('HealthController', () => {
   let app: INestApplication;
+  let apiStatus: ApiServerStatus;
   let fakeStore: {
     getOrchestratorHealth: () => OrchestratorHealth;
     getSkippedEntryCount: () => number;
@@ -16,6 +19,7 @@ describe('HealthController', () => {
   };
 
   beforeEach(async () => {
+    apiStatus = { state: 'pending', checkedAt: null, hint: null };
     fakeStore = {
       getOrchestratorHealth: () => ({
         degraded: false, lastEntryAt: '2026-09-10T00:00:00.000Z', msSinceLastEntry: 1000, scheduleIntervalMs: 60_000,
@@ -26,7 +30,10 @@ describe('HealthController', () => {
     };
     const moduleRef = await Test.createTestingModule({
       controllers: [HealthController],
-      providers: [{ provide: VerdictStoreService, useValue: fakeStore }],
+      providers: [
+        { provide: VerdictStoreService, useValue: fakeStore },
+        { provide: ApiServerCheckService, useValue: { status: () => apiStatus } },
+      ],
     }).compile();
     app = moduleRef.createNestApplication();
     await app.init();
@@ -41,6 +48,16 @@ describe('HealthController', () => {
     const res = await request(app.getHttpServer()).get('/health');
     expect(res.status).toBe(200);
     expect(res.body.setup.state).toBe('investigations_failing');
+  });
+
+  test('GET /health carries the apiServer field and stays 200 whatever its state', async () => {
+    const res = await request(app.getHttpServer()).get('/health');
+    expect(res.body.apiServer).toEqual({ state: 'pending', checkedAt: null, hint: null });
+    apiStatus = { state: 'unreachable', checkedAt: '2026-10-08T00:00:00.000Z', hint: 'fix network.apiServer.cidrs' };
+    const bad = await request(app.getHttpServer()).get('/health');
+    expect(bad.status).toBe(200);
+    expect(bad.body.status).toBe('ok');
+    expect(bad.body.apiServer).toEqual(apiStatus);
   });
 
   test('GET /health reports setup null when the store has none', async () => {

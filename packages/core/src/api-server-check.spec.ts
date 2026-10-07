@@ -18,6 +18,12 @@ describe('classifyApiServerError', () => {
     expect(classifyApiServerError(Object.assign(new Error('fetch failed'), { cause: { code: 'ECONNREFUSED' } }))).toBe('unreachable');
   });
 
+  it('a transport failure with no code at all (fetch failed, node-fetch system errors) is unreachable', () => {
+    expect(classifyApiServerError(new TypeError('fetch failed'))).toBe('unreachable');
+    expect(classifyApiServerError(Object.assign(new Error('request to x failed'), { type: 'system' }))).toBe('unreachable');
+    expect(classifyApiServerError(new TypeError('Cannot read properties of undefined'))).toBe('error');
+  });
+
   it('401 and 403 in any of the three shapes are unauthorized', () => {
     expect(classifyApiServerError({ code: 401 })).toBe('unauthorized');
     expect(classifyApiServerError({ statusCode: 403 })).toBe('unauthorized');
