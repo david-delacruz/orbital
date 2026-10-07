@@ -82,9 +82,12 @@ describe('triggerRun with a multi-namespace scope (ADR 0011)', () => {
     }]);
     const visitedOrder: string[] = [];
     const marked: string[] = [];
+    const calls: string[] = [];
     const rotation = {
-      order: vi.fn((_orbit: string, ns: string[]) => [...ns]),
-      markVisited: vi.fn((_orbit: string, ns: string) => { marked.push(ns); }),
+      order: vi.fn((_orbit: string, ns: string[]) => { calls.push('order'); return [...ns]; }),
+      markVisited: vi.fn((_orbit: string, ns: string) => { calls.push('mark'); marked.push(ns); }),
+      prune: vi.fn(() => { calls.push('prune'); }),
+      flush: vi.fn(() => { calls.push('flush'); }),
     };
     const client = fakeLLMClient(usageCosting(opts.callUsd ?? 0.01), MODEL);
     const resolve = typeof opts.namespaces === 'function' ? opts.namespaces : async () => opts.namespaces as string[];
@@ -109,7 +112,7 @@ describe('triggerRun with a multi-namespace scope (ADR 0011)', () => {
       },
       ...opts.over,
     };
-    return { config, store, dispatched, visitedOrder, marked, rotation };
+    return { config, store, dispatched, visitedOrder, marked, rotation, calls };
   }
 
   test('(a) every kind runs once per namespace and every dispatched tool input stays in scope (PP9)', async () => {
@@ -230,6 +233,71 @@ describe('triggerRun with a multi-namespace scope (ADR 0011)', () => {
     await triggerRun(h.config);
     expect(h.marked).toEqual(['ns-01', 'ns-02']);
     expect(h.rotation.markVisited).toHaveBeenCalledWith('workloads', 'ns-01');
+  });
+
+  test('rotation: prunes with the resolved scope before ordering and flushes exactly once after the namespaces', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const h = harness({ namespaces: nsNames(5) });
+    await triggerRun(h.config);
+    expect(h.rotation.prune).toHaveBeenCalledTimes(1);
+    expect(h.rotation.prune).toHaveBeenCalledWith('workloads', nsNames(5));
+    expect(h.rotation.flush).toHaveBeenCalledTimes(1);
+    expect(h.calls.indexOf('prune')).toBeLessThan(h.calls.indexOf('order'));
+    expect(h.calls.at(-1)).toBe('flush');
+    expect(h.calls.filter((c) => c === 'mark')).toHaveLength(5);
+  });
+
+  test('rotation: a failed namespace discovery prunes nothing because the scope is unknown', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const h = harness({ namespaces: async () => { throw new Error('x'); } });
+    await triggerRun(h.config);
+    expect(h.rotation.prune).not.toHaveBeenCalled();
+  });
+
+  test('wall clock: once maxRunMs has elapsed the remaining namespaces are deferred in rotation order, and the first namespace always runs', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    let t = 0;
+    const h = harness({ namespaces: nsNames(10), over: { nowMs: () => t } });
+    h.config.scope = { ...h.config.scope!, maxRunMs: 1000 };
+    const inner = h.config.orbit!.runInvestigation;
+    h.config.orbit = { ...h.config.orbit!, runInvestigation: async (kind, ctx) => { t += 200; return inner(kind, ctx); } };
+    const result = await triggerRun(h.config);
+    // 2 kinds x 200 ms = 400 ms per namespace: ns-01 (0), ns-02 (400), ns-03 (800), then 1200 >= 1000
+    expect(result.scope!.visited).toEqual(['ns-01', 'ns-02', 'ns-03']);
+    expect(result.scope!.deferred).toEqual(nsNames(10).slice(3));
+    expect(h.marked).toEqual(['ns-01', 'ns-02', 'ns-03']);
+  });
+
+  test('wall clock: a budget already spent before the first namespace still lets the first namespace run', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    let t = 0;
+    const h = harness({ namespaces: nsNames(3), over: { nowMs: () => (t += 5000) } });
+    h.config.scope = { ...h.config.scope!, maxRunMs: 1 };
+    const result = await triggerRun(h.config);
+    expect(result.scope!.visited).toEqual(['ns-01']);
+    expect(result.scope!.deferred).toEqual(['ns-02', 'ns-03']);
+  });
+
+  test('wall clock: failing namespaces count too (the cap is on time, not on billed namespaces)', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let t = 0;
+    const h = harness({ namespaces: nsNames(20), over: { nowMs: () => t } });
+    h.config.scope = { ...h.config.scope!, maxRunMs: 1000, maxNamespacesPerRun: 10 };
+    h.config.orbit = { ...h.config.orbit!, runInvestigation: async () => { t += 300; throw new Error('boom'); } };
+    const result = await triggerRun(h.config);
+    expect(result.scope!.billed).toEqual([]);
+    expect(result.scope!.visited.length).toBeLessThan(20);
+    expect(result.scope!.visited.length + result.scope!.deferred.length).toBe(20);
+  });
+
+  test('wall clock: 0 or unset means unlimited', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    let t = 0;
+    const h = harness({ namespaces: nsNames(5), over: { nowMs: () => (t += 10_000_000) } });
+    h.config.scope = { ...h.config.scope!, maxRunMs: 0 };
+    expect((await triggerRun(h.config)).scope!.visited).toHaveLength(5);
   });
 
   test('legacy configs (no scope) keep bare gate keys, one namespace and no scope result', async () => {

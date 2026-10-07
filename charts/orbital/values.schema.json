@@ -185,7 +185,8 @@
       "type": "object",
       "properties": {
         "maxNamespacesPerRun": { "type": "integer", "minimum": 0 },
-        "dailyCapMinTicks": { "type": "integer", "minimum": 1 }
+        "dailyCapMinTicks": { "type": "integer", "minimum": 1 },
+        "maxRunSeconds": { "type": "integer", "minimum": 0 }
       }
     },
     "remediation": {

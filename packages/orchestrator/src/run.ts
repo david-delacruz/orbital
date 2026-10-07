@@ -34,6 +34,8 @@ export interface RunConfig {
   maxUsdPerRun?: number;
   investigationTimeoutMs?: number;
   now?: () => string;
+  /** Monotonic-enough millisecond clock for the per-run wall-clock budget (default Date.now). */
+  nowMs?: () => number;
   slack?: SlackDeliveryOpts;
   webhook?: WebhookDeliveryOpts;
   prometheusPort?: number;
@@ -76,9 +78,19 @@ export interface RunConfig {
   scope?: {
     mode: 'all' | 'list' | 'selector';
     resolve(): Promise<string[]>;
-    rotation: { order(orbit: string, namespaces: string[]): string[]; markVisited(orbit: string, namespace: string): void };
+    rotation: {
+      order(orbit: string, namespaces: string[]): string[];
+      markVisited(orbit: string, namespace: string): void;
+      /** Drops entries for namespaces that left the scope (called with each successfully resolved scope). */
+      prune?(orbit: string, inScope: string[]): void;
+      /** Persists the marks once per run. */
+      flush?(): void;
+    };
     /** At most this many namespaces per run may make a model call; 0 = unlimited. */
     maxNamespacesPerRun: number;
+    /** Wall-clock budget for one orbit run, in ms; 0 or unset = unlimited. Once spent, no new namespace is
+     *  started (the first one always is) and the rest are deferred in rotation order. */
+    maxRunMs?: number;
   };
 }
 
@@ -193,7 +205,9 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
   let discoveryFailed = false;
   if (scope) {
     try {
-      namespaces = scope.rotation.order(orbit.kind, await scope.resolve());
+      const resolved = await scope.resolve();
+      scope.rotation.prune?.(orbit.kind, resolved);
+      namespaces = scope.rotation.order(orbit.kind, resolved);
     } catch (err) {
       discoveryFailed = true;
       namespaces = [];
@@ -210,6 +224,8 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
   const billed: string[] = [];
   const deferred: string[] = [];
   let namespacesEntered = 0;
+  const nowMs = config.nowMs ?? Date.now;
+  const runStartMs = nowMs();
   let halted = false; // the run budget halted, or the API is known to be blocked: start no more namespaces
 
   // NOTE: exactly one appendVerdict() call site below (awaited once, per iteration) -- each
@@ -222,7 +238,9 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
       const budgetBefore = await budgetGate.check();
       if (budgetBefore.halt) halted = true;
       const limit = scope.maxNamespacesPerRun;
-      if (halted || dailyCapReached || (limit > 0 && billed.length >= limit)) {
+      const maxRunMs = scope.maxRunMs ?? 0;
+      const outOfTime = maxRunMs > 0 && namespacesEntered > 0 && nowMs() - runStartMs >= maxRunMs;
+      if (halted || dailyCapReached || outOfTime || (limit > 0 && billed.length >= limit)) {
         deferred.push(ns);
         continue;
       }
@@ -331,6 +349,8 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
       }
     }
   }
+
+  scope?.rotation.flush?.();
 
   const deduped = dedupBySubject(collected);
   const delivered: RunResult['delivered'] = [];

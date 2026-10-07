@@ -5,6 +5,8 @@ export interface RotationStoreOptions {
   /** Where the visit times persist (default in main.ts: /data/scope-rotation.json). */
   statePath?: string;
   now?: () => number;
+  /** File operations, injectable so tests can count writes and fail the commit. */
+  ops?: Pick<typeof fs, 'writeFileSync' | 'renameSync'>;
 }
 
 /** Remembers when each orbit last visited each namespace, so a tick that cannot cover every namespace
@@ -14,13 +16,16 @@ export interface RotationStoreOptions {
 export class RotationStore {
   private readonly statePath?: string;
   private readonly now: () => number;
+  private readonly ops: Pick<typeof fs, 'writeFileSync' | 'renameSync'>;
   private readonly entries: RotationState = {};
   private lastStamp = Number.NEGATIVE_INFINITY;
   private warned = false;
+  private dirty = false;
 
   constructor(opts: RotationStoreOptions = {}) {
     this.statePath = opts.statePath;
     this.now = opts.now ?? Date.now;
+    this.ops = opts.ops ?? fs;
     this.load();
   }
 
@@ -32,6 +37,27 @@ export class RotationStore {
     // Strictly increasing, so namespaces visited within the same millisecond keep their visit order.
     this.lastStamp = Math.max(this.now(), this.lastStamp + 1);
     this.entries[rotationKey(orbit, namespace)] = this.lastStamp;
+    this.dirty = true;
+  }
+
+  /** Forgets this orbit's entries for namespaces that left the scope, so the file stays bounded by the live
+   *  namespace count. Call only with a successfully resolved scope. */
+  prune(orbit: string, inScope: string[]): void {
+    const keep = new Set(inScope.map((ns) => rotationKey(orbit, ns)));
+    const prefix = rotationKey(orbit, '');
+    for (const key of Object.keys(this.entries)) {
+      if (key.startsWith(prefix) && !keep.has(key)) {
+        delete this.entries[key];
+        this.dirty = true;
+      }
+    }
+  }
+
+  /** Persists the marks made since the last flush: once per run, never once per namespace (that would
+   *  rewrite the whole file N times a tick). tmp + rename, so a crash before the rename leaves the previous
+   *  file valid. */
+  flush(): void {
+    if (!this.dirty) return;
     this.save();
   }
 
@@ -50,13 +76,13 @@ export class RotationStore {
     }
   }
 
-  // cf:shortcut: entries for deleted namespaces are never pruned; prune by age when churn makes the file large.
   private save(): void {
     if (!this.statePath) return;
     try {
       const tmp = `${this.statePath}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ version: 1, entries: this.entries }));
-      fs.renameSync(tmp, this.statePath);
+      this.ops.writeFileSync(tmp, JSON.stringify({ version: 1, entries: this.entries }));
+      this.ops.renameSync(tmp, this.statePath);
+      this.dirty = false;
     } catch (err) {
       if (!this.warned) {
         this.warned = true;

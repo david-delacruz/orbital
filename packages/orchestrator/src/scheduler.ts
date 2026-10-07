@@ -83,14 +83,26 @@ export function startScheduler(
   sweepState: { lastSweepAt: number } = { lastSweepAt: 0 },
 ): SchedulerHandle {
   touchHeartbeat(heartbeatPath);
+  // One run at a time per orbit: a multi-namespace run can outlast the interval, and overlapping runs would
+  // multiply API load and spend. The skipped tick is logged; the heartbeat still proves the loop is iterating.
+  let inFlight = false;
   const timer = setInterval(() => {
     touchHeartbeat(heartbeatPath);
     void runRetentionSweep(config, retention, sweepState).catch((err) => {
       console.error('[orchestrator] retention sweep failed:', err);
     });
-    triggerRun(config).catch((err) => {
-      console.error('[orchestrator] scheduled run failed:', err);
-    });
+    if (inFlight) {
+      console.log(`[orchestrator] ${config.orbit?.kind ?? 'workloads'} run still in progress; skipping this tick`);
+      return;
+    }
+    inFlight = true;
+    triggerRun(config)
+      .catch((err) => {
+        console.error('[orchestrator] scheduled run failed:', err);
+      })
+      .finally(() => {
+        inFlight = false;
+      });
   }, intervalMs);
   return { stop: () => clearInterval(timer) };
 }

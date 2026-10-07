@@ -11,6 +11,7 @@ describe('RotationStore', () => {
     dirs.length = 0;
     vi.restoreAllMocks();
   });
+  const realOps = () => ({ writeFileSync: fs.writeFileSync, renameSync: fs.renameSync });
   const tmp = () => {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rotation-'));
     dirs.push(d);
@@ -35,14 +36,94 @@ describe('RotationStore', () => {
     expect(store.order('w', ['a', 'z'])).toEqual(['z', 'a']);
   });
 
-  test('persists {version:1, entries} via tmp and rename, and a new store reads it back', () => {
+  test('markVisited only marks in memory; flush persists {version:1, entries} once via tmp and rename, and a new store reads it back', () => {
     const file = tmp();
-    const store = new RotationStore({ statePath: file, now: () => 42 });
+    const ops = realOps();
+    const store = new RotationStore({ statePath: file, now: () => 42, ops });
+    const write = vi.spyOn(ops, 'writeFileSync');
     store.markVisited('workloads', 'team-a');
-    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ version: 1, entries: { 'workloads/team-a': 42 } });
+    store.markVisited('workloads', 'team-b');
+    expect(fs.existsSync(file)).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+    store.flush();
+    expect(write).toHaveBeenCalledTimes(1);
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(saved.version).toBe(1);
+    expect(Object.keys(saved.entries).sort()).toEqual(['workloads/team-a', 'workloads/team-b']);
     expect(fs.existsSync(`${file}.tmp`)).toBe(false);
     const again = new RotationStore({ statePath: file, now: () => 100 });
-    expect(again.order('workloads', ['team-a', 'team-b'])).toEqual(['team-b', 'team-a']);
+    expect(again.order('workloads', ['team-a', 'team-b', 'team-c'])).toEqual(['team-c', 'team-a', 'team-b']);
+  });
+
+  test('flush with nothing new does not touch the disk', () => {
+    const file = tmp();
+    const ops = realOps();
+    const store = new RotationStore({ statePath: file, ops });
+    const write = vi.spyOn(ops, 'writeFileSync');
+    store.flush();
+    store.markVisited('w', 'a');
+    store.flush();
+    store.flush();
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  test('N visits cost one write, not N (no quadratic disk traffic)', () => {
+    const ops = realOps();
+    const store = new RotationStore({ statePath: tmp(), ops });
+    const write = vi.spyOn(ops, 'writeFileSync');
+    for (let i = 0; i < 500; i++) store.markVisited('w', `ns-${i}`);
+    store.flush();
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  test('a crash before flush leaves the previous file intact and valid', () => {
+    const file = tmp();
+    const first = new RotationStore({ statePath: file, now: () => 7 });
+    first.markVisited('w', 'a');
+    first.flush();
+    const before = fs.readFileSync(file, 'utf8');
+    const second = new RotationStore({ statePath: file, now: () => 9 });
+    second.markVisited('w', 'b'); // process dies here: no flush
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    expect(JSON.parse(before)).toEqual({ version: 1, entries: { 'w/a': 7 } });
+  });
+
+  test('a failed commit leaves the previous file intact (tmp is written first, rename is the commit)', () => {
+    const file = tmp();
+    const ops = realOps();
+    const store = new RotationStore({ statePath: file, now: () => 7, ops });
+    store.markVisited('w', 'a');
+    store.flush();
+    const before = fs.readFileSync(file, 'utf8');
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(ops, 'renameSync').mockImplementation(() => {
+      throw new Error('disk full');
+    });
+    store.markVisited('w', 'b');
+    store.flush();
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+  });
+
+  test('prune drops the orbit entries of namespaces no longer in scope and keeps other orbits', () => {
+    const file = tmp();
+    const store = new RotationStore({ statePath: file, now: () => 1 });
+    store.markVisited('workloads', 'a');
+    store.markVisited('workloads', 'deleted');
+    store.markVisited('network', 'deleted');
+    store.prune('workloads', ['a', 'b']);
+    store.flush();
+    expect(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).entries).sort()).toEqual(['network/deleted', 'workloads/a']);
+  });
+
+  test('prune of nothing changes nothing and does not mark the store dirty', () => {
+    const ops = realOps();
+    const store = new RotationStore({ statePath: tmp(), ops });
+    store.markVisited('w', 'a');
+    store.flush();
+    const write = vi.spyOn(ops, 'writeFileSync');
+    store.prune('w', ['a']);
+    store.flush();
+    expect(write).not.toHaveBeenCalled();
   });
 
   test('a corrupt or foreign-shaped file loads as empty', () => {
@@ -59,7 +140,9 @@ describe('RotationStore', () => {
     let t = 0;
     const store = new RotationStore({ statePath: '/nonexistent-dir/x/rotation.json', now: () => ++t });
     store.markVisited('w', 'a');
+    store.flush();
     store.markVisited('w', 'b');
+    store.flush();
     expect(warn).toHaveBeenCalledTimes(1);
     expect(store.order('w', ['a', 'b', 'c'])).toEqual(['c', 'a', 'b']);
   });

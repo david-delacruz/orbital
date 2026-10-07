@@ -408,6 +408,10 @@ must '{ name: ORBITAL_WATCH_EXCLUDE, value: "kube-node-lease,kube-public,kube-sy
 eqn "$(count '{ name: ORBITAL_MAX_NAMESPACES_PER_RUN, value: "10" }' "$out")" 1 scope-default-max-namespaces
 eqn "$(count '{ name: ORBITAL_DAILY_CAP_MIN_TICKS, value: "4" }' "$out")" 1 scope-default-daily-cap-min-ticks
 mustnot 'ORBITAL_WATCH_NAMESPACE,' "$out"
+mustnot 'ORBITAL_MAX_RUN_SECONDS' "$out"
+must '{ name: ORBITAL_MAX_RUN_SECONDS, value: "300" }' "$(render --set orchestrator.maxRunSeconds=300)"
+must '{ name: ORBITAL_MAX_RUN_SECONDS, value: "0" }' "$(render --set orchestrator.maxRunSeconds=0)"
+mustnot 'ORBITAL_MAX_RUN_SECONDS' "$(render --set namespace.watch=apps --set orchestrator.maxRunSeconds=300)"
 # SA only: no namespaced Role/RoleBinding for orbit-workloads and, with remediation off, no remediation objects
 eqn "$(xcount '  name: orbit-workloads' "$out")" 1 scope-default-only-sa
 eqn "$(xcount '  name: orbital-remediation' "$out")" 0 scope-default-no-remediation-objects

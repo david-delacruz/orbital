@@ -62,6 +62,10 @@ spec:
             {{- include "orbital.watchEnv" . | nindent 12 }}
             - { name: ORBITAL_MAX_NAMESPACES_PER_RUN, value: "{{ dig "maxNamespacesPerRun" 10 .Values.orchestrator }}" }
             - { name: ORBITAL_DAILY_CAP_MIN_TICKS, value: "{{ dig "dailyCapMinTicks" 4 .Values.orchestrator }}" }
+            {{- $maxRun := dig "maxRunSeconds" nil .Values.orchestrator }}
+            {{- if not (kindIs "invalid" $maxRun) }}
+            - { name: ORBITAL_MAX_RUN_SECONDS, value: "{{ $maxRun }}" }
+            {{- end }}
             {{- end }}
             {{- if .Values.models.local.baseUrl }}
             - { name: ORBITAL_MODEL_LOCAL_BASE_URL, value: "{{ required "models.local.baseUrl is required" .Values.models.local.baseUrl }}" }

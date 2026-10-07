@@ -260,3 +260,61 @@ describe('startScheduler', () => {
     stop();
   });
 });
+
+describe('startScheduler in-flight guard (review fix)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(heartbeatModule, 'touchHeartbeat').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+  const result = { runId: 'r', delivered: [], inconclusive: [], totalCostUsd: 0, prometheusPort: 0, deliveryFailures: [] };
+
+  test('a tick that fires while the previous run is still in flight is skipped with a fixed log line', async () => {
+    let finish: () => void = () => {};
+    const spy = vi.spyOn(runModule, 'triggerRun').mockImplementation(() => new Promise((resolve) => { finish = () => resolve(result); }));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { stop } = startScheduler(1000, { orbit: { kind: 'workloads' } } as never);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls.map((c) => String(c[0]))).toEqual([
+      '[orchestrator] workloads run still in progress; skipping this tick',
+      '[orchestrator] workloads run still in progress; skipping this tick',
+    ]);
+    finish();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(spy).toHaveBeenCalledTimes(2); // the next tick after completion runs again
+    stop();
+  });
+
+  test('a run that rejects frees the guard', async () => {
+    const spy = vi.spyOn(runModule, 'triggerRun').mockRejectedValue(new Error('boom'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { stop } = startScheduler(1000, {} as never);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(spy).toHaveBeenCalledTimes(3);
+    stop();
+  });
+
+  test('the heartbeat is still touched on a skipped tick', async () => {
+    vi.spyOn(runModule, 'triggerRun').mockImplementation(() => new Promise(() => {}));
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { stop } = startScheduler(1000, {} as never);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(heartbeatModule.touchHeartbeat).toHaveBeenCalledTimes(4);
+    stop();
+  });
+
+  test('each orbit scheduler has its own guard', async () => {
+    const spy = vi.spyOn(runModule, 'triggerRun').mockImplementation(() => new Promise(() => {}));
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const a = startScheduler(1000, { orbit: { kind: 'workloads' } } as never);
+    const b = startScheduler(1000, { orbit: { kind: 'network' } } as never);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(spy).toHaveBeenCalledTimes(2);
+    a.stop();
+    b.stop();
+  });
+});

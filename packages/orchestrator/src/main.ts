@@ -83,6 +83,8 @@ export function buildScopeRunFields(
     resolve: async () => resolveNamespaces(watch, watch.mode === 'list' ? undefined : await lister()),
     rotation,
     maxNamespacesPerRun: envNumber(env, 'ORBITAL_MAX_NAMESPACES_PER_RUN') ?? 10,
+    // Wall-clock budget per orbit run: 80% of the schedule interval (at least 60 s) unless set; 0 = unlimited.
+    maxRunMs: (envNumber(env, 'ORBITAL_MAX_RUN_SECONDS') ?? Math.max(60, 0.8 * ((envNumber(env, 'ORBITAL_SCHEDULE_INTERVAL_MS') ?? 60_000) / 1000))) * 1000,
   };
   const maxUsdPerRun = effectiveMaxUsdPerRun({
     maxUsdPerRun: configuredRunCap,

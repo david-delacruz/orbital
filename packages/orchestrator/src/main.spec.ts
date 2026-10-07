@@ -576,6 +576,18 @@ describe('buildScopeRunFields (ADR 0011)', () => {
     expect(d.createRotation).not.toHaveBeenCalled();
   });
 
+  test('multi mode: the per-run wall-clock budget defaults to 80% of the schedule interval (at least 60 s) and can be set or disabled', () => {
+    const budget = (env: Record<string, string>) => {
+      vi.unstubAllEnvs();
+      setEnv({ ORBITAL_WATCH_MODE: 'all', ...env });
+      return buildScopeRunFields(process.env, deps()).scope!.maxRunMs;
+    };
+    expect(budget({})).toBe(60_000); // default interval 60 s: 80% = 48 s, floored to 60 s
+    expect(budget({ ORBITAL_SCHEDULE_INTERVAL_MS: '900000' })).toBe(720_000);
+    expect(budget({ ORBITAL_SCHEDULE_INTERVAL_MS: '900000', ORBITAL_MAX_RUN_SECONDS: '30' })).toBe(30_000);
+    expect(budget({ ORBITAL_MAX_RUN_SECONDS: '0' })).toBe(0);
+  });
+
   test('all mode: clamps the per-run cap to the daily share, defaults K to 10, resolves live namespaces through the scope', async () => {
     setEnv({
       ORBITAL_WATCH_MODE: 'all', ORBITAL_WATCH_EXCLUDE: 'kube-system,orbital',

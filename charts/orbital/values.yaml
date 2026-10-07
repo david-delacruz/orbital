@@ -40,6 +40,11 @@ orchestrator:
   maxNamespacesPerRun: 10
   # Multi-namespace scopes only: one tick (all 4 orbits) may spend at most maxUsdPerDay / this.
   dailyCapMinTicks: 4
+  # Multi-namespace scopes only: wall-clock budget for one orbit run, in seconds. When spent, no new
+  # namespace is started and the rest wait for the next tick (least recently visited first). Unset =
+  # 80% of scheduleIntervalMs, at least 60 s. 0 = no limit. An orbit never starts a run while its previous
+  # one is still going.
+  # maxRunSeconds: 600
   prometheusPort: 9090
   # Internal-only port the orchestrator container listens on for the audit-append callback
   # from remediation-executor (charts/orbital/templates/orchestrator-internal-service.yaml).
