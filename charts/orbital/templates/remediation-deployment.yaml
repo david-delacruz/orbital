@@ -20,10 +20,15 @@ spec:
       # emptyDir), so fsGroup only needs to cover the container's own default filesystem ownership.
       securityContext:
         fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: remediation-executor
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: "{{ include "orbital.image" . }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext: {{- include "orbital.containerSecurityContext" . | nindent 12 }}
           command: ["node", "packages/orchestrator/dist/remediation/main.js"]
           env:
             - { name: ORBITAL_REMEDIATION_PORT, value: "{{ .Values.remediation.port }}" }

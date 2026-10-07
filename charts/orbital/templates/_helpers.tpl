@@ -118,3 +118,19 @@ IPv4 (an IPv6 except under an IPv4 cidr is rejected by the API server). Render w
 - {{ $svc }}
 {{- end }}
 {{- end -}}
+
+{{- define "orbital.image" -}}
+{{- if .Values.image.digest -}}
+{{ printf "%s@%s" .Values.image.repository .Values.image.digest }}
+{{- else -}}
+{{ printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion | toString) }}
+{{- end -}}
+{{- end -}}
+
+{{- define "orbital.containerSecurityContext" -}}
+runAsNonRoot: true
+runAsUser: 1000
+runAsGroup: 1000
+allowPrivilegeEscalation: false
+capabilities: { drop: ["ALL"] }
+{{- end -}}

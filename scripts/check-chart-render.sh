@@ -223,9 +223,13 @@ echo "ok: schema-bad-provider"
 # the `stub` placeholder); the baseline was rendered from git HEAD's (pre-SaaS) chart for this fixture.
 # Known differences outside the pod env are normalised away first: (a) an explanatory comment line,
 # (b) offline renders of an empty apiKey show the `stub` placeholder in the Secret (`helm upgrade`
-# keeps the live key via lookup), (c) key names inside secretKeyRef are now quoted (same YAML value).
+# keeps the live key via lookup), (c) key names inside secretKeyRef are now quoted (same YAML value),
+# (d) the distribution hardening (container securityContext + pod seccompProfile) did not exist in
+# the baseline and is asserted separately by dist-non-root.
 norm() {
-  grep -v '# Upgrade-safe: see orbital.modelKeyB64' "$1" \
+  grep -v -e '# Upgrade-safe: see orbital.modelKeyB64' -e '^          securityContext:$' \
+    -e 'runAsNonRoot: true' -e 'runAsUser: 1000' -e 'runAsGroup: 1000' -e 'allowPrivilegeEscalation: false' \
+    -e 'capabilities: { drop' -e 'seccompProfile: { type: RuntimeDefault }' "$1" \
     | sed -E -e 's/(local|byo)-api-key: "(c3R1Yg==)?"/\1-api-key: <KEY>/' -e 's/key: "?(local|byo)-api-key"? \}/key: \1-api-key }/'
 }
 helm template orbital "$CHART" -n orbital -f "$OVH_V" > "$TMPDIR_/ovh.yaml"
@@ -263,6 +267,52 @@ elif grep -q 'Kubernetes cluster unreachable' <<<"$notes"; then
 else
   echo "FAIL: helm install --dry-run=client failed:"; echo "$notes"; exit 1
 fi
+
+# --- distribution: image defaults, digest, pull secrets, non-root (distribution plan PP3) ---
+count() { grep -cF -- "$1" <<<"$2" || true; }
+eqn() { [ "$1" = "$2" ] || { echo "FAIL: $3: got $1 want $2"; exit 1; }; }
+APPV=$(helm show chart "$CHART" | awk '/^appVersion:/{gsub(/"/,"",$2);print $2}')
+
+# 26. dist-default-image: published image at appVersion on exactly the 3 containers
+out=$(render)
+eqn "$(count "image: \"ghcr.io/volkz/orbital:$APPV\"" "$out")" 3 dist-default-image
+echo "ok: dist-default-image"
+
+# 27. dist-image-override
+out=$(render --set image.repository=registry.example.com/me/orbital --set-string image.tag=1.2.3)
+eqn "$(count 'image: "registry.example.com/me/orbital:1.2.3"' "$out")" 3 dist-image-override
+echo "ok: dist-image-override"
+
+# 28. dist-production-shape (BC6/E10): explicit repo+tag render exactly as given
+out=$(render -f scripts/fixtures/local-image-values.yaml)
+eqn "$(count 'image: "orbital-orchestrator-server:572f3e090a6a"' "$out")" 3 dist-production-shape
+mustnot 'ghcr.io/' "$out"
+echo "ok: dist-production-shape"
+
+# 29. dist-digest (E8): digest wins over tag
+D=sha256:$(printf 'a%.0s' $(seq 64))
+out=$(render --set image.digest=$D)
+eqn "$(count "image: \"ghcr.io/volkz/orbital@$D\"" "$out")" 3 dist-digest
+echo "ok: dist-digest"
+
+# 30. dist-schema-bad-digest
+if render --set image.digest=sha256:xyz >/dev/null 2>&1; then echo "FAIL: expected digest schema error"; exit 1; fi
+echo "ok: dist-schema-bad-digest"
+
+# 31. dist-pull-secrets (E9): not rendered when empty, on both Deployments when set
+mustnot 'imagePullSecrets' "$(render)"
+out=$(render --set 'imagePullSecrets[0].name=ghcr-pull')
+eqn "$(count 'imagePullSecrets:' "$out")" 2 dist-pull-secrets-key
+eqn "$(count '- name: ghcr-pull' "$out")" 2 dist-pull-secrets-name
+echo "ok: dist-pull-secrets"
+
+# 32. dist-non-root (BC5): every chart container runs non-root with no privilege escalation
+out=$(render)
+eqn "$(count 'runAsNonRoot: true' "$out")" 3 dist-runAsNonRoot
+eqn "$(count 'allowPrivilegeEscalation: false' "$out")" 3 dist-noPrivEsc
+eqn "$(count 'runAsUser: 1000' "$out")" 3 dist-runAsUser
+eqn "$(count 'type: RuntimeDefault' "$out")" 2 dist-seccomp
+echo "ok: dist-non-root"
 
 if [ "$SKIPPED" = "1" ]; then
   echo "check-chart-render: all assertions passed (1 skipped: notes-saas)"

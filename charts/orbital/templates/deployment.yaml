@@ -38,6 +38,10 @@ spec:
       # available in this environment — see progress.md verification notes.
       securityContext:
         fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
       volumes:
         {{- if .Values.evidenceLog.persistence.enabled }}
         - { name: evidence-log, persistentVolumeClaim: { claimName: "{{ .Release.Name }}-evidence-log" } }
@@ -47,8 +51,9 @@ spec:
         - { name: policy-config, configMap: { name: "{{ .Release.Name }}-policy" } }
       containers:
         - name: orchestrator
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: "{{ include "orbital.image" . }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext: {{- include "orbital.containerSecurityContext" . | nindent 12 }}
           command: ["node", "packages/orchestrator/dist/main.js"]
           env:
             - { name: ORBITAL_WATCH_NAMESPACE, value: "{{ include "orbital.watchNamespace" . }}" }
@@ -128,8 +133,9 @@ spec:
             periodSeconds: 30
             failureThreshold: 3
         - name: server
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: "{{ include "orbital.image" . }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext: {{- include "orbital.containerSecurityContext" . | nindent 12 }}
           command: ["node", "packages/server/dist/main.js"]
           env:
             - { name: PORT, value: "{{ .Values.server.port }}" }

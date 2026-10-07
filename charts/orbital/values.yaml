@@ -2,9 +2,16 @@ namespace:
   watch: ""  # namespace the workloads orbit reads from; "" = .Release.Namespace
 
 image:
-  repository: orbital-orchestrator-server
-  tag: "0.1.0"
+  # Published multi-arch image. Override repository for a mirror/fork; production k3s overrides
+  # repository+tag with a locally imported image (k8s-apps/orbital/values-ovh.yaml).
+  repository: ghcr.io/volkz/orbital
+  tag: ""        # "" = the chart's appVersion
+  digest: ""     # optional "sha256:<64 hex>"; when set, the image is pulled by digest and tag is ignored
   pullPolicy: IfNotPresent
+
+# Needed only while the GHCR packages are private, e.g. [{ name: ghcr-pull }]
+# (kubectl create secret docker-registry ghcr-pull --docker-server=ghcr.io ...).
+imagePullSecrets: []
 
 orchestrator:
   scheduleIntervalMs: 3600000  # hourly; each tick calls the model, and unchanged input is skipped anyway

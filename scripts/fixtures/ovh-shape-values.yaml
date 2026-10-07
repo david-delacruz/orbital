@@ -4,6 +4,11 @@
 # apiKey is "" for both tiers, as in the real values-ovh.yaml. Used by scripts/check-chart-render.sh
 # to diff the render against ovh-shape-baseline.yaml, which was rendered from git HEAD's (pre-SaaS)
 # chart for this exact file; only the two new env lines may differ in the pod spec.
+# Production overrides the image too (values-ovh.yaml); pinned to the baseline's image so the diff
+# stays about the model wiring only.
+image:
+  repository: orbital-orchestrator-server
+  tag: "0.1.0"
 evidenceLog:
   persistence: { enabled: true }
 models:
