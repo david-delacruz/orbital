@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Verdict } from '@orbital/core';
+import { truncationNote } from '../components/NamespaceSummary.js';
 import { fetchInventory, fetchScope, fetchVerdicts, type Inventory, type PodInfo, type WatchScopeInfo } from '../api-client.js';
 import { formatRelativeTime } from '../format-relative-time.js';
 import { indexResourceIssues, resourceKey } from '../resource-issues.js';
@@ -227,6 +228,7 @@ export function ResourcesView({
                 <option key={n} value={n}>{n}</option>
               ))}
             </select>
+            {scope.truncated && scope.total ? <span role="status">{truncationNote(scope.namespaces.length, scope.total)}</span> : null}
           </label>
         ) : null}
       </header>

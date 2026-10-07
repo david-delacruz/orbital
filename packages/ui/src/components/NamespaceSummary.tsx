@@ -3,14 +3,21 @@ import './namespace-summary.css';
 
 /** Overview filter for a multi-namespace watch scope: a select plus a per-namespace count of open
  *  findings. Namespace names come from the cluster and are rendered as React text nodes only. */
+export function truncationNote(listed: number, total: number): string {
+  return `Showing ${listed} of ${total} watched namespaces. The rest are still watched; narrow the watch scope to list them.`;
+}
+
 export function NamespaceSummary({
   rows,
   selected,
   onSelect,
+  truncatedTotal,
 }: {
   rows: NamespaceSummaryRow[];
   selected: string;
   onSelect: (namespace: string) => void;
+  /** Set when the server listed only part of a longer scope: the real number of watched namespaces. */
+  truncatedTotal?: number;
 }) {
   return (
     <div className="ns-summary">
@@ -23,6 +30,7 @@ export function NamespaceSummary({
           ))}
         </select>
       </label>
+      {truncatedTotal ? <p role="status">{truncationNote(rows.length, truncatedTotal)}</p> : null}
       <ul className="ns-summary__rows" aria-label="Open findings by namespace">
         {rows.map((r) => (
           <li key={r.namespace}>

@@ -21,6 +21,8 @@ export interface LiveCheckResponse {
 
 /** Read-only, deterministic endpoints backed by live cluster reads (docs/decisions/0007). No
  *  model is involved, so nothing in the cluster's text can steer what gets read. */
+const MAX_SCOPE_NAMESPACES = 500;
+
 @Controller('api')
 export class ClusterController {
   constructor(
@@ -41,9 +43,14 @@ export class ClusterController {
 
   /** What Orbital watches: the mode and the namespaces resolved now (cached for 60 s). */
   @Get('scope')
-  async scope(): Promise<ResolvedScope> {
+  async scope(): Promise<ResolvedScope & { truncated?: true; total?: number }> {
     try {
-      return await this.reader.scope();
+      const resolved = await this.reader.scope();
+      // The list can be as long as the cluster (every non-system namespace in "all" mode): the control room's
+      // selector gets the first MAX_SCOPE_NAMESPACES and is told how many there are. Scope enforcement
+      // (inScope) still uses the full list server-side.
+      if (resolved.namespaces.length <= MAX_SCOPE_NAMESPACES) return resolved;
+      return { ...resolved, namespaces: resolved.namespaces.slice(0, MAX_SCOPE_NAMESPACES), truncated: true, total: resolved.namespaces.length };
     } catch (err) {
       console.error('[cluster] scope failed:', err instanceof Error ? err.message : err);
       throw new BadGatewayException({ error: 'cluster-unavailable' });

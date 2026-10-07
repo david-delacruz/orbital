@@ -74,6 +74,23 @@ describe('ClusterController', () => {
     expect(res.body).toEqual({ mode: 'all', namespaces: ['team-a', 'team-b'] });
   });
 
+  test('GET /api/scope caps the namespace list at 500 and says so with the total', async () => {
+    const all = Array.from({ length: 700 }, (_, i) => `ns-${String(i).padStart(4, '0')}`);
+    reader.scope.mockResolvedValue({ mode: 'all', namespaces: all });
+    const res = await request(app.getHttpServer()).get('/api/scope');
+    expect(res.status).toBe(200);
+    expect(res.body.namespaces).toEqual(all.slice(0, 500));
+    expect(res.body.truncated).toBe(true);
+    expect(res.body.total).toBe(700);
+  });
+
+  test('GET /api/scope with exactly 500 namespaces is not truncated and carries no flag', async () => {
+    const all = Array.from({ length: 500 }, (_, i) => `ns-${i}`);
+    reader.scope.mockResolvedValue({ mode: 'all', namespaces: all });
+    const res = await request(app.getHttpServer()).get('/api/scope');
+    expect(res.body).toEqual({ mode: 'all', namespaces: all });
+  });
+
   test('GET /api/scope answers 502 with a generic error when the namespace list fails', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     reader.scope.mockRejectedValue(new Error('connect ECONNREFUSED 10.43.0.1:443'));

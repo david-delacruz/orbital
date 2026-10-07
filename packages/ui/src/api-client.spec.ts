@@ -186,6 +186,14 @@ describe('fetchScope and fetchInventory(namespace)', () => {
     expect(await fetchScope()).toBeUndefined();
   });
 
+  test('fetchScope passes the truncation flag and total through only when the server sent them', async () => {
+    const { fetchScope } = await import('./api-client.js');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ mode: 'all', namespaces: ['a'], truncated: true, total: 700 }), { status: 200 })));
+    expect(await fetchScope()).toEqual({ mode: 'all', namespaces: ['a'], truncated: true, total: 700 });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ mode: 'all', namespaces: ['a'], truncated: 'yes', total: 'x' }), { status: 200 })));
+    expect(await fetchScope()).toEqual({ mode: 'all', namespaces: ['a'] });
+  });
+
   test('fetchInventory asks for the given namespace, URL-encoded, and for the default when none is given', async () => {
     const { fetchInventory } = await import('./api-client.js');
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ namespace: 'team-b' }), { status: 200 }));

@@ -209,6 +209,14 @@ describe('ResourcesView namespace selector (ADR 0011)', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
+  test('a truncated scope says the select lists only part of the watched namespaces', async () => {
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue({ mode: 'all', namespaces: ['team-a', 'team-b'], truncated: true, total: 700 });
+    vi.spyOn(apiClient, 'fetchInventory').mockImplementation(async (ns) => inventoryOf(ns ?? 'team-a'));
+    render(<ResourcesView onSelectVerdict={() => {}} />);
+    const note = await screen.findByRole('status');
+    expect(note.textContent).toBe('Showing 2 of 700 watched namespaces. The rest are still watched; narrow the watch scope to list them.');
+  });
+
   test('with several namespaces in scope a Namespace select switches the inventory and the header', async () => {
     vi.spyOn(apiClient, 'fetchScope').mockResolvedValue({ mode: 'all', namespaces: ['team-a', 'team-b'] });
     const fetchInventory = vi.spyOn(apiClient, 'fetchInventory').mockImplementation(async (ns) => inventoryOf(ns ?? 'team-a'));

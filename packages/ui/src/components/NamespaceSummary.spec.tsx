@@ -31,6 +31,16 @@ describe('NamespaceSummary', () => {
     expect(onSelect).toHaveBeenCalledWith('team-b');
   });
 
+  test('a truncated scope says how many of the watched namespaces are listed', () => {
+    render(<NamespaceSummary rows={rows} selected={ALL_NAMESPACES} onSelect={() => {}} truncatedTotal={700} />);
+    expect(screen.getByRole('status').textContent).toBe('Showing 2 of 700 watched namespaces. The rest are still watched; narrow the watch scope to list them.');
+  });
+
+  test('no note when the scope is complete', () => {
+    render(<NamespaceSummary rows={rows} selected={ALL_NAMESPACES} onSelect={() => {}} />);
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
   test('the selected row is marked pressed', () => {
     render(<NamespaceSummary rows={rows} selected="team-a" onSelect={() => {}} />);
     const buttons = within(screen.getByRole('list', { name: 'Open findings by namespace' })).getAllByRole('button');

@@ -416,7 +416,7 @@ export function OrbitalView({
     (v) => OPEN_VERDICT_STATUSES.has(v.status) && (!multiNamespace || matchesNamespaceFilter(v, nsFilter)),
   );
   const namespaceControls = multiNamespace ? (
-    <NamespaceSummary rows={nsRows} selected={nsFilter} onSelect={setNsFilter} />
+    <NamespaceSummary rows={nsRows} selected={nsFilter} onSelect={setNsFilter} truncatedTotal={scope?.truncated ? scope.total : undefined} />
   ) : null;
   const openGroups = groupVerdicts(openVerdicts);
   const hasFinding = Object.values(orbitStatuses).some((s) => s.status === 'has-finding');

@@ -105,6 +105,9 @@ export async function fetchHealth(): Promise<{ apiServer?: ApiServerHealth } | u
 export interface WatchScopeInfo {
   mode: string;
   namespaces: string[];
+  /** Set by the server when `namespaces` is only the first part of a longer list; `total` is the real count. */
+  truncated?: true;
+  total?: number;
 }
 
 /** Never throws; `undefined` when the server could not answer. */
@@ -114,7 +117,9 @@ export async function fetchScope(): Promise<WatchScopeInfo | undefined> {
     if (!res.ok) return undefined;
     const body = (await res.json()) as Partial<WatchScopeInfo>;
     if (typeof body.mode !== 'string' || !Array.isArray(body.namespaces)) return undefined;
-    return { mode: body.mode, namespaces: body.namespaces.filter((n): n is string => typeof n === 'string') };
+    const namespaces = body.namespaces.filter((n): n is string => typeof n === 'string');
+    const truncated = body.truncated === true && typeof body.total === 'number';
+    return { mode: body.mode, namespaces, ...(truncated ? { truncated: true as const, total: body.total } : {}) };
   } catch {
     return undefined;
   }
