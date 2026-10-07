@@ -35,3 +35,64 @@ jobs:
       - run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
       - run: bash scripts/check-workflow-safety.test.sh
       - run: bash scripts/check-workflow-safety.sh
+  chart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+        with: { version: v3.16.1 }
+      - name: Install kubeconform v0.8.0 (checksum-verified)
+        run: |
+          curl -fsSLo /tmp/kc.tgz https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
+          echo "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  /tmp/kc.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/kc.tgz -C /usr/local/bin kubeconform
+      - run: bash scripts/check-release-version.test.sh
+      - run: bash scripts/check-release-version.sh
+      - run: helm lint charts/orbital -f scripts/fixtures/chart-check-values.yaml
+      - run: bash scripts/check-chart-render.sh
+      - run: KEEP_TGZ_DIR=dist/chart bash scripts/check-chart-package.sh
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - run: bash scripts/check-image-smoke.sh
+  kind:
+    if: github.event_name != 'pull_request'
+    needs: [gate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with: { version: 10.22.0 }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r run build
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+        with: { version: v3.16.1 }
+      - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
+        with: { install_only: true, version: v0.29.0 }
+      - name: Install kubeconform v0.8.0 (checksum-verified)
+        run: |
+          curl -fsSLo /tmp/kc.tgz https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
+          echo "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  /tmp/kc.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/kc.tgz -C /usr/local/bin kubeconform
+      - run: bash scripts/check-chart-upgrade-kind.sh
+      - run: helm package charts/orbital -d dist/chart
+      - name: Phase 4 exit gate against the packaged chart
+        run: ORBITAL_CHART="dist/chart/orbital-$(awk '/^version:/{print $2}' charts/orbital/Chart.yaml).tgz" bash evals/scripts/phase4-exit-gate.sh
+      - run: pnpm -F evals exec vitest run --config vitest.integration.config.ts -t "Phase 4 exit gate"
+  image-arm64:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        with: { platforms: arm64 }
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - run: PLATFORM=linux/arm64 IMG=orbital-smoke:arm64 bash scripts/check-image-smoke.sh
