@@ -84,6 +84,43 @@ describe('startModelWireStub', () => {
     expect(stub.requests[0]).toMatchObject({ auth: 'ok' });
   });
 
+  describe('delayMs', () => {
+    const DELAY = 200;
+    // Timers never fire early; 190 ms leaves room for clock rounding only.
+    const MIN_ELAPSED_MS = DELAY - 10;
+
+    async function elapsedFor(key: string): Promise<{ status: number; ms: number }> {
+      const stub = await start({ delayMs: DELAY });
+      const t0 = performance.now();
+      const res = await fetch(`${stub.url}/v1/messages`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': key }, body: anthropicBody,
+      });
+      await res.text();
+      return { status: res.status, ms: performance.now() - t0 };
+    }
+
+    test('delays a successful response by at least delayMs', async () => {
+      const { status, ms } = await elapsedFor(KEY);
+      expect(status).toBe(200);
+      expect(ms).toBeGreaterThanOrEqual(MIN_ELAPSED_MS);
+    });
+
+    test('delays the 401 response by at least delayMs as well', async () => {
+      const { status, ms } = await elapsedFor('nope');
+      expect(status).toBe(401);
+      expect(ms).toBeGreaterThanOrEqual(MIN_ELAPSED_MS);
+    });
+
+    test('does not delay when delayMs is unset', async () => {
+      const stub = await start();
+      const t0 = performance.now();
+      await (await fetch(`${stub.url}/v1/messages`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': KEY }, body: anthropicBody,
+      })).text();
+      expect(performance.now() - t0).toBeLessThan(MIN_ELAPSED_MS);
+    });
+  });
+
   test('is exported from the orchestrator barrel', () => {
     expect(typeof orchestrator.startModelWireStub).toBe('function');
   });

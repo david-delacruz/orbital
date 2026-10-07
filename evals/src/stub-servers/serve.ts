@@ -40,6 +40,7 @@ async function main(): Promise<void> {
       port, host: '0.0.0.0',
       expectedKeySha256: process.env.EXPECTED_KEY_SHA256,
       text: process.env.STUB_TEXT ?? CANNED_VERDICT_TEXT,
+      delayMs: Number(process.env.STUB_DELAY_MS ?? 0),
     });
   }
   console.log(`[stub-server] ${kind} stub listening on :${port}`);

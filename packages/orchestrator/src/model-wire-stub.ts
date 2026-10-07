@@ -15,6 +15,8 @@ export interface ModelWireStubOptions {
   expectedKeySha256?: string;
   /** Text returned as the assistant message. */
   text?: string;
+  /** Hold every model response (including the 401) for this many milliseconds. /healthz is not delayed. */
+  delayMs?: number;
 }
 
 export interface WireRequestRecord {
@@ -78,21 +80,26 @@ export function startModelWireStub(opts: ModelWireStubOptions = {}): Promise<Mod
       requests.push({ path, auth, model, maxTokens });
       if (process.env.STUB_LOG === '1') console.log(`[model-wire-stub] POST ${path} auth=${auth} model=${model ?? ''}`);
 
+      const respond = (status: number, payload: unknown): void => {
+        if (opts.delayMs && opts.delayMs > 0) setTimeout(() => json(status, payload), opts.delayMs);
+        else json(status, payload);
+      };
+
       if (auth !== 'ok') {
-        json(401, isAnthropic
+        respond(401, isAnthropic
           ? { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }
           : { error: { message: 'Incorrect API key provided', type: 'invalid_request_error', code: 'invalid_api_key' } });
         return;
       }
 
       if (isAnthropic) {
-        json(200, {
+        respond(200, {
           id: 'msg_stub', type: 'message', role: 'assistant', model: model ?? 'stub',
           content: [{ type: 'text', text }], stop_reason: 'end_turn',
           usage: { input_tokens: 10, output_tokens: 2 },
         });
       } else {
-        json(200, {
+        respond(200, {
           id: 'chatcmpl-stub', object: 'chat.completion',
           choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
           usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
