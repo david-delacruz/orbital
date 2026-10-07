@@ -1,6 +1,6 @@
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { KubeConfig, VersionApi } from '@kubernetes/client-node';
-import { runApiServerCheck, type ApiServerErrorInfo, type ApiServerStatus } from '@orbital/core';
+import { apiServerHint, runApiServerCheck, type ApiServerErrorInfo, type ApiServerStatus } from '@orbital/core';
 
 const DEFAULT_INTERVAL_MS = 300_000;
 const TIMEOUT_MS = 5_000;
@@ -60,14 +60,17 @@ export class ApiServerCheckService implements OnModuleInit, OnModuleDestroy {
       call: this.call,
       timeoutMs: TIMEOUT_MS,
       inCluster: !!this.env.KUBERNETES_SERVICE_HOST,
-      allowedCidrs: this.env.ORBITAL_API_SERVER_CIDRS,
-      serviceHost: this.env.KUBERNETES_SERVICE_HOST,
+      // /health is unauthenticated, so the status carries the redacted hint; the full one goes to the log below.
+      redact: true,
       onError: (i) => { info = i; },
     });
     if (this.current.state !== this.lastLogged) {
       this.lastLogged = this.current.state;
       if (this.current.state !== 'ok' && this.current.state !== 'not-in-cluster' && this.current.state !== 'pending') {
-        console.error(`[server] Kubernetes API server ${this.current.state}: ${this.current.hint ?? ''}${describeError(info)}`);
+        const fullHint = apiServerHint(this.current.state, {
+          allowedCidrs: this.env.ORBITAL_API_SERVER_CIDRS, serviceHost: this.env.KUBERNETES_SERVICE_HOST,
+        });
+        console.error(`[server] Kubernetes API server ${this.current.state}: ${fullHint ?? ''}${describeError(info)}`);
       }
     }
   }

@@ -21,8 +21,19 @@ describe('ApiServerCheckService', () => {
     const svc = new ApiServerCheckService({ call: () => Promise.reject({ code: 'ETIMEDOUT' }), env });
     await svc.onModuleInit();
     expect(svc.status().state).toBe('unreachable');
-    expect(svc.status().hint).toContain('10.96.0.1/32');
+    // /health is unauthenticated: the hint names the fix but not the control-plane addresses
+    expect(svc.status().hint).not.toContain('10.96.0.1');
     expect(svc.status().hint).toContain('network.apiServer.cidrs');
+    svc.onModuleDestroy();
+  });
+
+  test('the startup log line keeps the allowed CIDRs and the service host for the operator', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const svc = new ApiServerCheckService({ call: () => Promise.reject({ code: 'ETIMEDOUT' }), env });
+    await svc.onModuleInit();
+    const line = String(log.mock.calls[0]![0]);
+    expect(line).toContain('Allowed now: 10.96.0.1/32');
+    expect(line).toContain('resolves the API at 10.96.0.1');
     svc.onModuleDestroy();
   });
 

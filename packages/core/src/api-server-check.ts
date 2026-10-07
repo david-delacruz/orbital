@@ -73,18 +73,25 @@ export function classifyApiServerError(err: unknown): ApiServerFailure {
   return 'error';
 }
 
-export function apiServerHint(state: ApiServerState, ctx: { allowedCidrs?: string; serviceHost?: string }): string | null {
+export function apiServerHint(
+  state: ApiServerState,
+  ctx: { allowedCidrs?: string; serviceHost?: string; redact?: boolean },
+): string | null {
   switch (state) {
-    case 'unreachable':
+    case 'unreachable': {
+      // redact: for an unauthenticated route (/health). The control-plane addresses stay in the operator's log.
+      const where = ctx.redact
+        ? 'The CIDRs the NetworkPolicy allows and the address the pod resolves the API at are in the server log. '
+        : `Allowed now: ${ctx.allowedCidrs || '(unknown)'}. The pod resolves the API at ${ctx.serviceHost || '(unknown)'}. `;
       return (
         'This pod cannot reach the Kubernetes API server (the connection was refused or did not answer). Most often the NetworkPolicy egress rule ' +
-        `does not match your cluster's API endpoint. Allowed now: ${ctx.allowedCidrs || '(unknown)'}. ` +
-        `The pod resolves the API at ${ctx.serviceHost || '(unknown)'}. Run helm upgrade against the cluster to ` +
+        `does not match your cluster's API endpoint. ${where}Run helm upgrade against the cluster to ` +
         're-detect, or set network.apiServer.cidrs to the ClusterIP and the endpoint IPs from: ' +
         "kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}'; " +
         "kubectl get endpointslice kubernetes -n default -o jsonpath='{.endpoints[*].addresses[*]}' " +
         '(each + /32, IPv6 /128).'
       );
+    }
     case 'unauthorized':
       return "The API server rejected this pod's ServiceAccount token (401/403 on /version). Check that the orbit-workloads ServiceAccount exists and its token is mounted.";
     case 'tls':
@@ -105,6 +112,8 @@ export interface RunApiServerCheckOptions {
   inCluster: boolean;
   allowedCidrs?: string;
   serviceHost?: string;
+  /** Use the hint without allowedCidrs and serviceHost (for an unauthenticated route). */
+  redact?: boolean;
   /** Called with the safe error description (name, code, HTTP status) when the check fails. */
   onError?: (info: ApiServerErrorInfo) => void;
 }

@@ -83,6 +83,16 @@ describe('apiServerHint', () => {
     expect(hint).toContain('resolves the API at 10.96.0.1');
   });
 
+  it('redact: the hint for an unauthenticated route carries neither the allowed CIDRs nor the service host', () => {
+    const hint = apiServerHint('unreachable', { allowedCidrs: '10.96.0.1/32,203.0.113.7/32', serviceHost: '10.96.0.1', redact: true }) ?? '';
+    expect(hint).not.toContain('203.0.113.7');
+    expect(hint).not.toContain('10.96.0.1');
+    expect(hint).not.toContain('Allowed now');
+    expect(hint).toContain('network.apiServer.cidrs');
+    expect(hint).toContain('server log');
+    expect(hint).toContain('kubectl get endpointslice kubernetes -n default');
+  });
+
   it('unreachable does not claim a 5s silence (true for an instant ECONNREFUSED too)', () => {
     const hint = apiServerHint('unreachable', {}) ?? '';
     expect(hint).not.toContain('5s');
