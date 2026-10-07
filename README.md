@@ -24,6 +24,13 @@ cluster (labels, logs, events) is treated as data, never instructions.
 
 ## Prerequisites
 
+Published chart:
+
+- [`helm`](https://helm.sh/) 3.8+ (OCI registry support)
+- [`kubectl`](https://kubernetes.io/docs/tasks/tools/) with a context for the target cluster
+
+From source:
+
 - [Docker](https://www.docker.com/) (running)
 - [`kind`](https://kind.sigs.k8s.io/)
 - [`helm`](https://helm.sh/) (v3)
@@ -31,7 +38,59 @@ cluster (labels, logs, events) is treated as data, never instructions.
 - Node 22+
 - [`pnpm`](https://pnpm.io/) 10+
 
-## Quickstart
+## Quickstart (published chart, ~60 seconds)
+
+Needs Helm 3.8+, a kubectl context, and an OpenAI-compatible model Service already running in the
+cluster (for example LiteLLM or Ollama). Adjust the URLs/selectors to that Service. While the GHCR
+packages are private, also create an image pull secret (see
+[`charts/orbital/README.md`](charts/orbital/README.md)).
+
+```bash
+cat > orbital-values.yaml <<'EOF'
+models:
+  local:
+    baseUrl: http://litellm.models.svc.cluster.local:4000/v1
+    networkPolicy: { podSelector: { app: litellm }, namespaceSelector: { kubernetes.io/metadata.name: models }, port: 4000 }
+  byo:
+    baseUrl: http://litellm.models.svc.cluster.local:4000/v1
+    networkPolicy: { podSelector: { app: litellm }, namespaceSelector: { kubernetes.io/metadata.name: models }, port: 4000 }
+network:
+  kubernetesServiceCIDR: 10.96.0.1/32   # kind default; elsewhere: the `kubernetes` endpoint IP + /32
+EOF
+kubectl create namespace orbital
+kubectl -n orbital create secret generic orbital-llm --from-literal=api-key="$LLM_API_KEY"
+helm install orbital oci://ghcr.io/volkz/charts/orbital --version 0.2.0 -n orbital -f orbital-values.yaml \
+  --set models.local.existingSecret=orbital-llm --set models.byo.existingSecret=orbital-llm
+kubectl -n orbital port-forward svc/orbital-server 8080:80   # then open http://localhost:8080
+```
+
+With only an Anthropic key and no in-cluster model, see
+[`docs/model-providers.md`](docs/model-providers.md).
+
+## Image provenance
+
+Images and charts are built by `.github/workflows/release.yml` in `volkz/orbital` from a `vX.Y.Z`
+tag, only after the CI gate passes. The source repository is private, so the provenance identifies a
+repository and commit you cannot browse. The base image `node:22-alpine` is pinned by digest, the
+container runs as uid/gid 1000, and the image is multi-arch (amd64 + arm64). An SBOM (SPDX) and
+SLSA provenance are attached as OCI attestations. The image and the chart are signed with cosign
+keyless (Sigstore); the signing identity and commit SHA are recorded in the public Rekor log.
+
+```bash
+cosign verify ghcr.io/volkz/orbital:0.2.0 \
+  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.2.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+cosign verify ghcr.io/volkz/charts/orbital:0.2.0 \
+  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.2.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+docker buildx imagetools inspect ghcr.io/volkz/orbital:0.2.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/volkz/orbital:0.2.0 --format '{{ json .Provenance }}'
+```
+
+There is no `latest` tag; pin a version or digest (`image.digest`). Maintainer runbook:
+[`docs/releasing.md`](docs/releasing.md).
+
+## Quickstart from source (kind demo)
 
 ```bash
 git clone https://github.com/volkz/orbital.git
