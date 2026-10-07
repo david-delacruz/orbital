@@ -6,6 +6,208 @@
 {{ .Values.namespace.watch | default .Release.Namespace }}
 {{- end -}}
 
+{{/*
+Watch scope (docs/decisions/0011-watch-scope-and-namespace-rbac.md). Every watch.* value is read with
+dig so a values file from an older release still renders.
+
+orbital.watchAnyInput: "true" when any watch.* value is set (so "nothing configured" is "").
+*/}}
+{{- define "orbital.watchAnyInput" -}}
+{{- $w := .Values.watch | default dict -}}
+{{- if or (dig "mode" "" $w) (dig "namespaces" (list) $w) (dig "namespaceSelector" (dict) $w) (dig "exclude" (list) $w) (dig "includeSystemNamespaces" false $w) (dig "includeReleaseNamespace" false $w) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+orbital.watchMode -> legacy | list | selector | all. legacy = namespace.watch set (the pre-0011 render,
+byte for byte); it cannot be combined with watch.*. An explicit watch.mode must agree with the other inputs.
+*/}}
+{{- define "orbital.watchMode" -}}
+{{- $legacy := dig "watch" "" (.Values.namespace | default dict) -}}
+{{- $w := .Values.watch | default dict -}}
+{{- $mode := dig "mode" "" $w -}}
+{{- $nss := dig "namespaces" (list) $w | default (list) -}}
+{{- $sel := dig "namespaceSelector" (dict) $w | default dict -}}
+{{- if $legacy -}}
+{{- if include "orbital.watchAnyInput" . -}}
+{{- fail "namespace.watch (legacy single namespace) cannot be combined with watch.*; use one of them (ADR 0011)." -}}
+{{- end -}}
+legacy
+{{- else if eq $mode "list" -}}
+{{- if not $nss -}}{{- fail "watch.mode=list needs watch.namespaces." -}}{{- end -}}
+{{- if $sel -}}{{- fail "watch.mode=list cannot be combined with watch.namespaceSelector." -}}{{- end -}}
+list
+{{- else if eq $mode "selector" -}}
+{{- if not $sel -}}{{- fail "watch.mode=selector needs watch.namespaceSelector." -}}{{- end -}}
+{{- if $nss -}}{{- fail "watch.mode=selector cannot be combined with watch.namespaces." -}}{{- end -}}
+selector
+{{- else if eq $mode "all" -}}
+{{- if or $nss $sel -}}{{- fail "watch.mode=all cannot be combined with watch.namespaces or watch.namespaceSelector." -}}{{- end -}}
+all
+{{- else if $mode -}}
+{{- fail (printf "watch.mode must be one of all, list or selector (got %q)." $mode) -}}
+{{- else if and $nss $sel -}}
+{{- fail "watch.namespaces and watch.namespaceSelector are mutually exclusive; set only one (or watch.mode)." -}}
+{{- else if $nss -}}
+list
+{{- else if $sel -}}
+selector
+{{- else -}}
+all
+{{- end -}}
+{{- end -}}
+
+{{- define "orbital.watchNamespacesCSV" -}}
+{{- dig "namespaces" (list) (.Values.watch | default dict) | default (list) | uniq | sortAlpha | join "," -}}
+{{- end -}}
+
+{{- define "orbital.watchSelectorCSV" -}}
+{{- $sel := dig "namespaceSelector" (dict) (.Values.watch | default dict) | default dict -}}
+{{- $pairs := list -}}
+{{- range $k := (keys $sel | sortAlpha) -}}
+{{- $pairs = append $pairs (printf "%s=%s" $k (index $sel $k)) -}}
+{{- end -}}
+{{- join "," $pairs -}}
+{{- end -}}
+
+{{/*
+Namespaces never watched in all/selector mode: the three system namespaces and the release namespace,
+unless opted in, plus watch.exclude. Sorted and unique.
+*/}}
+{{- define "orbital.watchExcludeCSV" -}}
+{{- $w := .Values.watch | default dict -}}
+{{- $ex := list -}}
+{{- if not (dig "includeSystemNamespaces" false $w) -}}
+{{- $ex = concat $ex (list "kube-system" "kube-public" "kube-node-lease") -}}
+{{- end -}}
+{{- if not (dig "includeReleaseNamespace" false $w) -}}
+{{- $ex = append $ex .Release.Namespace -}}
+{{- end -}}
+{{- $ex = concat $ex (dig "exclude" (list) $w | default (list)) -}}
+{{- $ex | uniq | sortAlpha | join "," -}}
+{{- end -}}
+
+{{/* Scope env for the orchestrator and server containers in every non-legacy mode. Render with nindent. */}}
+{{- define "orbital.watchEnv" -}}
+{{- $mode := include "orbital.watchMode" . -}}
+- { name: ORBITAL_WATCH_MODE, value: {{ $mode | quote }} }
+{{- if eq $mode "list" }}
+- { name: ORBITAL_WATCH_NAMESPACES, value: {{ include "orbital.watchNamespacesCSV" . | quote }} }
+{{- end }}
+{{- if eq $mode "selector" }}
+- { name: ORBITAL_WATCH_SELECTOR, value: {{ include "orbital.watchSelectorCSV" . | quote }} }
+{{- end }}
+{{- if or (eq $mode "all") (eq $mode "selector") }}
+- { name: ORBITAL_WATCH_EXCLUDE, value: {{ include "orbital.watchExcludeCSV" . | quote }} }
+{{- end }}
+{{- end -}}
+
+{{/*
+No silent privilege widening on upgrade (ADR 0011 D3). When nothing is configured the scope is "all", but a
+live release that still has the old default Role orbit-workloads in the release namespace and no scope
+ClusterRoleBinding has been watching only that namespace: make the operator choose. lookup is empty under
+helm template, helm lint, --dry-run=client and Argo CD, so those never trip it. Include once from
+clusterrole-scope.yaml.
+*/}}
+{{- define "orbital.watchScopeValidate" -}}
+{{- if and .Release.IsUpgrade (eq (include "orbital.watchMode" .) "all") (not (include "orbital.watchAnyInput" .)) -}}
+{{- $oldRole := lookup "rbac.authorization.k8s.io/v1" "Role" .Release.Namespace "orbit-workloads" -}}
+{{- $scope := lookup "rbac.authorization.k8s.io/v1" "ClusterRoleBinding" "" (printf "%s-orbit-workloads-scope" .Release.Name) -}}
+{{- if and $oldRole (not $scope) -}}
+{{- fail (printf "This release watches only namespace %s (the pre-0011 default). The chart default is now every non-system namespace, read through a get/list/watch ClusterRole. Choose explicitly: --set namespace.watch=%s keeps today's scope; --set watch.mode=all widens it (ADR 0011)." .Release.Namespace .Release.Namespace) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The orbit-workloads read rules, shared by the namespaced Role (legacy, list) and the scope ClusterRole
+(all, selector). Get/list/watch only; no secrets, configmaps or wildcards (ADR 0011 D10). Render with nindent.
+*/}}
+{{- define "orbital.workloadsRules" -}}
+- apiGroups: [""]
+  resources: ["pods", "events"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["pods/log"]
+  verbs: ["get"]
+- apiGroups: ["apps"]
+  resources: ["deployments"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["rolebindings"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["networking.k8s.io"]
+  resources: ["networkpolicies"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["services"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["roles"]
+  verbs: ["get", "list", "watch"]
+{{- end -}}
+
+{{/* Namespaced Role/RoleBinding bodies. Call with (dict "root" $ "ns" "<namespace>"); no trailing newline. */}}
+{{- define "orbital.workloadsRole" -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: orbit-workloads
+  namespace: {{ .ns }}
+  labels: {{- include "orbital.labels" .root | nindent 4 }}
+rules:
+{{- include "orbital.workloadsRules" .root | nindent 2 }}
+{{- end -}}
+
+{{- define "orbital.workloadsRoleBinding" -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: orbit-workloads
+  namespace: {{ .ns }}
+  labels: {{- include "orbital.labels" .root | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: orbit-workloads
+subjects:
+  - kind: ServiceAccount
+    name: orbit-workloads
+    namespace: {{ .root.Release.Namespace }}
+{{- end -}}
+
+{{- define "orbital.remediationRole" -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: orbital-remediation
+  namespace: {{ .ns }}
+  labels: {{- include "orbital.labels" .root | nindent 4 }}
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["get", "delete"]
+    {{- with (dig "rbac" "resourceNames" (list) .root.Values.remediation) }}
+    resourceNames: {{ toJson . }}
+    {{- end }}
+{{- end -}}
+
+{{- define "orbital.remediationRoleBinding" -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: orbital-remediation
+  namespace: {{ .ns }}
+  labels: {{- include "orbital.labels" .root | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: orbital-remediation
+subjects:
+  - kind: ServiceAccount
+    name: orbital-remediation
+    namespace: {{ .root.Release.Namespace }}
+{{- end -}}
+
 {{- define "orbital.labels" -}}
 app.kubernetes.io/name: orbital
 app.kubernetes.io/instance: {{ .Release.Name }}

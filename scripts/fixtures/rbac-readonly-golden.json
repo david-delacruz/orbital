@@ -32,8 +32,8 @@
     ]
   },
   {
-    "kind": "Role",
-    "name": "orbit-workloads",
+    "kind": "ClusterRole",
+    "name": "orbital-orbit-workloads-scope",
     "rules": [
       {
         "apiGroups": [
@@ -118,6 +118,19 @@
         ],
         "resources": [
           "roles"
+        ],
+        "verbs": [
+          "get",
+          "list",
+          "watch"
+        ]
+      },
+      {
+        "apiGroups": [
+          ""
+        ],
+        "resources": [
+          "namespaces"
         ],
         "verbs": [
           "get",

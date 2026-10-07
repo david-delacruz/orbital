@@ -158,6 +158,36 @@
         }
       }
     },
+    "watch": {
+      "type": "object",
+      "description": "What Orbital watches (ADR 0011). Nothing set = every non-system namespace.",
+      "properties": {
+        "mode": { "enum": ["", "all", "list", "selector"] },
+        "namespaces": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" }
+        },
+        "namespaceSelector": {
+          "type": "object",
+          "description": "matchLabels only; keys and values must satisfy the orchestrator's ORBITAL_WATCH_SELECTOR parser.",
+          "propertyNames": { "pattern": "^[A-Za-z0-9._/-]+$" },
+          "additionalProperties": { "type": "string", "pattern": "^[A-Za-z0-9._-]*$" }
+        },
+        "exclude": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" }
+        },
+        "includeSystemNamespaces": { "type": "boolean" },
+        "includeReleaseNamespace": { "type": "boolean" }
+      }
+    },
+    "orchestrator": {
+      "type": "object",
+      "properties": {
+        "maxNamespacesPerRun": { "type": "integer", "minimum": 0 },
+        "dailyCapMinTicks": { "type": "integer", "minimum": 1 }
+      }
+    },
     "remediation": {
       "type": "object",
       "properties": {

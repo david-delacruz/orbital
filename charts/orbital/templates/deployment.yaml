@@ -56,7 +56,13 @@ spec:
           securityContext: {{- include "orbital.containerSecurityContext" . | nindent 12 }}
           command: ["node", "packages/orchestrator/dist/main.js"]
           env:
+            {{- if eq (include "orbital.watchMode" .) "legacy" }}
             - { name: ORBITAL_WATCH_NAMESPACE, value: "{{ include "orbital.watchNamespace" . }}" }
+            {{- else }}
+            {{- include "orbital.watchEnv" . | nindent 12 }}
+            - { name: ORBITAL_MAX_NAMESPACES_PER_RUN, value: "{{ dig "maxNamespacesPerRun" 10 .Values.orchestrator }}" }
+            - { name: ORBITAL_DAILY_CAP_MIN_TICKS, value: "{{ dig "dailyCapMinTicks" 4 .Values.orchestrator }}" }
+            {{- end }}
             {{- if .Values.models.local.baseUrl }}
             - { name: ORBITAL_MODEL_LOCAL_BASE_URL, value: "{{ required "models.local.baseUrl is required" .Values.models.local.baseUrl }}" }
             - { name: ORBITAL_MODEL_LOCAL_MODEL, value: "{{ .Values.models.local.model }}" }
@@ -140,8 +146,13 @@ spec:
           command: ["node", "packages/server/dist/main.js"]
           env:
             - { name: PORT, value: "{{ .Values.server.port }}" }
+            {{- if eq (include "orbital.watchMode" .) "legacy" }}
             # Namespace the read-only cluster reader (resources view, verdict re-check) may read.
             - { name: ORBITAL_WATCH_NAMESPACE, value: "{{ include "orbital.watchNamespace" . }}" }
+            {{- else }}
+            # What the read-only cluster reader (resources view, verdict re-check) may read (ADR 0011).
+            {{- include "orbital.watchEnv" . | nindent 12 }}
+            {{- end }}
             - { name: ORBITAL_AUDIT_LOG_PATH, value: "/data/evidence.jsonl" }
             - { name: ORBITAL_UI_DIST_PATH, value: "/repo/packages/ui/dist" }
             # REM-FIX CRITICAL (post-close holistic recheck, finding 2): server needs the same

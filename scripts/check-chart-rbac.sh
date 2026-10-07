@@ -34,6 +34,13 @@ out=$(rbac -f "$BASE_VALUES")
 [ "$out" = "$(yq -p=json -o=json -I=0 '.' "$GOLDEN")" ] || fail "A1 rendered RBAC set differs from $GOLDEN"
 echo "ok: A1 default-readonly"
 
+# A1b legacy-readonly: namespace.watch keeps the pre-0011 RBAC set (one namespaced Role plus the cluster RBAC-object reads)
+GOLDEN_LEGACY=scripts/fixtures/rbac-readonly-golden-legacy.json
+out=$(rbac -f "$BASE_VALUES" --set namespace.watch=orbital)
+[ "$(verbs "$out")" = '["get","list","watch"]' ] || fail "A1b legacy verbs are $(verbs "$out")"
+[ "$out" = "$(yq -p=json -o=json -I=0 '.' "$GOLDEN_LEGACY")" ] || fail "A1b rendered legacy RBAC set differs from $GOLDEN_LEGACY"
+echo "ok: A1b legacy-readonly"
+
 # A2 default-no-remediation-objects
 full=$(render -f "$BASE_VALUES")
 for needle in 'name: remediation-executor' 'name: orbital-remediation' 'orbital-remediation-cluster' \
@@ -52,8 +59,8 @@ out=$(rbac --set models.byo.provider=anthropic --set models.byo.existingSecret=k
 [ "$(non_read_verbs "$out")" = '[]' ] || fail "A3 saas line has non-read verbs: $(non_read_verbs "$out")"
 echo "ok: A3 every-fixture-readonly"
 
-# A4 enabled-scoped
-out=$(rbac -f "$BASE_VALUES" --set remediation.enabled=true)
+# A4 enabled-scoped (legacy scope: the namespaced remediation Role exists only for namespace.watch and watch.namespaces)
+out=$(rbac -f "$BASE_VALUES" --set namespace.watch=orbital --set remediation.enabled=true)
 names=$(yq -p=json -o=json -I=0 '[.[] | select(.rules[].verbs[] == "delete") | .name] | unique' <<<"$out")
 [ "$names" = '["orbital-orbital-remediation-cluster","orbital-remediation"]' ] || fail "A4 delete rules live in $names"
 bad=$(yq -p=json -o=json -I=0 \
@@ -64,21 +71,21 @@ nonread=$(non_read_verbs "$out")
 echo "ok: A4 enabled-scoped"
 
 # A5 enabled-no-cluster-scope
-out=$(rbac -f "$BASE_VALUES" --set remediation.enabled=true --set remediation.rbac.clusterRoleBindings=false)
+out=$(rbac -f "$BASE_VALUES" --set namespace.watch=orbital --set remediation.enabled=true --set remediation.rbac.clusterRoleBindings=false)
 cr=$(yq -p=json -o=json -I=0 '[.[] | select(.kind == "ClusterRole") | select(.rules[].verbs[] == "delete")] | length' <<<"$out")
 [ "$cr" = "0" ] || fail "A5 a ClusterRole still contains delete"
-full=$(render -f "$BASE_VALUES" --set remediation.enabled=true --set remediation.rbac.clusterRoleBindings=false)
+full=$(render -f "$BASE_VALUES" --set namespace.watch=orbital --set remediation.enabled=true --set remediation.rbac.clusterRoleBindings=false)
 if grep -q 'name: orbital-orbital-remediation-cluster' <<<"$full"; then fail "A5 cluster-scope remediation objects still render"; fi
 grep -q 'name: orbital-remediation' <<<"$full" || fail "A5 namespaced remediation Role vanished"
 echo "ok: A5 enabled-no-cluster-scope"
 
 # A6 enabled-resource-names
-out=$(rbac -f "$BASE_VALUES" --set remediation.enabled=true --set-json 'remediation.rbac.resourceNames=["bad-binding","other"]')
+out=$(rbac -f "$BASE_VALUES" --set namespace.watch=orbital --set remediation.enabled=true --set-json 'remediation.rbac.resourceNames=["bad-binding","other"]')
 total=$(yq -p=json -o=json -I=0 '[.[].rules[] | select(.verbs | contains(["delete"]))] | length' <<<"$out")
 named=$(yq -p=json -o=json -I=0 '[.[].rules[] | select(.verbs | contains(["delete"])) | select((.resourceNames | join(",")) == "bad-binding,other")] | length' <<<"$out")
 [ "$total" = "2" ] || fail "A6 expected 2 delete rules, got $total"
 [ "$named" = "2" ] || fail "A6 expected both delete rules to carry resourceNames, got $named"
-out=$(rbac -f "$BASE_VALUES" --set remediation.enabled=true)
+out=$(rbac -f "$BASE_VALUES" --set namespace.watch=orbital --set remediation.enabled=true)
 none=$(yq -p=json -o=json -I=0 '[.[].rules[] | select(.resourceNames != null)] | length' <<<"$out")
 [ "$none" = "0" ] || fail "A6/E16 empty resourceNames must render no resourceNames key"
 echo "ok: A6 enabled-resource-names"
@@ -103,5 +110,21 @@ for bad in '*' '' 'a/b' 'a%b' 'a b' '.' '..'; do
   fi
 done
 echo "ok: A8 resourceNames-pattern"
+
+# A9 scope-never-widens-remediation (ADR 0011 D4): with remediation on, the all/selector scopes render no
+# namespaced remediation Role at all (deleting a RoleBinding fails closed with 403); list renders one per
+# listed namespace; the cluster-wide delete rule is the same in every scope.
+for args in "" "--set watch.namespaceSelector.t=x"; do
+  # shellcheck disable=SC2086
+  out=$(rbac -f "$BASE_VALUES" --set remediation.enabled=true $args)
+  names=$(yq -p=json -o=json -I=0 '[.[] | select(.rules[].verbs[] == "delete") | .name] | unique' <<<"$out")
+  [ "$names" = '["orbital-orbital-remediation-cluster"]' ] || fail "A9 ($args) delete rules live in $names"
+  roles=$(yq -p=json -o=json -I=0 '[.[] | select(.kind == "Role") | .name]' <<<"$out")
+  [ "$roles" = '[]' ] || fail "A9 ($args) renders namespaced Roles: $roles"
+done
+out=$(rbac -f "$BASE_VALUES" --set remediation.enabled=true --set 'watch.namespaces={a,b}')
+names=$(yq -p=json -o=json -I=0 '[.[] | select(.rules[].verbs[] == "delete") | .name] | unique' <<<"$out")
+[ "$names" = '["orbital-orbital-remediation-cluster","orbital-remediation"]' ] || fail "A9 list delete rules live in $names"
+echo "ok: A9 scope-never-widens-remediation"
 
 echo "check-chart-rbac: all assertions passed"

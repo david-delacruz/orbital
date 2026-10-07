@@ -1,5 +1,17 @@
 namespace:
-  watch: ""  # namespace the workloads orbit reads from; "" = .Release.Namespace
+  # Legacy single-namespace scope. When set, Orbital watches only this namespace, with the exact
+  # pre-0011 RBAC (one Role). Cannot be combined with watch.*. Prefer watch.namespaces: [ns].
+  watch: ""
+# What Orbital watches (docs/decisions/0011-watch-scope-and-namespace-rbac.md). Nothing set = every
+# namespace except kube-system, kube-public, kube-node-lease and this release's namespace, read with a
+# get/list/watch ClusterRole.
+watch:
+  mode: ""                 # "" (auto) | all | list | selector
+  namespaces: []           # list mode: namespaced Roles only (least privilege); each must exist
+  namespaceSelector: {}    # selector mode: matchLabels; filtering is not an RBAC boundary
+  exclude: []              # extra namespaces to skip in all/selector mode
+  includeSystemNamespaces: false
+  includeReleaseNamespace: false
 
 image:
   # Published multi-arch image. Override repository for a mirror/fork; production k3s overrides
@@ -23,6 +35,11 @@ orchestrator:
   # Skip an investigation's model call when what it just read is unchanged since its last successful
   # run, but never for longer than this many hours (so findings are refreshed). 0 = always call.
   inputGateMaxAgeHours: 6
+  # Multi-namespace scopes only (ADR 0011). At most this many namespaces per orbit per tick may make
+  # model calls; the rest wait for the next tick (least recently visited first). 0 = no limit.
+  maxNamespacesPerRun: 10
+  # Multi-namespace scopes only: one tick (all 4 orbits) may spend at most maxUsdPerDay / this.
+  dailyCapMinTicks: 4
   prometheusPort: 9090
   # Internal-only port the orchestrator container listens on for the audit-append callback
   # from remediation-executor (charts/orbital/templates/orchestrator-internal-service.yaml).

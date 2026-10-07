@@ -349,7 +349,191 @@ mustnot 'Remediation: ON' "$notes"
 notes=$(render_notes --set remediation.enabled=true)
 must 'Status panel:' "$notes"
 must 'Remediation: ON' "$notes"
+# scope line (ADR 0011): legacy keeps its text; the other modes say what is watched and with which RBAC
+notes=$(render_notes)
+must '(watching: all namespaces except kube-node-lease,kube-public,kube-system,orbital)' "$notes"
+must 'RBAC: read-only ClusterRole orbital-orbit-workloads-scope' "$notes"
+must 'For least privilege use watch.namespaces' "$notes"
+notes=$(render_notes --set 'watch.namespaces={b,a}')
+must '(watching: a,b)' "$notes"
+mustnot 'ClusterRole orbital-orbit-workloads-scope' "$notes"
+notes=$(render_notes --set watch.namespaceSelector.team=x)
+must '(watching namespaces labelled team=x)' "$notes"
+must 'RBAC: read-only ClusterRole orbital-orbit-workloads-scope' "$notes"
+notes=$(render_notes --set namespace.watch=apps)
+must 'installed in namespace orbital (watching apps).' "$notes"
+mustnot 'RBAC: read-only ClusterRole' "$notes"
+# remediation is never widened by scope: all/selector cannot delete namespaced RoleBindings
+notes=$(render_notes --set remediation.enabled=true)
+must 'cannot delete namespaced RoleBindings' "$notes"
+notes=$(render_notes --set remediation.enabled=true --set namespace.watch=apps)
+must 'can delete RoleBindings in apps' "$notes"
 echo "ok: notes-status"
+
+# --- watch scope (ADR 0011) ---
+# Helpers: whole-line counts (so "orbital-remediation-network" never matches "orbital-remediation") and yq
+# enumeration of the orbit-workloads rules (yq is already required by check-chart-rbac.sh and check 24c).
+# NB: yq's == treats a "*" on the right as a glob (matches anything), so wildcards are matched with test().
+xcount() { grep -cx -- "$1" <<<"$2" || true; }
+orbit_rules() {
+  yq ea -o=json -I=0 \
+    '[select(.kind == "Role" or .kind == "ClusterRole") | select(.metadata.name | test("orbit-workloads")) | .rules[]]' <<<"$1"
+}
+# PP1 / DD12: every rendered rule of every orbit-workloads Role/ClusterRole is read-only and names no
+# secrets, configmaps or wildcard.
+assert_orbit_rbac_readonly() {
+  local rules bad forbidden
+  rules=$(orbit_rules "$1")
+  [ "$rules" != "[]" ] || { echo "FAIL $2: no orbit-workloads rules rendered"; exit 1; }
+  bad=$(yq -p=json -o=json -I=0 '[.[].verbs[] | select(. != "get") | select(. != "list") | select(. != "watch")] | length' <<<"$rules")
+  eqn "$bad" 0 "$2-verbs"
+  forbidden=$(yq -p=json -o=json -I=0 \
+    '[.[] | (.resources[], .apiGroups[]) | select(. | test("^([*]|configmaps|secrets.*)$"))] | length' <<<"$rules")
+  eqn "$forbidden" 0 "$2-resources"
+}
+role_namespaces() {
+  yq ea -o=json -I=0 '[select(.kind == "Role" and .metadata.name == "'"$2"'") | .metadata.namespace] | sort' <<<"$1"
+}
+delete_clusterroles() {
+  yq ea -o=json -I=0 '[select(.kind == "ClusterRole") | select(.rules[].verbs[] == "delete") | .metadata.name] | unique' <<<"$1"
+}
+
+# scope-default-all: nothing configured = every non-system namespace through a read-only ClusterRole
+out=$(render)
+must 'kind: ClusterRole' "$out"; must 'name: orbital-orbit-workloads-scope' "$out"
+eqn "$(count '{ name: ORBITAL_WATCH_MODE, value: "all" }' "$out")" 2 scope-default-mode-env
+must '{ name: ORBITAL_WATCH_EXCLUDE, value: "kube-node-lease,kube-public,kube-system,orbital" }' "$out"
+eqn "$(count '{ name: ORBITAL_MAX_NAMESPACES_PER_RUN, value: "10" }' "$out")" 1 scope-default-max-namespaces
+eqn "$(count '{ name: ORBITAL_DAILY_CAP_MIN_TICKS, value: "4" }' "$out")" 1 scope-default-daily-cap-min-ticks
+mustnot 'ORBITAL_WATCH_NAMESPACE,' "$out"
+# SA only: no namespaced Role/RoleBinding for orbit-workloads and, with remediation off, no remediation objects
+eqn "$(xcount '  name: orbit-workloads' "$out")" 1 scope-default-only-sa
+eqn "$(xcount '  name: orbital-remediation' "$out")" 0 scope-default-no-remediation-objects
+must 'resources: ["namespaces"]' "$out"
+echo "ok: scope-default-all"
+
+# scope-list: dedup (3 inputs -> 2 namespaces); per namespace Role + RoleBinding + roleRef = 3 lines, plus the SA
+out=$(render --set watch.mode=list --set 'watch.namespaces={team-b,team-a,team-a}')
+eqn "$(xcount '  name: orbit-workloads' "$out")" 7 scope-list-object-count
+eqn "$(role_namespaces "$out" orbit-workloads)" '["team-a","team-b"]' scope-list-role-namespaces
+mustnot 'orbital-orbit-workloads-scope' "$out"; mustnot 'resources: ["namespaces"]' "$out"
+eqn "$(count '{ name: ORBITAL_WATCH_MODE, value: "list" }' "$out")" 2 scope-list-mode-env
+eqn "$(count '{ name: ORBITAL_WATCH_NAMESPACES, value: "team-a,team-b" }' "$out")" 2 scope-list-namespaces-env
+mustnot 'ORBITAL_WATCH_EXCLUDE' "$out"
+# the same list without an explicit mode resolves to list
+out=$(render --set 'watch.namespaces={team-a}')
+must '{ name: ORBITAL_WATCH_MODE, value: "list" }' "$out"
+echo "ok: scope-list"
+
+# scope-selector
+out=$(render --set watch.namespaceSelector.team=payments --set watch.namespaceSelector.tier=web)
+eqn "$(count '{ name: ORBITAL_WATCH_MODE, value: "selector" }' "$out")" 2 scope-selector-mode-env
+eqn "$(count '{ name: ORBITAL_WATCH_SELECTOR, value: "team=payments,tier=web" }' "$out")" 2 scope-selector-selector-env
+must 'name: orbital-orbit-workloads-scope' "$out"
+echo "ok: scope-selector"
+
+# scope-legacy: namespace.watch alone, the exact pre-0011 shape
+out=$(render --set namespace.watch=apps)
+eqn "$(count '{ name: ORBITAL_WATCH_NAMESPACE, value: "apps" }' "$out")" 2 scope-legacy-env
+mustnot 'ORBITAL_WATCH_MODE' "$out"; mustnot 'ORBITAL_MAX_NAMESPACES_PER_RUN' "$out"
+mustnot 'orbital-orbit-workloads-scope' "$out"
+eqn "$(xcount '  name: orbit-workloads' "$out")" 4 scope-legacy-object-count
+eqn "$(role_namespaces "$out" orbit-workloads)" '["apps"]' scope-legacy-role-namespace
+echo "ok: scope-legacy"
+
+# scope-exclude-adjustments
+out=$(render --set watch.includeSystemNamespaces=true)
+must '{ name: ORBITAL_WATCH_EXCLUDE, value: "orbital" }' "$out"
+out=$(render --set watch.includeReleaseNamespace=true --set 'watch.exclude={zeta,alpha,alpha}')
+must '{ name: ORBITAL_WATCH_EXCLUDE, value: "alpha,kube-node-lease,kube-public,kube-system,zeta" }' "$out"
+out=$(render --set watch.includeSystemNamespaces=true --set watch.includeReleaseNamespace=true)
+must '{ name: ORBITAL_WATCH_EXCLUDE, value: "" }' "$out"
+echo "ok: scope-exclude-adjustments"
+
+# scope-conflict-fails: legacy namespace.watch cannot be combined with watch.*
+for extra in "--set watch.namespaces={a}" "--set watch.namespaceSelector.t=x" "--set watch.mode=all" "--set watch.includeSystemNamespaces=true" "--set watch.exclude={a}"; do
+  # shellcheck disable=SC2086
+  if err=$(render --set namespace.watch=apps $extra 2>&1); then echo "FAIL: namespace.watch + $extra was accepted"; exit 1; fi
+  must 'namespace.watch' "$err"
+done
+if err=$(render --set 'watch.namespaces={a}' --set watch.namespaceSelector.t=x 2>&1); then echo "FAIL: namespaces + selector accepted"; exit 1; fi
+must 'watch.namespaces' "$err"; must 'watch.namespaceSelector' "$err"
+echo "ok: scope-conflict-fails"
+
+# scope-explicit-mode-mismatch-fails
+if err=$(render --set watch.mode=list 2>&1); then echo "FAIL: mode=list without namespaces accepted"; exit 1; fi
+must 'watch.namespaces' "$err"
+if err=$(render --set watch.mode=selector 2>&1); then echo "FAIL: mode=selector without a selector accepted"; exit 1; fi
+must 'watch.namespaceSelector' "$err"
+if err=$(render --set watch.mode=all --set 'watch.namespaces={a}' 2>&1); then echo "FAIL: mode=all with namespaces accepted"; exit 1; fi
+must 'watch.mode=all' "$err"
+if err=$(render --set watch.mode=list --set watch.namespaceSelector.t=x --set 'watch.namespaces={a}' 2>&1); then echo "FAIL: mode=list with a selector accepted"; exit 1; fi
+if err=$(render --set watch.mode=bogus 2>&1); then echo "FAIL: mode=bogus accepted"; exit 1; fi
+must 'mode' "$err"
+if err=$(render --set 'watch.namespaces={Bad_Name}' 2>&1); then echo "FAIL: invalid namespace name accepted"; exit 1; fi
+if err=$(render --set namespace.watch=Not_A_Label 2>&1); then echo "FAIL: invalid namespace.watch accepted"; exit 1; fi
+# selector pairs must satisfy the orchestrator's parser (ORBITAL_WATCH_SELECTOR), so a bad one fails at render time
+if err=$(render --set-string 'watch.namespaceSelector.team=a b' 2>&1); then echo "FAIL: selector value with a space accepted"; exit 1; fi
+if err=$(render --set-string 'watch.namespaceSelector.team=a"b' 2>&1); then echo "FAIL: selector value with a quote accepted"; exit 1; fi
+if err=$(render --set-string 'watch.namespaceSelector.te st=a' 2>&1); then echo "FAIL: selector key with a space accepted"; exit 1; fi
+render --set-string 'watch.namespaceSelector.example\.com/team=pay-ments_1.x' >/dev/null
+echo "ok: scope-explicit-mode-mismatch-fails"
+
+# scope-rbac-readonly (PP1): read-only, no secrets/configmaps/wildcard in every mode
+i=0
+for args in "" "--set watch.namespaces={a,b}" "--set watch.namespaceSelector.t=x" "--set namespace.watch=apps" \
+            "--set watch.includeSystemNamespaces=true" "--set watch.mode=all"; do
+  i=$((i + 1))
+  # shellcheck disable=SC2086
+  assert_orbit_rbac_readonly "$(render $args)" "scope-rbac-readonly-$i"
+done
+echo "ok: scope-rbac-readonly"
+
+# scope-remediation-not-widened (DD4). Remediation is opt-in (ADR 0010): the default render has no remediation RBAC at all.
+out=$(render)
+eqn "$(role_namespaces "$out" orbital-remediation)" '[]' scope-remediation-default-no-role
+eqn "$(delete_clusterroles "$out")" '[]' scope-remediation-default-no-delete
+out=$(render --set remediation.enabled=true)
+eqn "$(role_namespaces "$out" orbital-remediation)" '[]' scope-remediation-all-no-role
+eqn "$(delete_clusterroles "$out")" '["orbital-orbital-remediation-cluster"]' scope-remediation-all-only-cluster-delete
+eqn "$(xcount '  name: orbital-remediation' "$out")" 1 scope-remediation-all-sa-only
+out=$(render --set watch.namespaceSelector.t=x --set remediation.enabled=true)
+eqn "$(role_namespaces "$out" orbital-remediation)" '[]' scope-remediation-selector-no-role
+out=$(render --set 'watch.namespaces={b,a}' --set remediation.enabled=true)
+eqn "$(role_namespaces "$out" orbital-remediation)" '["a","b"]' scope-remediation-list-roles
+eqn "$(xcount '  name: orbital-remediation' "$out")" 7 scope-remediation-list-object-count
+eqn "$(delete_clusterroles "$out")" '["orbital-orbital-remediation-cluster"]' scope-remediation-list-cluster-unchanged
+out=$(render --set namespace.watch=apps --set remediation.enabled=true)
+eqn "$(role_namespaces "$out" orbital-remediation)" '["apps"]' scope-remediation-legacy-role
+eqn "$(xcount '  name: orbital-remediation' "$out")" 4 scope-remediation-legacy-object-count
+echo "ok: scope-remediation-not-widened"
+
+# ovh-scope-unchanged (PP2, DD2): the OVH-shape fixture with namespace.watch=apps renders byte-identically to the
+# baseline rendered from the unchanged chart (the first line of the baseline is its provenance comment).
+helm template orbital "$CHART" -n orbital -f "$OVH_V" --set namespace.watch=apps > "$TMPDIR_/ovh-scope.yaml"
+d=$(diff <(tail -n +2 scripts/fixtures/ovh-scope-baseline.yaml) "$TMPDIR_/ovh-scope.yaml" || true)
+[ -z "$d" ] || { echo "FAIL: ovh-scope-unchanged: render differs from scripts/fixtures/ovh-scope-baseline.yaml:"; echo "$d"; exit 1; }
+echo "ok: ovh-scope-unchanged"
+
+# real-values-ovh-scope-diff (read-only reference): the real values-ovh.yaml rendered read-only WITH
+# --set remediation.enabled=true (the real file may not carry the opt-in yet) must be byte-identical to the
+# base ref's render with the same flags.
+SCOPE_BASE_REF=${SCOPE_BASE_REF:-9b503b1}
+if [ -f "$REAL_OVH" ] && git cat-file -e "$SCOPE_BASE_REF" 2>/dev/null; then
+  rm -rf "$TMPDIR_/scope-base"; mkdir -p "$TMPDIR_/scope-base"
+  git archive "$SCOPE_BASE_REF" charts/orbital | tar -x -C "$TMPDIR_/scope-base"
+  helm template orbital "$TMPDIR_/scope-base/charts/orbital" -n orbital -f "$REAL_OVH" --set remediation.enabled=true > "$TMPDIR_/real-scope-base.yaml"
+  helm template orbital "$CHART" -n orbital -f "$REAL_OVH" --set remediation.enabled=true > "$TMPDIR_/real-scope-new.yaml"
+  d=$(diff "$TMPDIR_/real-scope-base.yaml" "$TMPDIR_/real-scope-new.yaml" || true)
+  [ -z "$d" ] || { echo "FAIL: real-values-ovh-scope-diff: render differs from $SCOPE_BASE_REF:"; echo "$d"; exit 1; }
+  echo "ok: real-values-ovh-scope-diff"
+else
+  echo "skip: real-values-ovh-scope-diff ($REAL_OVH or $SCOPE_BASE_REF not available)"
+fi
+
+# scope-upgrade-guard-offline-noop: lookup is empty offline, so the upgrade guard (DD3) must not fire
+render --is-upgrade >/dev/null
+echo "ok: scope-upgrade-guard-offline-noop"
 
 # --- distribution: image defaults, digest, pull secrets, non-root (distribution plan PP3) ---
 APPV=$(helm show chart "$CHART" | awk '/^appVersion:/{gsub(/"/,"",$2);print $2}')

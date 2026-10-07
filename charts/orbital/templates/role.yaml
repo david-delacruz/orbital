@@ -1,28 +1,12 @@
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: orbit-workloads
-  namespace: {{ include "orbital.watchNamespace" . }}
-  labels: {{- include "orbital.labels" . | nindent 4 }}
-rules:
-  - apiGroups: [""]
-    resources: ["pods", "events"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: [""]
-    resources: ["pods/log"]
-    verbs: ["get"]
-  - apiGroups: ["apps"]
-    resources: ["deployments"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["rbac.authorization.k8s.io"]
-    resources: ["rolebindings"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["networking.k8s.io"]
-    resources: ["networkpolicies"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: [""]
-    resources: ["services"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["rbac.authorization.k8s.io"]
-    resources: ["roles"]
-    verbs: ["get", "list", "watch"]
+{{- /* Namespaced read Role: legacy (namespace.watch) and list modes. all/selector use clusterrole-scope.yaml (ADR 0011). */ -}}
+{{- $mode := include "orbital.watchMode" . -}}
+{{- if eq $mode "legacy" -}}
+{{- include "orbital.workloadsRole" (dict "root" . "ns" (include "orbital.watchNamespace" .)) }}
+{{- else if eq $mode "list" -}}
+{{- range $i, $ns := (include "orbital.watchNamespacesCSV" . | splitList ",") -}}
+{{- if $i }}
+---
+{{ end -}}
+{{- include "orbital.workloadsRole" (dict "root" $ "ns" $ns) }}
+{{- end -}}
+{{- end }}

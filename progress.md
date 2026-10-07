@@ -12,6 +12,22 @@ $ git diff --quiet -- charts packages && echo P0-SCOPE-OK  -> P0-SCOPE-OK
 ```
 Deviations: baseline rendered from 9b503b1 (not 4e360c7); ADR numbers are 0011/0012 because 0010 is taken.
 
+### P3 chart: four scope shapes, read-only RBAC, upgrade guard
+
+```
+RED   $ bash scripts/check-chart-render.sh -> exit 1, FAIL: expected: name: orbital-orbit-workloads-scope (scope-default-all); later RED: selector charset (value with a space accepted), NOTES scope line
+GREEN $ bash scripts/check-chart-render.sh -> exit 0, last line: check-chart-render: all assertions passed
+      new ok: scope-default-all, scope-list, scope-selector, scope-legacy, scope-exclude-adjustments, scope-conflict-fails, scope-explicit-mode-mismatch-fails,
+      scope-rbac-readonly (PP1, 6 modes), scope-remediation-not-widened, ovh-scope-unchanged (0 differing bytes vs 9b503b1), real-values-ovh-scope-diff (real file + --set remediation.enabled=true, identical to 9b503b1), scope-upgrade-guard-offline-noop
+$ helm lint charts/orbital -f scripts/fixtures/chart-check-values.yaml -> 1 chart(s) linted, 0 chart(s) failed
+$ bash scripts/check-chart-rbac.sh -> exit 0 (A1 default golden regenerated, A1b legacy golden = old default, A4-A6 pinned to namespace.watch, new A9)
+$ bash scripts/check-chart-package.sh / check-release-version.sh / check-release-version.test.sh / check-workflow-safety.sh -> exit 0
+$ kubeconform -strict on default, list+remediation, selector, legacy+remediation renders -> 10/23/10/19 valid, 0 invalid
+$ scratch kind lane orbital-scope-check (not committed): G1 guard fires from a 9b503b1 install and names both fixes; G2 legacy keeps scope; G2b guard re-fires; G3 widen; K1 can-i matrix (secrets no, configmaps no, delete no); DD4 remediation not widened (all: no namespaced delete, list: only listed ns); K4 list; K5 selector; K6 legacy -> exit 0
+$ bash scripts/check-saas-kind.sh -> exit 0 ; check-firstrun-kind.sh -> exit 0 ; check-remediation-toggle-kind.sh -> exit 0 (context kind-thaamiru-local and ~/.kube/config sha256 unchanged each time)
+```
+Deviations: legacy render proved against 9b503b1 (remediation on, chart 0.3.0), plan counts re-measured (remediation objects only exist when enabled); RBAC assertions use yq (macOS awk cannot split on a regex RS), and yq's == treats * as a glob so wildcards are matched with test().
+
 ### P2 orchestrator multi-namespace fan-out
 
 ```

@@ -1,4 +1,8 @@
-Orbital {{ .Chart.AppVersion }} installed in namespace {{ .Release.Namespace }} (watching {{ include "orbital.watchNamespace" . }}).
+{{- $watchMode := include "orbital.watchMode" . -}}
+Orbital {{ .Chart.AppVersion }} installed in namespace {{ .Release.Namespace }} {{ if eq $watchMode "legacy" }}(watching {{ include "orbital.watchNamespace" . }}){{ else if eq $watchMode "list" }}(watching: {{ include "orbital.watchNamespacesCSV" . }}){{ else if eq $watchMode "selector" }}(watching namespaces labelled {{ include "orbital.watchSelectorCSV" . }}){{ else }}(watching: all namespaces except {{ include "orbital.watchExcludeCSV" . }}){{ end }}.
+{{- if or (eq $watchMode "all") (eq $watchMode "selector") }}
+RBAC: read-only ClusterRole {{ .Release.Name }}-orbit-workloads-scope (pods, pods/log, events, services, deployments, roles, rolebindings, networkpolicies, namespaces; no secrets). For least privilege use watch.namespaces.
+{{- end }}
 
 Open the control room:
   kubectl -n {{ .Release.Namespace }} port-forward svc/orbital-server 8080:80
@@ -74,7 +78,7 @@ Model API keys: leave models.<tier>.apiKey empty on upgrade to keep the stored k
 models.<tier>.existingSecret. A first install with no key stores "stub".
 {{- if .Values.remediation.enabled }}
 
-Remediation: ON. remediation-executor can delete RoleBindings in {{ include "orbital.watchNamespace" . }}{{ if (dig "rbac" "clusterRoleBindings" true .Values.remediation) }} and ClusterRoleBindings cluster-wide{{ end }} after a human approves a verdict. See docs/decisions/0010-remediation-opt-in-and-first-run-status.md.
+Remediation: ON. remediation-executor {{ if eq $watchMode "legacy" }}can delete RoleBindings in {{ include "orbital.watchNamespace" . }}{{ if (dig "rbac" "clusterRoleBindings" true .Values.remediation) }} and ClusterRoleBindings cluster-wide{{ end }}{{ else if eq $watchMode "list" }}can delete RoleBindings in {{ include "orbital.watchNamespacesCSV" . }}{{ if (dig "rbac" "clusterRoleBindings" true .Values.remediation) }} and ClusterRoleBindings cluster-wide{{ end }}{{ else }}cannot delete namespaced RoleBindings in this watch scope (ADR 0011){{ if (dig "rbac" "clusterRoleBindings" true .Values.remediation) }}, but can delete ClusterRoleBindings cluster-wide{{ end }}{{ end }} after a human approves a verdict. See docs/decisions/0010-remediation-opt-in-and-first-run-status.md.
 {{- else }}
 
 Remediation: off (read-only install). No workload in this release can create, change or delete cluster objects; verdicts list proposed manifests as text.
