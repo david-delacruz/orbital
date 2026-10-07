@@ -21,6 +21,8 @@
 set -euo pipefail
 set +x
 cd "$(dirname "$0")/.."
+# shellcheck source=lib/verified-download.sh
+. scripts/lib/verified-download.sh
 
 # bash 3.2 runs the EXIT trap with the failing command's redirection still active (`k ... >/dev/null`
 # would swallow the cleanup report), so keep the real stdout/stderr on fds 3/4 for the trap.
@@ -34,12 +36,18 @@ CTX=kind-$NAME
 NS=orbital
 STUB_URL="http://anthropic-stub.$NS.svc.cluster.local:8080"
 TAG=scope-check
-CALICO_VERSION=${CALICO_VERSION:-v3.29.3}
+# Calico is applied from an exact upstream commit (v3.29.3 = projectcalico/calico b5d7d74c, resolved with git ls-remote)
+# and only when the downloaded manifest matches this sha256; a mismatch aborts before anything is applied. To move to
+# another release, change all three together.
+CALICO_VERSION=v3.29.3
+CALICO_COMMIT=b5d7d74c111d943251b61827ea88d9e5518f823b
+CALICO_SHA256=9a575859428b822a224dedafc4238555b6b0f910f2abf12983f20f871860914e
 OLD_REF=${OLD_CHART_REF:-9b503b1}
 FAKE=""
 ENFORCEMENT_SKIPPED=0
 CTX_CHANGED=0
 CFG=""
+CALICO_FILE=""
 OLD=""
 
 if [ "$CNI" = "cilium" ] && ! command -v cilium >/dev/null 2>&1; then
@@ -106,6 +114,7 @@ cleanup() {
   kind delete cluster --name "$NAME" --kubeconfig "$KC" >/dev/null 2>&1
   rm -f "$KC"
   if [ -n "$CFG" ]; then rm -f "$CFG"; fi
+  if [ -n "$CALICO_FILE" ]; then rm -f "$CALICO_FILE"; fi
   if [ -n "$OLD" ]; then rm -rf "$OLD"; fi
   docker rmi "orbital-orchestrator-server:$TAG" "orbital-evals-stub:$TAG" >/dev/null 2>&1
   after=$(kubectl config current-context 2>/dev/null)
@@ -141,12 +150,12 @@ else
   fi
   kind create cluster --name "$NAME" --kubeconfig "$KC" --config "$CFG"
   if [ "$CNI" = "calico" ]; then
-    # CP-CALICO-VERSION: if this pinned version 404s, set CALICO_VERSION to the newest v3.x.y and record it.
-    CALICO_URL="https://raw.githubusercontent.com/projectcalico/calico/$CALICO_VERSION/manifests/calico.yaml"
-    curl -fsI "$CALICO_URL" >/dev/null
-    kc apply -f "$CALICO_URL" >/dev/null
+    CALICO_URL="https://raw.githubusercontent.com/projectcalico/calico/$CALICO_COMMIT/manifests/calico.yaml"
+    CALICO_FILE=$(mktemp)
+    fetch_verified "$CALICO_URL" "$CALICO_SHA256" "$CALICO_FILE"
+    kc apply -f "$CALICO_FILE" >/dev/null
     kc -n kube-system rollout status ds/calico-node --timeout=300s
-    echo "calico version: $CALICO_VERSION"
+    echo "calico version: $CALICO_VERSION (commit $CALICO_COMMIT, manifest sha256 verified)"
   else
     KUBECONFIG="$KC" cilium install --context "$CTX" --wait
   fi
