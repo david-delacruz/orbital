@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Verdict, Severity } from '@orbital/core';
-import { fetchVerdicts, fetchMeta, fetchScope, fetchHealth, type ApiServerHealth, type ClusterMeta, type WatchScopeInfo } from '../api-client.js';
+import { fetchVerdicts, fetchMeta, fetchScope, fetchHealth, type ApiServerHealth, type ClusterMeta, type ClusterSummary, type WatchScopeInfo } from '../api-client.js';
+import { ClusterSwitcher } from '../components/ClusterSwitcher.js';
+import { ALL_CLUSTERS, filterByCluster } from '../cluster-filter.js';
 import {
   ALL_NAMESPACES, OPEN_VERDICT_STATUSES, matchesNamespaceFilter, summariseByNamespace,
 } from '../namespace-summary.js';
@@ -176,10 +178,11 @@ function SeverityBadge({ severity }: { severity: Severity }) {
  *  dropped when reports were folded by text similarity (the representative's pod would read as if
  *  the whole group were about it) but kept for fingerprinted groups, where every member is about
  *  the same workload by construction. */
-function AssetChips({ group }: { group: VerdictGroup }) {
+function AssetChips({ group, clusterLabel }: { group: VerdictGroup; clusterLabel?: string }) {
   const asset = group.latest.affectedAsset;
   return (
     <span className="verdict-card__chips">
+      {clusterLabel ? <span className="verdict-card__chip verdict-card__chip--cluster mono">{clusterLabel}</span> : null}
       <span className="verdict-card__chip mono">{group.orbit}</span>
       {asset.namespace ? <span className="verdict-card__chip mono">ns/{asset.namespace}</span> : null}
       {asset.pod && (group.count === 1 || group.fingerprinted) ? <span className="verdict-card__chip mono">{asset.pod}</span> : null}
@@ -249,9 +252,16 @@ function ReportList({ group, onSelect }: { group: VerdictGroup; onSelect: (id: s
 export function OrbitalView({
   onSelectVerdict,
   onNavigate,
+  clusters = [],
+  selection = ALL_CLUSTERS,
+  onSelectCluster,
 }: {
   onSelectVerdict: (id: string) => void;
   onNavigate?: (view: View) => void;
+  /** Every cluster the server lists. With one (or none) the screen is exactly the single-cluster one. */
+  clusters?: ClusterSummary[];
+  selection?: string;
+  onSelectCluster?: (selection: string) => void;
 }) {
   const [verdicts, setVerdicts] = useState<Verdict[]>([]);
   const [orbitStatuses, setOrbitStatuses] = useState<Record<string, OrbitStatus>>(INITIAL_ORBIT_STATUSES);
@@ -410,9 +420,16 @@ export function OrbitalView({
 
   // The namespace filter and summary only exist when the watch scope has several namespaces.
   const multiNamespace = (scope?.namespaces.length ?? 0) > 1;
-  const nsRows = multiNamespace ? summariseByNamespace(verdicts, scope!.namespaces) : [];
-  const allOpenCount = verdicts.filter((v) => OPEN_VERDICT_STATUSES.has(v.status)).length;
-  const openVerdicts = verdicts.filter(
+  // The switcher only exists with several clusters; the orbit rings stay aggregated (the server computes them from
+  // the local cluster's records), the verdict list and namespace rows follow the selection.
+  const multiCluster = clusters.length > 1;
+  const clusterNames = new Map(clusters.map((c) => [c.id, c.displayName]));
+  const selectedRemote = multiCluster ? clusters.find((c) => c.id === selection && c.kind === 'remote') : undefined;
+  const shownVerdicts = multiCluster ? filterByCluster(verdicts, selection) : verdicts;
+  const clusterLabelOf = (v: Verdict): string | undefined => (multiCluster ? clusterNames.get(v.cluster ?? 'local') ?? v.cluster ?? 'local' : undefined);
+  const nsRows = multiNamespace ? summariseByNamespace(filterByCluster(verdicts, 'local'), scope!.namespaces) : [];
+  const allOpenCount = shownVerdicts.filter((v) => OPEN_VERDICT_STATUSES.has(v.status)).length;
+  const openVerdicts = shownVerdicts.filter(
     (v) => OPEN_VERDICT_STATUSES.has(v.status) && (!multiNamespace || matchesNamespaceFilter(v, nsFilter)),
   );
   const namespaceControls = multiNamespace ? (
@@ -437,7 +454,9 @@ export function OrbitalView({
         <span className="ov-topbar__wordmark">ORBITAL</span>
         <span className="ov-topbar__version mono">v1</span>
       </div>
-      {clusterLabel ? (
+      {multiCluster ? (
+        <ClusterSwitcher clusters={clusters} selection={selection} onSelect={(next) => onSelectCluster?.(next)} />
+      ) : clusterLabel ? (
         <div className="ov-topbar__cluster mono" title="v1 watches a single cluster">
           <span className="ov-topbar__cluster-name">{meta.clusterName}</span>
           <span className="ov-topbar__cluster-meta">
@@ -449,7 +468,13 @@ export function OrbitalView({
       {renderStatusIndicator()}
       <NavTabs active="overview" onNavigate={onNavigate} />
       <div className="ov-topbar__spacer" />
-      {loadStatus === 'ready' && <ScanButton label="Scan all" />}
+      {loadStatus === 'ready' && (
+        selectedRemote ? (
+          <ScanButton key={selectedRemote.id} label={`Scan ${selectedRemote.displayName}`} cluster={selectedRemote.id} />
+        ) : (
+          <ScanButton label="Scan all" />
+        )
+      )}
       {loadStatus === 'ready' && (
         <div className="ov-topbar__counters mono">
           <span className="ov-topbar__verdict-count">{openGroups.length}</span>{' '}
@@ -879,7 +904,7 @@ export function OrbitalView({
                       <div className="verdict-card__subtitle">{expandedVerdict.title}</div>
                     ) : null}
                     <div className="verdict-card__source-row">
-                      <AssetChips group={expandedGroup} />
+                      <AssetChips group={expandedGroup} clusterLabel={clusterLabelOf(expandedGroup.latest)} />
                       <CopyIdButton id={expandedVerdict.id} />
                     </div>
                     <ReportList group={expandedGroup} onSelect={onSelectVerdict} />
@@ -953,7 +978,7 @@ export function OrbitalView({
                       </span>
                       <span className="verdict-card__title">{group.headline}</span>
                       {group.hasFamily ? <span className="verdict-card__subtitle">{group.latest.title}</span> : null}
-                      <AssetChips group={group} />
+                      <AssetChips group={group} clusterLabel={clusterLabelOf(group.latest)} />
                     </button>
                     <ReportList group={group} onSelect={onSelectVerdict} />
                   </div>

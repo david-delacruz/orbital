@@ -473,6 +473,28 @@ describe('VerdictDetail', () => {
     expect(screen.queryByLabelText('apply')).toBeNull();
   });
 
+  test('ADR 0013: a verdict from another cluster shows a Cluster row and never an Apply block, even with remediation on and an action present', async () => {
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({ remediation: { enabled: true } });
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue({ ...withRemediation, cluster: 'thaamiru' });
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} clusters={[{ id: 'thaamiru', displayName: 'Thaamiru box' } as apiClient.ClusterSummary]} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+    const asset = await screen.findByRole('region', { name: 'affected-asset' });
+    expect(within(asset).getByText('cluster')).toBeInTheDocument();
+    expect(within(asset).getByText('Thaamiru box')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'apply' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
+    expect(screen.getByText(/Remediation is only available for the cluster Orbital runs in/)).toBeInTheDocument();
+  });
+
+  test('a local verdict has no Cluster row, and still gets its Apply block when remediation is on', async () => {
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({ remediation: { enabled: true } });
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withRemediation);
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    const asset = await screen.findByRole('region', { name: 'affected-asset' });
+    expect(within(asset).queryByText('cluster')).toBeNull();
+    expect(await screen.findByRole('region', { name: 'apply' })).toBeInTheDocument();
+  });
+
   const READ_ONLY_INSTALL_NOTE =
     'Orbital is installed read-only and does not change your cluster. The suggested manifests below are text for you to review and apply yourself.';
 

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Verdict } from '@orbital/core';
 import { truncationNote } from '../components/NamespaceSummary.js';
-import { fetchInventory, fetchScope, fetchVerdicts, type Inventory, type PodInfo, type WatchScopeInfo } from '../api-client.js';
+import { fetchInventory, fetchScope, fetchVerdicts, type ClusterSummary, type Inventory, type PodInfo, type WatchScopeInfo } from '../api-client.js';
+import { ALL_CLUSTERS, filterByCluster } from '../cluster-filter.js';
 import { formatRelativeTime } from '../format-relative-time.js';
 import { indexResourceIssues, resourceKey } from '../resource-issues.js';
 import { severityRank, type VerdictGroup } from '../verdict-groups.js';
@@ -90,10 +91,18 @@ function summariseJobs(pods: PodInfo[]): JobSummary[] {
 export function ResourcesView({
   onSelectVerdict,
   onNavigate,
+  clusters = [],
+  selection = ALL_CLUSTERS,
 }: {
   onSelectVerdict: (id: string) => void;
   onNavigate?: (view: View) => void;
+  /** Every cluster the server lists; with one (or none) the view is the single-cluster one. */
+  clusters?: ClusterSummary[];
+  /** `*` (all) reads the local cluster; a remote id reads that cluster. */
+  selection?: string;
 }) {
+  const remote = clusters.length > 1 ? clusters.find((c) => c.id === selection && c.kind === 'remote') : undefined;
+  const remoteId = remote?.id;
   const [inventory, setInventory] = useState<Inventory | undefined>();
   const [verdicts, setVerdicts] = useState<Verdict[]>([]);
   const [load, setLoad] = useState<Load>('loading');
@@ -105,9 +114,21 @@ export function ResourcesView({
   // undefined = the server's default (the first namespace in scope).
   const [namespace, setNamespace] = useState<string | undefined>();
 
+  // A different cluster has different namespaces: start from its default one and its own snapshot.
+  useEffect(() => {
+    setNamespace(undefined);
+    setInventory(undefined);
+    setLoad('loading');
+  }, [remoteId]);
+
   const refresh = useCallback(async () => {
-    const [inv, vs, sc] = await Promise.all([fetchInventory(namespace), fetchVerdicts().catch(() => undefined), fetchScope()]);
-    if (vs) setVerdicts(vs);
+    const [inv, vs, sc] = await Promise.all([
+      remoteId ? fetchInventory(namespace, remoteId) : fetchInventory(namespace),
+      fetchVerdicts().catch(() => undefined),
+      remoteId ? fetchScope(remoteId) : fetchScope(),
+    ]);
+    // Only the viewed cluster's verdicts mark its resources (a pod of the same name elsewhere is another pod).
+    if (vs) setVerdicts(filterByCluster(vs, remoteId ?? 'local'));
     setScope(sc);
     if (inv) {
       setInventory(inv);
@@ -116,7 +137,7 @@ export function ResourcesView({
       // Keep showing the last good snapshot if we have one; only a first load becomes an error.
       setLoad((prev) => (prev === 'ready' ? 'ready' : 'error'));
     }
-  }, [namespace]);
+  }, [namespace, remoteId]);
 
   useEffect(() => {
     void refresh();
@@ -136,10 +157,10 @@ export function ResourcesView({
       <div className="ov-topbar__spacer" />
       {inventory ? (
         <span className="rv-fetched mono" title={inventory.fetchedAt}>
-          live from the cluster · {formatRelativeTime(inventory.fetchedAt)}
+          live from {clusters.length > 1 ? (remote?.displayName ?? clusters.find((c) => c.id === 'local')?.displayName ?? 'the cluster') : 'the cluster'} · {formatRelativeTime(inventory.fetchedAt)}
         </span>
       ) : null}
-      <ScanButton label="Scan all" onDone={() => void refresh()} />
+      <ScanButton key={remoteId ?? 'local'} label={remote ? `Scan ${remote.displayName}` : 'Scan all'} cluster={remoteId} onDone={() => void refresh()} />
       <button type="button" className="ov-btn" onClick={() => void refresh()}>
         Refresh
       </button>
@@ -168,11 +189,20 @@ export function ResourcesView({
   if (load === 'error' || !inventory) {
     return shell(
       <div className="rv-state" role="alert">
-        <p>Could not read the cluster.</p>
-        <p className="rv-muted">
-          The Orbital server could not reach the Kubernetes API. Findings still work; only live resources are
-          unavailable.
-        </p>
+        {remote?.message ? (
+          <>
+            <p>Could not read {remote.displayName}.</p>
+            <p className="rv-muted">{remote.message}</p>
+          </>
+        ) : (
+          <>
+            <p>Could not read the cluster.</p>
+            <p className="rv-muted">
+              The Orbital server could not reach the Kubernetes API. Findings still work; only live resources are
+              unavailable.
+            </p>
+          </>
+        )}
         <button type="button" className="ov-btn ov-btn--primary" onClick={() => void refresh()}>
           Retry
         </button>
@@ -283,7 +313,7 @@ export function ResourcesView({
           {tab === 'services' ? 'Exposed only' : tab === 'jobs' ? 'Failed only' : 'Needs attention only'}
         </label>
         {SCAN_AREA[tab] ? (
-          <ScanButton orbits={[SCAN_AREA[tab]!.orbit]} label={SCAN_AREA[tab]!.label} onDone={() => void refresh()} />
+          <ScanButton orbits={[SCAN_AREA[tab]!.orbit]} cluster={remoteId} label={SCAN_AREA[tab]!.label} onDone={() => void refresh()} />
         ) : null}
         {tab === 'pods' && completedRuns.length > 0 ? (
           <label className="rv-check">

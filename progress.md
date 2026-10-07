@@ -2,6 +2,23 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## Remote cluster support P6: the control room switches between clusters and shows their health
+
+UI only. With one cluster (or no answer from `/api/clusters`) nothing changes: no switcher, the static chip with its tooltip, no cluster badge, the pre-feature API calls byte for byte. Local commit.
+
+```
+RED   cluster-filter.spec        Cannot find module                         exit 1 -> GREEN 9 passed
+RED   api-client.spec (fetchClusters, cluster params)  3 failed             exit 1 -> GREEN 21 passed
+RED   components/ClusterSwitcher.spec  Cannot find module                   exit 1 -> GREEN 7 passed (listbox, arrow/Enter/Escape, fixed message as description)
+RED   OrbitalView.spec (cluster)     3 failed                               exit 1 -> GREEN 81 passed
+RED   ResourcesView.spec (cluster)   2 failed                               exit 1 -> GREEN 20 passed
+RED   VerdictDetail.spec (remote: Cluster row, no Apply)  1 failed          exit 1 -> GREEN 48 passed
+GREEN App.spec 3 passed ; ScanButton forwards the cluster
+GATE  build=0 (vite build included) typecheck=0 lint=0 test=0 (core 3359, orbits 59/91/80/118, ui 266, server 326, orchestrator 463, evals 46) chart checks / remote-reader-rbac / ovh-render-identical = 0 ; audit(high)=0
+```
+Deviations from the plan text: `fetchInventory(namespace?, cluster?)` keeps the namespace first so existing callers are unchanged (the plan had cluster first); the all-clusters choice is the sentinel `*` (not a valid cluster id, so a cluster named `all` cannot collide); the topbar scan button targets the selected remote cluster; the Resources view marks resources only with the viewed cluster's verdicts and, for a remote cluster, shows the server's fixed message in the error state; a remote verdict shows a fixed "only available for the cluster Orbital runs in" note and no Apply block whatever `remediation.enabled` says; the orbit rings stay the local cluster's (the server computes them from local records only). Verdict grouping by title similarity is unchanged; with all clusters selected, two similar titles from different clusters can still fold into one card when they lack fingerprints (fingerprints are cluster-scoped).
+One intermittent server test failure (`cluster.controller.spec` E22, body `{}`) appeared once in a full-workspace run and did not reproduce in 3 isolated runs, 3 full server runs and 1 more full workspace run.
+
 ## Remote cluster support P5: the chart renders remote clusters safely, zero-config render byte-identical
 
 Chart only. New optional value `clusters: []` (default render unchanged, so no version bump: `check-release-version.sh` passes at 0.4.0). Local commit.

@@ -7,7 +7,8 @@ import { orbitsInvolved, type Verdict } from '@orbital/core/verdict';
 // it from the package root (unlike a real value import) never risks pulling a Node builtin
 // into the browser bundle (see build-browser-safety.spec.ts).
 import type { ApprovalLifecycleEvent } from '@orbital/core';
-import { fetchVerdictById, fetchMeta, applyVerdict, respondToApplyApproval } from '../api-client.js';
+import { fetchVerdictById, fetchMeta, applyVerdict, respondToApplyApproval, type ClusterSummary } from '../api-client.js';
+import { isRemoteVerdict } from '../cluster-filter.js';
 import { formatRelativeTime } from '../format-relative-time.js';
 import { VerifyBlock } from '../components/VerifyBlock.js';
 import './verdict-detail.css';
@@ -63,7 +64,7 @@ function copyToClipboard(text: string): void {
     .catch((err: unknown) => console.error('failed to copy to clipboard', err));
 }
 
-export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }) {
+export function VerdictDetail({ id, onBack, clusters = [] }: { id: string; onBack: () => void; clusters?: ClusterSummary[] }) {
   const [verdict, setVerdict] = useState<Verdict | undefined>();
   const [loadStatus, setLoadStatus] = useState<LoadStatus>('loading');
 
@@ -511,7 +512,9 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
                   <p className="verdict-detail__reversibility-note">{verdict.recommendation.reversibilityNote}</p>
                 )}
                 <p className="verdict-detail__readonly-note">
-                  {!remediationEnabled
+                  {isRemoteVerdict(verdict)
+                    ? 'Remediation is only available for the cluster Orbital runs in. The suggested manifests below, if any, are text for you to review and apply on that cluster yourself.'
+                    : !remediationEnabled
                     ? verdict.recommendation.suggestedManifests.length > 0
                       ? 'Orbital is installed read-only and does not change your cluster. The suggested manifests below are text for you to review and apply yourself.'
                       : 'Orbital is installed read-only and does not change your cluster. This verdict has no suggested manifests.'
@@ -526,7 +529,7 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
               </div>
             </div>
 
-            {verdict.remediationAction && remediationEnabled && (
+            {verdict.remediationAction && remediationEnabled && !isRemoteVerdict(verdict) && (
               <section aria-label="apply" className="verdict-detail__apply">
                 <div className="verdict-detail__section-header">
                   <span className="verdict-detail__section-label">APPLY</span>
@@ -662,6 +665,12 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
           <section aria-label="affected-asset" className="verdict-detail__rail-section">
             <span className="verdict-detail__section-label">AFFECTED ASSET</span>
             <div className="verdict-detail__kv-grid">
+              {verdict.cluster && (
+                <>
+                  <span className="verdict-detail__kv-key">cluster</span>
+                  <span className="verdict-detail__kv-value">{clusters.find((c) => c.id === verdict.cluster)?.displayName ?? verdict.cluster}</span>
+                </>
+              )}
               {verdict.affectedAsset.pod && (
                 <>
                   <span className="verdict-detail__kv-key">pod</span>
@@ -786,7 +795,7 @@ export function VerdictDetail({ id, onBack }: { id: string; onBack: () => void }
         </div>
       </div>
 
-      {applyPhase === 'confirming' && verdict.remediationAction && remediationEnabled && (
+      {applyPhase === 'confirming' && verdict.remediationAction && remediationEnabled && !isRemoteVerdict(verdict) && (
         <div className="verdict-detail__modal-backdrop" role="presentation">
           <div className="verdict-detail__modal" role="dialog" aria-label="confirm apply">
             <p className="verdict-detail__modal-text">

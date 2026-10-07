@@ -1,4 +1,5 @@
-import type { Verdict } from '@orbital/core';
+import type { ClusterHealth, Verdict } from '@orbital/core';
+import { CLUSTER_HEALTH_STATES, ClusterIdSchema } from '@orbital/core/verdict';
 
 export async function fetchVerdicts(): Promise<Verdict[]> {
   const res = await fetch('/api/verdicts');
@@ -31,6 +32,51 @@ export async function fetchMeta(): Promise<ClusterMeta> {
     return meta;
   } catch {
     return {};
+  }
+}
+
+/** One cluster as the control room lists it (packages/server GET /api/clusters). `message` is a fixed sentence
+ *  chosen by the server from the state; the UI shows it as is and never builds text from cluster data. */
+export type ClusterSummary = Pick<
+  ClusterHealth,
+  'id' | 'displayName' | 'kind' | 'state' | 'namespaces' | 'message' | 'lastCheckedAt' | 'lastOkAt' | 'consecutiveFailures' | 'nextAttemptAt' | 'tokenExpiresAt'
+>;
+
+const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+
+/** The clusters to show. Never throws: a failed or malformed answer is an empty list, which the UI treats as a
+ *  single-cluster install (no switcher), and entries that are not well formed are dropped. */
+export async function fetchClusters(): Promise<ClusterSummary[]> {
+  try {
+    const res = await fetch('/api/clusters');
+    if (!res.ok) return [];
+    const body: unknown = await res.json();
+    if (!Array.isArray(body)) return [];
+    const out: ClusterSummary[] = [];
+    for (const raw of body) {
+      if (typeof raw !== 'object' || raw === null) continue;
+      const c = raw as Record<string, unknown>;
+      const id = c.id;
+      if (typeof id !== 'string' || (id !== 'local' && !ClusterIdSchema.safeParse(id).success)) continue;
+      if (typeof c.state !== 'string' || !(CLUSTER_HEALTH_STATES as readonly string[]).includes(c.state)) continue;
+      if (c.kind !== 'remote' && c.kind !== 'in-cluster') continue;
+      out.push({
+        id,
+        displayName: typeof c.displayName === 'string' && c.displayName ? c.displayName : id,
+        kind: c.kind,
+        state: c.state as ClusterSummary['state'],
+        namespaces: Array.isArray(c.namespaces) ? c.namespaces.filter((n): n is string => typeof n === 'string') : [],
+        message: str(c.message),
+        lastCheckedAt: str(c.lastCheckedAt),
+        lastOkAt: str(c.lastOkAt),
+        consecutiveFailures: typeof c.consecutiveFailures === 'number' ? c.consecutiveFailures : 0,
+        nextAttemptAt: str(c.nextAttemptAt),
+        tokenExpiresAt: str(c.tokenExpiresAt),
+      });
+    }
+    return out;
+  } catch {
+    return [];
   }
 }
 
@@ -111,9 +157,9 @@ export interface WatchScopeInfo {
 }
 
 /** Never throws; `undefined` when the server could not answer. */
-export async function fetchScope(): Promise<WatchScopeInfo | undefined> {
+export async function fetchScope(cluster?: string): Promise<WatchScopeInfo | undefined> {
   try {
-    const res = await fetch('/api/scope');
+    const res = await fetch(cluster && cluster !== 'local' ? `/api/scope?cluster=${encodeURIComponent(cluster)}` : '/api/scope');
     if (!res.ok) return undefined;
     const body = (await res.json()) as Partial<WatchScopeInfo>;
     if (typeof body.mode !== 'string' || !Array.isArray(body.namespaces)) return undefined;
@@ -127,9 +173,13 @@ export async function fetchScope(): Promise<WatchScopeInfo | undefined> {
 
 /** Resolves to the inventory of `namespace` (default: the first namespace in scope), or `undefined` when
  *  the server could not read the cluster or the namespace is outside the watch scope. */
-export async function fetchInventory(namespace?: string): Promise<Inventory | undefined> {
+export async function fetchInventory(namespace?: string, cluster?: string): Promise<Inventory | undefined> {
   try {
-    const res = await fetch(namespace ? `/api/resources?namespace=${encodeURIComponent(namespace)}` : '/api/resources');
+    const params = new URLSearchParams();
+    if (namespace) params.set('namespace', namespace);
+    if (cluster && cluster !== 'local') params.set('cluster', cluster);
+    const query = params.toString();
+    const res = await fetch(query ? `/api/resources?${query}` : '/api/resources');
     if (!res.ok) return undefined;
     return (await res.json()) as Inventory;
   } catch {
@@ -177,12 +227,12 @@ export interface ScanStatus {
 /** Starts an on-demand scan of the given orbits (all when omitted): packages/server POST /api/scan.
  *  Never throws. A refusal (one already running, cooldown, daily spend cap) comes back as a
  *  message meant for a person; a transport failure gets a generic one. */
-export async function requestScan(orbits?: string[]): Promise<{ ok: true; orbits: string[] } | { ok: false; message: string }> {
+export async function requestScan(orbits?: string[], cluster?: string): Promise<{ ok: true; orbits: string[] } | { ok: false; message: string }> {
   try {
     const res = await fetch('/api/scan', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(orbits ? { orbits } : {}),
+      body: JSON.stringify({ ...(orbits ? { orbits } : {}), ...(cluster && cluster !== 'local' ? { cluster } : {}) }),
     });
     const body = (await res.json().catch(() => ({}))) as { orbits?: string[]; message?: string };
     if (res.status === 202) return { ok: true, orbits: body.orbits ?? [] };

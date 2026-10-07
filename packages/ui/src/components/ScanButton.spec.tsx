@@ -90,4 +90,17 @@ describe('ScanButton', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(status.mock.calls.length).toBe(calls);
   });
+
+  test('a cluster prop is forwarded to the scan request; without it the call is unchanged', async () => {
+    const start = vi.spyOn(apiClient, 'requestScan').mockResolvedValue({ ok: true, orbits: [] });
+    vi.spyOn(apiClient, 'fetchScanStatus').mockResolvedValue(idle);
+    const { unmount } = render(<ScanButton label="Scan thaamiru" cluster="thaamiru" />);
+    fireEvent.click(screen.getByRole('button', { name: /scan thaamiru/i }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith(undefined, 'thaamiru'));
+    unmount();
+    start.mockClear();
+    render(<ScanButton label="Scan all" />);
+    fireEvent.click(screen.getByRole('button', { name: /scan all/i }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith(undefined));
+  });
 });

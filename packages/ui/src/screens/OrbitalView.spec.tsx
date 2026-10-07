@@ -1075,3 +1075,64 @@ describe('OrbitalView API-server banner (ADR 0012 D3)', () => {
     expect(container.querySelector('.orbital-view__setup-banner')).toBeNull();
   });
 });
+
+describe('OrbitalView across clusters (ADR 0013)', () => {
+  const base = { namespaces: [], lastCheckedAt: null, lastOkAt: null, consecutiveFailures: 0, nextAttemptAt: null, tokenExpiresAt: null };
+  const localC: apiClient.ClusterSummary = { ...base, id: 'local', displayName: 'ovh-k3s', kind: 'in-cluster', state: 'local', message: null };
+  const remoteC: apiClient.ClusterSummary = { ...base, id: 'thaamiru', displayName: 'Thaamiru box', kind: 'remote', state: 'reachable', message: null };
+  const localV = makeVerdict({ id: 'VRD-L', status: 'Open', title: 'local finding', fingerprint: 'fp-local000001' });
+  const remoteV = makeVerdict({ id: 'VRD-R', status: 'Open', title: 'remote finding', cluster: 'thaamiru', fingerprint: 'fp-remote00001' });
+
+  beforeEach(() => {
+    MockEventSource.instances = [];
+    vi.stubGlobal('EventSource', MockEventSource);
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({ clusterName: 'ovh-k3s', flavour: 'k3s', nodes: 1 });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([localV, remoteV]);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  test('E27: with one cluster the topbar keeps the static chip and its tooltip, and there is no switcher or cluster badge', async () => {
+    const { container } = render(<OrbitalView onSelectVerdict={() => {}} clusters={[localC]} selection="*" onSelectCluster={() => {}} />);
+    await waitFor(() => expect(container.querySelector('.ov-topbar__cluster-name')?.textContent).toBe('ovh-k3s'));
+    expect(container.querySelector('.ov-topbar__cluster')?.getAttribute('title')).toBe('v1 watches a single cluster');
+    expect(screen.queryByRole('button', { name: 'Cluster' })).toBeNull();
+    expect(container.querySelector('.verdict-card__chip--cluster')).toBeNull();
+  });
+
+  test('the same markup without any cluster props (the pre-feature call) renders the chip', async () => {
+    const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+    await waitFor(() => expect(container.querySelector('.ov-topbar__cluster-name')?.textContent).toBe('ovh-k3s'));
+    expect(container.querySelector('.ov-topbar__cluster')?.getAttribute('title')).toBe('v1 watches a single cluster');
+  });
+
+  test('with several clusters the chip is replaced by the switcher and each card carries its cluster badge', async () => {
+    const { container } = render(<OrbitalView onSelectVerdict={() => {}} clusters={[localC, remoteC]} selection="*" onSelectCluster={() => {}} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cluster' })).toBeDefined());
+    expect(container.querySelector('.ov-topbar__cluster')).toBeNull();
+    await waitFor(() => expect(container.textContent).toContain('remote finding'));
+    expect(container.textContent).toContain('local finding');
+    const badges = [...container.querySelectorAll('.verdict-card__chip--cluster')].map((b) => b.textContent);
+    expect(badges).toContain('Thaamiru box');
+  });
+
+  test('selecting a cluster filters the verdict list: remote only, local only', async () => {
+    const remote = render(<OrbitalView onSelectVerdict={() => {}} clusters={[localC, remoteC]} selection="thaamiru" onSelectCluster={() => {}} />);
+    await waitFor(() => expect(remote.container.textContent).toContain('remote finding'));
+    expect(remote.container.textContent).not.toContain('local finding');
+    remote.unmount();
+    const local = render(<OrbitalView onSelectVerdict={() => {}} clusters={[localC, remoteC]} selection="local" onSelectCluster={() => {}} />);
+    await waitFor(() => expect(local.container.textContent).toContain('local finding'));
+    expect(local.container.textContent).not.toContain('remote finding');
+  });
+
+  test('picking an option in the switcher reports the choice', async () => {
+    const onSelectCluster = vi.fn();
+    render(<OrbitalView onSelectVerdict={() => {}} clusters={[localC, remoteC]} selection="*" onSelectCluster={onSelectCluster} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Cluster' }));
+    fireEvent.click(screen.getByRole('option', { name: /Thaamiru box/ }));
+    expect(onSelectCluster).toHaveBeenCalledWith('thaamiru');
+  });
+});
