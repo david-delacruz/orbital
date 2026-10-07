@@ -179,13 +179,15 @@ async function handleScanRoute(
 export function createInternalAuditListener(
   store: AuditAppender,
   scan?: Pick<ScanService, 'status' | 'request'>,
+  opts: { acceptAuditEvents?: boolean } = {},
 ): Server {
   return createServer(async (req: IncomingMessage, res: ServerResponse) => {
     if (scan && req.url === '/internal/scan') {
       await handleScanRoute(scan, req, res);
       return;
     }
-    if (req.method !== 'POST' || req.url !== '/internal/audit-events') {
+    // With remediation disabled (chart remediation.enabled=false) nothing legitimate posts here.
+    if (opts.acceptAuditEvents === false || req.method !== 'POST' || req.url !== '/internal/audit-events') {
       sendInternalListenerJson(res, 404, { error: 'not_found' });
       return;
     }
@@ -229,7 +231,7 @@ async function main(): Promise<void> {
     request: (orbits) =>
       scanHolder.service?.request(orbits) ??
       { accepted: false as const, reason: 'busy' as const, message: 'Orbital is still starting up.' },
-  });
+  }, { acceptAuditEvents: process.env.ORBITAL_REMEDIATION_ENABLED === 'true' });
   internalAuditListener.listen(internalAuditPort, () => {
     console.log(`[orchestrator] internal audit-append listener on port ${internalAuditPort}`);
   });

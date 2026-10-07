@@ -152,6 +152,14 @@ describe('fetchMeta', () => {
     expect(await fetchMeta()).toEqual({ clusterName: 'c', nodes: 2 });
   });
 
+  test('passes the remediation flag through only as a strict boolean', async () => {
+    const { fetchMeta } = await import('./api-client.js');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ remediation: { enabled: true } }), { status: 200 })));
+    expect(await fetchMeta()).toEqual({ remediation: { enabled: true } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ remediation: { enabled: 'true' } }), { status: 200 })));
+    expect(await fetchMeta()).toEqual({ remediation: { enabled: false } });
+  });
+
   test('returns an empty object on HTTP error or network failure instead of throwing', async () => {
     const { fetchMeta } = await import('./api-client.js');
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('no', { status: 500 })));

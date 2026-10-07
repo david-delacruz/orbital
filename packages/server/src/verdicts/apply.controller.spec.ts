@@ -32,6 +32,7 @@ describe('ApplyController', () => {
 
   beforeEach(async () => {
     process.env.ORBITAL_REMEDIATION_BASE_URL = 'http://remediation-executor.internal';
+    process.env.ORBITAL_REMEDIATION_ENABLED = 'true';
     const moduleRef = await Test.createTestingModule({
       controllers: [ApplyController],
       providers: [{ provide: VerdictStoreService, useValue: fakeStore }],
@@ -43,6 +44,7 @@ describe('ApplyController', () => {
   afterEach(async () => {
     await app.close();
     fetchSpy?.mockRestore();
+    delete process.env.ORBITAL_REMEDIATION_ENABLED;
   });
 
   describe('POST /api/verdicts/:id/apply', () => {

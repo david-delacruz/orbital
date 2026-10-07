@@ -1,5 +1,6 @@
-import { BadRequestException, Body, Controller, NotFoundException, Param, Post, Res } from '@nestjs/common';
+import { BadRequestException, Body, Controller, NotFoundException, Param, Post, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
+import { RemediationEnabledGuard } from '../remediation/remediation-enabled.guard.js';
 import { VerdictStoreService } from '../verdict-store.service.js';
 import { formatFetchError } from '../http-error.js';
 
@@ -28,6 +29,7 @@ function remediationBaseUrl(): string {
  * real upstream status (202/400/403/404/409) to react correctly.
  */
 @Controller('api/verdicts')
+@UseGuards(RemediationEnabledGuard)
 export class ApplyController {
   constructor(private readonly store: VerdictStoreService) {}
 

@@ -58,4 +58,24 @@ describe('AppModule mutation auth (real wiring)', () => {
       delete process.env.ORBITAL_API_AUTH_TOKEN;
     }
   });
+
+  test('remediation disabled: 401 without the token (global guard first), 404 remediation_disabled with it, meta says disabled', async () => {
+    process.env.ORBITAL_API_AUTH_TOKEN = 't';
+    delete process.env.ORBITAL_REMEDIATION_ENABLED;
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const a = moduleRef.createNestApplication();
+    await a.init();
+    try {
+      const { default: request } = await import('supertest');
+      expect((await request(a.getHttpServer()).post('/api/verdicts/x/apply').send({})).status).toBe(401);
+      const authed = await request(a.getHttpServer()).post('/api/verdicts/x/apply').set('x-orbital-auth', 't').send({});
+      expect(authed.status).toBe(404);
+      expect(authed.body.error).toBe('remediation_disabled');
+      const meta = await request(a.getHttpServer()).get('/api/meta');
+      expect(meta.body.remediation).toEqual({ enabled: false });
+    } finally {
+      await a.close();
+      delete process.env.ORBITAL_API_AUTH_TOKEN;
+    }
+  });
 });

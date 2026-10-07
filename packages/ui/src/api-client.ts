@@ -10,6 +10,8 @@ export interface ClusterMeta {
   clusterName?: string;
   flavour?: string;
   nodes?: number;
+  /** Whether the remediation executor is installed; absent means unknown (treated as disabled). */
+  remediation?: { enabled: boolean };
 }
 
 /** Cluster identity for the header (packages/server GET /api/meta). Never throws: an
@@ -23,6 +25,9 @@ export async function fetchMeta(): Promise<ClusterMeta> {
     if (typeof body.clusterName === 'string' && body.clusterName) meta.clusterName = body.clusterName;
     if (typeof body.flavour === 'string' && body.flavour) meta.flavour = body.flavour;
     if (typeof body.nodes === 'number' && body.nodes > 0) meta.nodes = body.nodes;
+    if (body.remediation && typeof body.remediation === 'object') {
+      meta.remediation = { enabled: body.remediation.enabled === true };
+    }
     return meta;
   } catch {
     return {};

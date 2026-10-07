@@ -362,6 +362,23 @@ describe('createInternalAuditListener', () => {
     const body = await res.json();
     expect(body).toEqual(appendedEntry);
   });
+
+  test('acceptAuditEvents:false refuses POST /internal/audit-events with 404 not_found and never appends', async () => {
+    const append = vi.fn();
+    const server = createInternalAuditListener({ append } as never, undefined, { acceptAuditEvents: false });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    const baseUrl = `http://localhost:${(server.address() as AddressInfo).port}`;
+
+    const res = await fetch(`${baseUrl}/internal/audit-events`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tool: 'remediation.requested', timestamp: 't', actor: 'a', args: {}, decision: 'require_approval' }),
+    });
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'not_found' });
+    expect(append).not.toHaveBeenCalled();
+  });
 });
 
 // ---------------------------------------------------------------------------

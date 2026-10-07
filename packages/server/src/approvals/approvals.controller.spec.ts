@@ -10,6 +10,7 @@ describe('ApprovalsController', () => {
 
   beforeEach(async () => {
     process.env.ORBITAL_REMEDIATION_BASE_URL = 'http://remediation-executor.internal';
+    process.env.ORBITAL_REMEDIATION_ENABLED = 'true';
     const moduleRef = await Test.createTestingModule({ controllers: [ApprovalsController] }).compile();
     app = moduleRef.createNestApplication();
     await app.init();
@@ -18,6 +19,7 @@ describe('ApprovalsController', () => {
   afterEach(async () => {
     await app.close();
     fetchSpy?.mockRestore();
+    delete process.env.ORBITAL_REMEDIATION_ENABLED;
   });
 
   describe('GET /api/approvals/:id/confirm', () => {

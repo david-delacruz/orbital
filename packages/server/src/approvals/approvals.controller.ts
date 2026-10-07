@@ -1,5 +1,6 @@
-import { Body, Controller, Get, Param, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
+import { RemediationEnabledGuard } from '../remediation/remediation-enabled.guard.js';
 import { formatFetchError } from '../http-error.js';
 
 /** 5s cap on the proxy call into `remediation-executor` -- mirrors apply.controller.ts's own
@@ -29,6 +30,7 @@ function escapeHtml(text: string): string {
  * resolves the approval, matching Durable Decision 5's "human clicks a real button" property.
  */
 @Controller('api/approvals')
+@UseGuards(RemediationEnabledGuard)
 export class ApprovalsController {
   @Get(':id/confirm')
   confirm(@Param('id') id: string, @Query('token') token: string | undefined, @Res() res: Response): void {
