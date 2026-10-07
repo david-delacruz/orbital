@@ -15,8 +15,11 @@ Full product story: [`docs/foundation-v0.1.md`](docs/foundation-v0.1.md).
   writes verdicts to a hash-chained, append-only evidence log, delivers to Slack/webhook.
 - **Server** (`packages/server`) — read-only HTTP + SSE API over the evidence log, serves the UI.
 - **UI** (`packages/ui`) — React + Vite control room: an orbital view and per-verdict detail.
-- **Chart** (`charts/orbital`) — one Helm install: RBAC (read-only, `get`/`list`/`watch` only),
-  NetworkPolicy, orchestrator+server Deployment, evidence-log volume.
+- **Chart** (`charts/orbital`) — one Helm install. RBAC for the orbits and the server is read-only
+  (`get`/`list`/`watch`). The optional remediation executor is off by default
+  (`remediation.enabled`, ADR 0010). When on, it is the only identity that can delete, only
+  RoleBindings and ClusterRoleBindings, and only after human approval. Also NetworkPolicy,
+  orchestrator+server Deployment, evidence-log volume.
 
 Every tool call an agent makes goes through a `TrustedToolRegistry`; every verdict is appended
 to a hash-chained evidence log before it's delivered anywhere; text the agents read from the

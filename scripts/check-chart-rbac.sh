@@ -90,4 +90,18 @@ fi
 grep -q 'remediation' <<<"$err" || fail "A7 error does not mention remediation: $err"
 echo "ok: A7 schema-bool"
 
+# A8 resourceNames: RBAC binding names are Kubernetes path segments, not DNS labels, so mixed case and
+# underscores are valid (kubectl accepts My_Binding). Only "/", "%", whitespace, empty, ".", ".."
+# and the bare "*" are rejected.
+for good in MyBinding my_binding a.b system:node; do
+  render -f "$BASE_VALUES" --set remediation.enabled=true --set-json "remediation.rbac.resourceNames=[\"$good\"]" >/dev/null 2>&1 \
+    || fail "A8 resourceNames entry '$good' was rejected"
+done
+for bad in '*' '' 'a/b' 'a%b' 'a b' '.' '..'; do
+  if render -f "$BASE_VALUES" --set remediation.enabled=true --set-json "remediation.rbac.resourceNames=[\"$bad\"]" >/dev/null 2>&1; then
+    fail "A8 resourceNames entry '$bad' was accepted"
+  fi
+done
+echo "ok: A8 resourceNames-pattern"
+
 echo "check-chart-rbac: all assertions passed"

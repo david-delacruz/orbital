@@ -301,6 +301,9 @@ if notes=$(helm install orbital "$CHART" -n orbital --dry-run=client --set model
   must 'Cluster data leaves the cluster' "$notes"
   must 'Daily spend cap: $5' "$notes"
   must 'External egress: TCP 443 to public IPv4' "$notes"
+  must 'Status panel:' "$notes"
+  must '/api/status' "$notes"
+  must 'Remediation: off (read-only install)' "$notes"
   echo "ok: notes-saas"
 elif grep -q 'Kubernetes cluster unreachable' <<<"$notes"; then
   echo "skip: notes-saas (dry-run=client needs a cluster here; covered by check-saas-kind.sh S-N)"
@@ -308,6 +311,33 @@ elif grep -q 'Kubernetes cluster unreachable' <<<"$notes"; then
 else
   echo "FAIL: helm install --dry-run=client failed:"; echo "$notes"; exit 1
 fi
+
+# 25b. notes-status (cluster-free). helm template never renders NOTES.txt and a client dry-run needs a
+# cluster, so render a throwaway copy of the chart with NOTES.txt as an ordinary template. `lookup`
+# returns empty in both modes, so the "executor removed" notice is covered live by the kind scripts.
+mkdir -p "$TMPDIR_/notes-chart"
+cp -R "$CHART/." "$TMPDIR_/notes-chart/"
+{
+  echo '{{- define "notes.body" }}'
+  cat "$CHART/templates/NOTES.txt"
+  echo '{{- end }}'
+  echo 'apiVersion: v1'
+  echo 'kind: ConfigMap'
+  echo 'metadata: { name: notes-copy }'
+  echo 'data:'
+  echo '  notes: |'
+  echo '{{ include "notes.body" . | indent 4 }}'
+} > "$TMPDIR_/notes-chart/templates/notes-copy.yaml"
+render_notes() { helm template orbital "$TMPDIR_/notes-chart" -n orbital -f "$V" --show-only templates/notes-copy.yaml "$@"; }
+notes=$(render_notes)
+must 'Status panel:' "$notes"
+must '/api/status' "$notes"
+must 'Remediation: off (read-only install)' "$notes"
+mustnot 'Remediation: ON' "$notes"
+notes=$(render_notes --set remediation.enabled=true)
+must 'Status panel:' "$notes"
+must 'Remediation: ON' "$notes"
+echo "ok: notes-status"
 
 # --- distribution: image defaults, digest, pull secrets, non-root (distribution plan PP3) ---
 APPV=$(helm show chart "$CHART" | awk '/^appVersion:/{gsub(/"/,"",$2);print $2}')

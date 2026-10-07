@@ -55,6 +55,56 @@ helm install ... --set 'imagePullSecrets[0].name=ghcr-pull'
 kubectl get endpoints kubernetes -n default -o jsonpath='{.subsets[0].addresses[0].ip}'   # then append /32
 ```
 
+## First run
+
+The control room right rail says what Orbital is doing instead of an unconditional "all clear". The
+same data is on `GET /api/status` (and as the `setup` field of `/health`):
+
+```bash
+kubectl -n orbital port-forward svc/orbital-server 8080:80 &
+curl -s http://localhost:8080/api/status
+```
+
+| State | Meaning | What to do |
+|---|---|---|
+| `waiting_for_first_scan` | No orbit has finished a run yet | Wait a few minutes after install |
+| `model_not_configured` | No model API key | Set `models.byo.existingSecret` (key `api-key`) or `models.byo.apiKey`, then `helm upgrade` |
+| `model_rejected` / `model_out_of_credit` | The provider refused the key / the account is empty | Check the key and provider, or top up |
+| `model_unreachable` / `model_rate_limited` | The model endpoint did not answer / is throttling | Check `models.byo.baseUrl` and its `networkPolicy` |
+| `kube_api_unreachable` | The NetworkPolicy blocks the Kubernetes API | Set `network.kubernetesServiceCIDR` (see Network) |
+| `rbac_denied` | A read was denied; the verb and resource are named | Check the Role and ClusterRole `orbit-workloads` |
+| `daily_cap_reached` | Spend cap hit; paused until 00:00 UTC | Raise `orchestrator.maxUsdPerDay` |
+| `stale` | The orchestrator has not reported on schedule | Check the orchestrator container |
+| `investigations_failing` / `partially_degraded` | Most / some checks did not complete | Check the orchestrator log |
+| `nothing_found` | Every orbit ran and found nothing; says how many checks and what was read | Nothing |
+| `healthy` | Running, with open verdicts | Read the verdicts |
+
+Status text is a fixed set of sentences: nothing read from the cluster is ever shown in it.
+
+## Remediation (optional)
+
+Off by default: a default install has no workload that can create, change or delete cluster
+objects, and verdicts list proposed manifests as text. Opt in with `--set remediation.enabled=true`.
+
+| Value | Default | Effect |
+|---|---|---|
+| `remediation.enabled` | `false` | Renders the `remediation-executor` Pod, its ServiceAccount and RBAC, and the apply endpoints and buttons |
+| `remediation.rbac.clusterRoleBindings` | `true` | `false` removes the cluster-wide `delete` on ClusterRoleBindings |
+| `remediation.rbac.resourceNames` | `[]` | A non-empty list limits `delete` to bindings with those names |
+
+Blast radius: When `remediation.enabled=true`, the `orbital-remediation` ServiceAccount (release
+namespace) can `get` and `delete` any RoleBinding in the watch namespace and, unless
+`remediation.rbac.clusterRoleBindings=false`, any ClusterRoleBinding in the cluster, including
+system bindings. Deleting a binding is reversible only by re-creating it. Deletion happens only
+after a human approves a verdict-specific action naming one binding. Restrict further with
+`remediation.rbac.resourceNames`. Recommended for new opt-ins: `clusterRoleBindings=false` or
+`resourceNames`.
+
+Upgrading from chart 0.2.x: `remediation.enabled` now defaults to `false`, so `helm upgrade`
+without it removes the executor and its RBAC (privilege only goes down) and NOTES says so. To keep
+Apply, upgrade with `--set remediation.enabled=true` or put `remediation: { enabled: true }` in your
+values file. See `docs/decisions/0010-remediation-opt-in-and-first-run-status.md`.
+
 ## Provenance
 
 - Images and charts are built by `.github/workflows/release.yml` in `volkz/orbital` from a `vX.Y.Z`

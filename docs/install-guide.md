@@ -84,6 +84,30 @@ kubectl --context kind-orbital-demo port-forward -n orbital svc/orbital-server 1
 Then open `http://localhost:18080`. `GET /api/verdicts` lists verdicts directly if you'd rather
 check via `curl`.
 
+## 5a. First run
+
+Right after install the control room says what Orbital is doing, not "all clear". Read it from the
+UI right rail, or from the API:
+
+```bash
+curl -s http://localhost:18080/api/status      # same data as the "setup" field of /health
+```
+
+| State | What to do |
+|---|---|
+| `waiting_for_first_scan` | Wait a few minutes: orbits start 30 s apart, then run on the schedule. |
+| `model_not_configured` | Set `models.byo.existingSecret` (Secret with key `api-key`) or `models.byo.apiKey`, then `helm upgrade`. |
+| `model_rejected`, `model_out_of_credit` | Fix the key or provider, or top up the account. |
+| `model_unreachable`, `model_rate_limited` | Check `models.byo.baseUrl` and its `networkPolicy`. |
+| `kube_api_unreachable` | Set `network.kubernetesServiceCIDR` to the API server `/32` (not needed on kind). |
+| `rbac_denied` | The status names the denied verb and resource: check the `orbit-workloads` Role and ClusterRole. |
+| `daily_cap_reached` | Paused until 00:00 UTC; raise `orchestrator.maxUsdPerDay` to resume sooner. |
+| `stale`, `investigations_failing`, `partially_degraded` | Check the orchestrator container log. |
+| `nothing_found` | Healthy: it lists how many checks ran and what was read. |
+| `healthy` | Running, with open verdicts to read. |
+
+Remediation (Apply) is off by default; see the chart README for `remediation.enabled`.
+
 ## 6. Tear down
 
 ```bash
