@@ -315,10 +315,90 @@ IPv4 (an IPv6 except under an IPv4 cidr is rejected by the API server). Render w
 {{- range .Values.models.byo.networkPolicy.external.except }}
 - {{ . }}
 {{- end }}
-{{- $svc := .Values.network.kubernetesServiceCIDR | toString -}}
-{{- if and (contains "." $svc) (not (contains ":" $svc)) }}
-- {{ $svc }}
+{{- $api := include "orbital.apiServer" . | fromJson -}}
+{{- range $api.cidrs }}
+{{- if and (contains "." .) (not (contains ":" .)) }}
+- {{ . }}
 {{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+API-server egress detection (ADR 0012), the pure half: from the objects `kubectl get svc,endpointslice,endpoints
+kubernetes -n default` returns (any may be empty), the ClusterIP(s) and the real endpoint IPs, each as /32 (IPv4) or
+/128 (IPv6), deduplicated and sorted, plus the ports: 443 and 6443 first, then any other endpoint port. Anything that
+is not an IP literal is dropped. The Endpoints object is only read when the EndpointSlice had no endpoints. Returns
+JSON {"cidrs": [...], "ports": [...]}. Call with (dict "svc" $svc "slice" $slice "eps" $eps).
+*/}}
+{{- define "orbital.apiServerFromObjects" -}}
+{{- $ips := list -}}
+{{- $ports := list -}}
+{{- $spec := (.svc | default dict).spec | default dict -}}
+{{- range ($spec.clusterIPs | default list) }}{{- $ips = append $ips (toString .) -}}{{- end -}}
+{{- if and (not $ips) $spec.clusterIP -}}{{- $ips = append $ips (toString $spec.clusterIP) -}}{{- end -}}
+{{- $slice := .slice | default dict -}}
+{{- range ($slice.endpoints | default list) }}
+{{- range (.addresses | default list) }}{{- $ips = append $ips (toString .) -}}{{- end -}}
+{{- end -}}
+{{- range ($slice.ports | default list) }}{{- if .port }}{{- $ports = append $ports (toString (int .port)) -}}{{- end -}}{{- end -}}
+{{- if not $slice.endpoints -}}
+{{- range (((.eps | default dict).subsets) | default list) }}
+{{- range (.addresses | default list) }}{{- $ips = append $ips (toString .ip) -}}{{- end -}}
+{{- range (.ports | default list) }}{{- if .port }}{{- $ports = append $ports (toString (int .port)) -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $cidrs := list -}}
+{{- range ($ips | uniq | sortAlpha) }}
+{{- if regexMatch "^[0-9a-fA-F:.]+$" . }}
+{{- if contains ":" . }}{{- $cidrs = append $cidrs (printf "%s/128" .) -}}{{- else }}{{- $cidrs = append $cidrs (printf "%s/32" .) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $out := list 443 6443 -}}
+{{- range ($ports | uniq | sortAlpha) }}{{- if not (has . (list "443" "6443")) }}{{- $out = append $out (int .) -}}{{- end -}}{{- end -}}
+{{- dict "cidrs" $cidrs "ports" $out | toJson -}}
+{{- end -}}
+
+{{/* The impure half: the same three reads, made with `lookup` at render time. Empty under helm template, lint,
+--dry-run=client and Argo CD. */}}
+{{- define "orbital.apiServerDetect" -}}
+{{- $svc := lookup "v1" "Service" "default" "kubernetes" -}}
+{{- $slice := lookup "discovery.k8s.io/v1" "EndpointSlice" "default" "kubernetes" -}}
+{{- $eps := lookup "v1" "Endpoints" "default" "kubernetes" -}}
+{{- include "orbital.apiServerFromObjects" (dict "svc" $svc "slice" $slice "eps" $eps) -}}
+{{- end -}}
+
+{{/*
+Where the NetworkPolicy lets the pods reach the API server (ADR 0012), as JSON
+{"source": "legacy|explicit|auto", "cidrs": [...], "ports": [...]}. Precedence:
+  1. network.kubernetesServiceCIDR (deprecated single value): used verbatim and alone, exactly as before.
+  2. network.apiServer.cidrs: used verbatim.
+  3. Detected from the live default/kubernetes Service and EndpointSlice (the ClusterIP and the endpoint IPs, which
+     is what Calico and k3s kube-router match after DNAT).
+  4. Nothing detectable (helm template, lint, --dry-run=client, Argo CD, or no read access): fail with the fix.
+Both 1 and 2 set fails. Reads are made with dig so values from older releases render.
+*/}}
+{{- define "orbital.apiServer" -}}
+{{- $net := .Values.network | default dict -}}
+{{- $legacy := ($net.kubernetesServiceCIDR | default "") | toString -}}
+{{- $explicit := dig "apiServer" "cidrs" (list) $net | default (list) -}}
+{{- if and $legacy $explicit -}}
+{{- fail "network.kubernetesServiceCIDR (deprecated) and network.apiServer.cidrs are both set; keep only network.apiServer.cidrs." -}}
+{{- end -}}
+{{- if $legacy -}}
+{{- dict "source" "legacy" "cidrs" (list $legacy) "ports" (list 443 6443) | toJson -}}
+{{- else if $explicit -}}
+{{- dict "source" "explicit" "cidrs" $explicit "ports" (list 443 6443) | toJson -}}
+{{- else -}}
+{{- $found := include "orbital.apiServerDetect" . | fromJson -}}
+{{- if not $found.cidrs -}}
+{{- fail "Cannot detect the Kubernetes API server address: helm template, helm lint, --dry-run=client and Argo CD cannot read the cluster, and nothing was found for Service default/kubernetes (or this user cannot read it). Set network.apiServer.cidrs to the ClusterIP and the endpoint IPs, each + /32 (IPv6 /128): kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}' ; kubectl get endpointslice kubernetes -n default -o jsonpath='{.endpoints[*].addresses[*]}'. Or run helm install/upgrade against the cluster so they are detected (ADR 0012)." -}}
+{{- end -}}
+{{- dict "source" "auto" "cidrs" $found.cidrs "ports" $found.ports | toJson -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "orbital.apiServerCIDRsCSV" -}}
+{{- (include "orbital.apiServer" . | fromJson).cidrs | join "," -}}
 {{- end -}}
 
 {{- define "orbital.image" -}}

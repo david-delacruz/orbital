@@ -71,17 +71,17 @@ render --set-string models.byo.apiKey=K1 --set models.local.existingSecret=ext >
 echo "ok: apikey-and-existingsecret-conflict"
 
 # 8. schema-missing-byo-baseurl-only (models.local is optional; byo defaults to openai-compatible and needs a baseUrl)
-if err=$(helm template orbital "$CHART" 2>&1); then echo "FAIL: expected schema/gate error"; exit 1; fi
+if err=$(helm template orbital "$CHART" --set 'network.apiServer.cidrs={10.96.0.1/32}' 2>&1); then echo "FAIL: expected schema/gate error"; exit 1; fi
 must 'models.byo.baseUrl' "$err"; mustnot 'models.local.baseUrl' "$err"
 echo "ok: schema-missing-byo-baseurl-only"
 
 # 9. schema-bad-cidr
-if err=$(render --set network.kubernetesServiceCIDR=not-a-cidr 2>&1); then echo "FAIL: expected CIDR schema error"; exit 1; fi
+if err=$(render --set network.apiServer.cidrs=null --set network.kubernetesServiceCIDR=not-a-cidr 2>&1); then echo "FAIL: expected CIDR schema error"; exit 1; fi
 must 'kubernetesServiceCIDR' "$err"
 echo "ok: schema-bad-cidr"
 
 # 10. schema-ipv6-ok
-render --set network.kubernetesServiceCIDR=fd00::1/128 >/dev/null
+render --set network.apiServer.cidrs=null --set network.kubernetesServiceCIDR=fd00::1/128 >/dev/null
 echo "ok: schema-ipv6-ok"
 
 # 11. schema-bad-type
@@ -100,7 +100,7 @@ render --set-string namespace.watch=firstrun-apps >/dev/null
 render --set-string namespace.watch= >/dev/null
 echo "ok: schema-watch-namespace"
 
-SAAS() { helm template orbital "$CHART" -n orbital "$@"; }
+SAAS() { helm template orbital "$CHART" -n orbital --set 'network.apiServer.cidrs={10.96.0.1/32}' "$@"; }
 EXCEPT_LIST="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8"
 
 # 12. saas-anthropic-minimal (the one-line UX: no fixture file, no networkpolicy values)
@@ -155,7 +155,7 @@ mustnot '0.0.0.0/0' "$out"
 echo "ok: anthropic-gateway"
 
 # 19. ipv6-service-cidr (an IPv6 except under an IPv4 cidr is rejected by the API server: never appended)
-out=$(SAAS --set models.byo.provider=anthropic --set models.byo.existingSecret=k --set network.kubernetesServiceCIDR=fd00::1/128)
+out=$(SAAS --set models.byo.provider=anthropic --set models.byo.existingSecret=k --set network.apiServer.cidrs=null --set network.kubernetesServiceCIDR=fd00::1/128)
 [ "$(grep -c -- '- fd00::1/128' <<<"$out" || true)" = "0" ] || { echo "FAIL: IPv6 CIDR appended to except"; exit 1; }
 must 'cidr: 0.0.0.0/0' "$out"
 echo "ok: ipv6-service-cidr"
@@ -251,8 +251,8 @@ helm template orbital "$CHART" -n orbital -f "$OVH_V" > "$TMPDIR_/ovh.yaml"
 norm "$OVH_BASELINE" > "$TMPDIR_/ovh-base.n"; norm "$TMPDIR_/ovh.yaml" > "$TMPDIR_/ovh-new.n"
 d=$(diff "$TMPDIR_/ovh-base.n" "$TMPDIR_/ovh-new.n" || true)
 [ -z "$(grep '^<' <<<"$d" || true)" ] || { echo "FAIL: OVH render lost or changed lines:"; grep '^<' <<<"$d"; exit 1; }
-[ "$(grep -c '^>' <<<"$d" || true)" = "4" ] || { echo "FAIL: OVH render must gain exactly 4 lines:"; echo "$d"; exit 1; }
-[ -z "$(grep '^>' <<<"$d" | grep -vE 'ORBITAL_MODEL_BYO_(PROVIDER|TRIAGE_MODEL)|ORBITAL_REMEDIATION_ENABLED' || true)" ] || { echo "FAIL: OVH render gained unexpected lines:"; grep '^>' <<<"$d"; exit 1; }
+[ "$(grep -c '^>' <<<"$d" || true)" = "6" ] || { echo "FAIL: OVH render must gain exactly 6 lines:"; echo "$d"; exit 1; }
+[ -z "$(grep '^>' <<<"$d" | grep -vE 'ORBITAL_MODEL_BYO_(PROVIDER|TRIAGE_MODEL)|ORBITAL_REMEDIATION_ENABLED|ORBITAL_API_SERVER_CIDRS' || true)" ] || { echo "FAIL: OVH render gained unexpected lines:"; grep '^>' <<<"$d"; exit 1; }
 must 'ORBITAL_MODEL_BYO_PROVIDER' "$(cat "$TMPDIR_/ovh.yaml")"
 mustnot '0.0.0.0/0' "$(cat "$TMPDIR_/ovh.yaml")"
 echo "ok: ovh-shape-unchanged"
@@ -276,7 +276,8 @@ else
 fi
 
 # 24c. real-values-ovh-parity (read-only reference): the new chart with the opt-in must equal the
-# base-ref chart's render plus exactly the two ORBITAL_REMEDIATION_ENABLED lines (DD4, PP3).
+# base-ref chart's render plus exactly the two ORBITAL_REMEDIATION_ENABLED lines (DD4, PP3) and the two
+# ORBITAL_API_SERVER_CIDRS lines (ADR 0012).
 # Set PARITY_BASE_REF to the commit before Phase P1 if other chart changes landed.
 # The opt-in is applied with --set because the real file may not carry it yet; with it explicitly
 # off, the executor and its RBAC must disappear (fail safe).
@@ -288,8 +289,8 @@ if [ -f "$REAL_OVH" ]; then
   norm "$TMPDIR_/real-base.yaml" > "$TMPDIR_/real-base.n"; norm "$TMPDIR_/real-new.yaml" > "$TMPDIR_/real-new.n"
   d=$(diff "$TMPDIR_/real-base.n" "$TMPDIR_/real-new.n" || true)
   [ -z "$(grep '^<' <<<"$d" || true)" ] || { echo "FAIL: real OVH render lost or changed lines:"; grep '^<' <<<"$d"; exit 1; }
-  [ "$(grep -c '^>' <<<"$d" || true)" = "2" ] || { echo "FAIL: real OVH render must gain exactly 2 lines:"; echo "$d"; exit 1; }
-  [ -z "$(grep '^>' <<<"$d" | grep -vF 'ORBITAL_REMEDIATION_ENABLED, value: "true"' || true)" ] || { echo "FAIL: real OVH render gained unexpected lines:"; grep '^>' <<<"$d"; exit 1; }
+  [ "$(grep -c '^>' <<<"$d" || true)" = "4" ] || { echo "FAIL: real OVH render must gain exactly 4 lines:"; echo "$d"; exit 1; }
+  [ -z "$(grep '^>' <<<"$d" | grep -vE 'ORBITAL_REMEDIATION_ENABLED, value: "true"|ORBITAL_API_SERVER_CIDRS' || true)" ] || { echo "FAIL: real OVH render gained unexpected lines:"; grep '^>' <<<"$d"; exit 1; }
   if [ "$(yq '.remediation.enabled // false' "$REAL_OVH")" != "true" ]; then
     echo "WARN: real values-ovh.yaml has no remediation.enabled=true; upgrade.sh would REMOVE remediation-executor (ADR 0010 D4)"
   fi
@@ -308,7 +309,7 @@ else
 fi
 
 # 25. notes-saas (helm template does not render NOTES.txt; --dry-run=client does)
-if notes=$(helm install orbital "$CHART" -n orbital --dry-run=client --set models.byo.provider=anthropic --set models.byo.existingSecret=my-key 2>&1); then
+if notes=$(helm install orbital "$CHART" -n orbital --dry-run=client --set 'network.apiServer.cidrs={10.96.0.1/32}' --set models.byo.provider=anthropic --set models.byo.existingSecret=my-key 2>&1); then
   must 'Model: anthropic / claude-sonnet-5-5 (triage: claude-haiku-4-5-20251001, no local model)' "$notes"
   must 'Cluster data leaves the cluster' "$notes"
   must 'Daily spend cap: $5' "$notes"
@@ -511,8 +512,11 @@ echo "ok: scope-remediation-not-widened"
 # ovh-scope-unchanged (PP2, DD2): the OVH-shape fixture with namespace.watch=apps renders byte-identically to the
 # baseline rendered from the unchanged chart (the first line of the baseline is its provenance comment).
 helm template orbital "$CHART" -n orbital -f "$OVH_V" --set namespace.watch=apps > "$TMPDIR_/ovh-scope.yaml"
+# ADR 0012: the only difference is the two ORBITAL_API_SERVER_CIDRS env lines (one per container).
 d=$(diff <(tail -n +2 scripts/fixtures/ovh-scope-baseline.yaml) "$TMPDIR_/ovh-scope.yaml" || true)
-[ -z "$d" ] || { echo "FAIL: ovh-scope-unchanged: render differs from scripts/fixtures/ovh-scope-baseline.yaml:"; echo "$d"; exit 1; }
+[ -z "$(grep '^<' <<<"$d" || true)" ] || { echo "FAIL: ovh-scope-unchanged: render lost or changed lines vs scripts/fixtures/ovh-scope-baseline.yaml:"; echo "$d"; exit 1; }
+eqn "$(grep -c '^>' <<<"$d" || true)" 2 ovh-scope-unchanged-added-lines
+[ -z "$(grep '^>' <<<"$d" | grep -vF 'ORBITAL_API_SERVER_CIDRS, value: "203.0.113.10/32"' || true)" ] || { echo "FAIL: ovh-scope-unchanged: unexpected added lines:"; echo "$d"; exit 1; }
 echo "ok: ovh-scope-unchanged"
 
 # real-values-ovh-scope-diff (read-only reference): the real values-ovh.yaml rendered read-only WITH
@@ -525,7 +529,10 @@ if [ -f "$REAL_OVH" ] && git cat-file -e "$SCOPE_BASE_REF" 2>/dev/null; then
   helm template orbital "$TMPDIR_/scope-base/charts/orbital" -n orbital -f "$REAL_OVH" --set remediation.enabled=true > "$TMPDIR_/real-scope-base.yaml"
   helm template orbital "$CHART" -n orbital -f "$REAL_OVH" --set remediation.enabled=true > "$TMPDIR_/real-scope-new.yaml"
   d=$(diff "$TMPDIR_/real-scope-base.yaml" "$TMPDIR_/real-scope-new.yaml" || true)
-  [ -z "$d" ] || { echo "FAIL: real-values-ovh-scope-diff: render differs from $SCOPE_BASE_REF:"; echo "$d"; exit 1; }
+  [ -z "$(grep '^<' <<<"$d" || true)" ] || { echo "FAIL: real-values-ovh-scope-diff: render lost or changed lines vs $SCOPE_BASE_REF:"; echo "$d"; exit 1; }
+  eqn "$(grep -c '^>' <<<"$d" || true)" 2 real-values-ovh-scope-diff-added-lines
+  real_cidr=$(yq '.network.kubernetesServiceCIDR' "$REAL_OVH")
+  [ -z "$(grep '^>' <<<"$d" | grep -vF "ORBITAL_API_SERVER_CIDRS, value: \"$real_cidr\"" || true)" ] || { echo "FAIL: real-values-ovh-scope-diff: unexpected added lines:"; echo "$d"; exit 1; }
   echo "ok: real-values-ovh-scope-diff"
 else
   echo "skip: real-values-ovh-scope-diff ($REAL_OVH or $SCOPE_BASE_REF not available)"
@@ -534,6 +541,75 @@ fi
 # scope-upgrade-guard-offline-noop: lookup is empty offline, so the upgrade guard (DD3) must not fire
 render --is-upgrade >/dev/null
 echo "ok: scope-upgrade-guard-offline-noop"
+
+# --- API-server egress (ADR 0012) ---
+# api-explicit: an explicit list is rendered verbatim, in order, in both NetworkPolicies and in the env
+out=$(render --set 'network.apiServer.cidrs={10.96.0.1/32,172.18.0.2/32}' --set remediation.enabled=true)
+eqn "$(count '- ipBlock: { cidr: "10.96.0.1/32" }' "$out")" 2 api-explicit-clusterip
+eqn "$(count '- ipBlock: { cidr: "172.18.0.2/32" }' "$out")" 2 api-explicit-endpoint
+eqn "$(count '{ name: ORBITAL_API_SERVER_CIDRS, value: "10.96.0.1/32,172.18.0.2/32" }' "$out")" 2 api-explicit-env
+eqn "$(count '- { protocol: TCP, port: 6443 }' "$out")" 2 api-explicit-ports
+echo "ok: api-explicit"
+
+# api-legacy-verbatim: the deprecated single value is rendered alone, exactly as before (OVH)
+out=$(render --set network.apiServer.cidrs=null --set network.kubernetesServiceCIDR=203.0.113.10/32 --set remediation.enabled=true)
+eqn "$(count '- ipBlock: { cidr: "203.0.113.10/32" }' "$out")" 2 api-legacy-verbatim-cidr
+eqn "$(count '{ name: ORBITAL_API_SERVER_CIDRS, value: "203.0.113.10/32" }' "$out")" 2 api-legacy-verbatim-env
+echo "ok: api-legacy-verbatim"
+
+# api-offline-fails: no explicit CIDRs and no lookup data (helm template, lint, --dry-run=client, Argo CD)
+if err=$(helm template orbital "$CHART" -n orbital -f "$V" --set network.apiServer.cidrs=null 2>&1); then echo "FAIL: offline render without CIDRs succeeded"; exit 1; fi
+must 'network.apiServer.cidrs' "$err"
+must 'kubectl get endpointslice kubernetes -n default' "$err"
+must 'kubectl get svc kubernetes -n default' "$err"
+# helm lint (3.16) turns a template `fail` into an INFO line and still exits 0, so lint users get the message but not an error
+lint=$(helm lint "$CHART" -f "$V" --set network.apiServer.cidrs=null 2>&1 || true)
+must 'network.apiServer.cidrs' "$lint"
+echo "ok: api-offline-fails"
+
+# api-conflict-fails: both the deprecated value and the new list
+if err=$(render --set network.kubernetesServiceCIDR=203.0.113.10/32 2>&1); then echo "FAIL: both CIDR inputs accepted"; exit 1; fi
+must 'network.kubernetesServiceCIDR' "$err"; must 'network.apiServer.cidrs' "$err"
+echo "ok: api-conflict-fails"
+
+# api-except-multi: every IPv4 API CIDR is excluded from the public egress rule, IPv6 never is
+out=$(SAAS --set models.byo.provider=anthropic --set models.byo.existingSecret=k --set 'network.apiServer.cidrs={10.96.0.1/32,172.18.0.2/32,fd00::1/128}')
+must '- 10.96.0.1/32' "$out"; must '- 172.18.0.2/32' "$out"
+[ "$(grep -c -- '- fd00::1/128' <<<"$out" || true)" = "0" ] || { echo "FAIL: IPv6 API CIDR appended to except"; exit 1; }
+must '- ipBlock: { cidr: "fd00::1/128" }' "$out"
+echo "ok: api-except-multi"
+
+# api-ipv6 / api-schema-bad-cidr
+render --set 'network.apiServer.cidrs={fd00::1/128}' >/dev/null
+echo "ok: api-ipv6"
+if err=$(render --set 'network.apiServer.cidrs={not-a-cidr}' 2>&1); then echo "FAIL: bad apiServer cidr accepted"; exit 1; fi
+must 'cidrs' "$err"
+echo "ok: api-schema-bad-cidr"
+
+# api-detect-objects: the lookup result parsing, offline. `lookup` itself cannot be faked, so the pure helper
+# orbital.apiServerFromObjects is rendered from fixture objects shaped like the API's answers (a throwaway chart
+# copy with one extra template, as notes-status does). The live path is proven on kind by check-scope-kind.sh.
+mkdir -p "$TMPDIR_/api-chart"
+cp -R "$CHART/." "$TMPDIR_/api-chart/"
+cp scripts/fixtures/api-detect-test.yaml.tpl "$TMPDIR_/api-chart/templates/api-detect-test.yaml"
+det=$(helm template orbital "$TMPDIR_/api-chart" -n orbital -f "$V" --show-only templates/api-detect-test.yaml)
+field() { yq ".data.\"$1\"" <<<"$det"; }
+eqn "$(field basic)" '{"cidrs":["10.96.0.1/32","172.18.0.2/32"],"ports":[443,6443]}' api-detect-basic
+eqn "$(field extra-port)" '{"cidrs":["10.43.0.1/32","198.51.100.148/32","198.51.100.149/32"],"ports":[443,6443,16443]}' api-detect-extra-port
+eqn "$(field endpoints-fallback)" '{"cidrs":["10.96.0.1/32","192.168.49.2/32"],"ports":[443,6443,8443]}' api-detect-endpoints-fallback
+eqn "$(field dual-stack)" '{"cidrs":["10.96.0.1/32","172.18.0.2/32","fd00::1/128","fd00:aa::2/128"],"ports":[443,6443]}' api-detect-dual-stack
+eqn "$(field dedup-sorted)" '{"cidrs":["10.96.0.1/32","172.18.0.2/32","172.18.0.3/32"],"ports":[443,6443]}' api-detect-dedup-sorted
+eqn "$(field nothing)" '{"cidrs":[],"ports":[443,6443]}' api-detect-nothing
+eqn "$(field junk-ignored)" '{"cidrs":["172.18.0.2/32"],"ports":[443,6443]}' api-detect-junk-ignored
+echo "ok: api-detect-objects"
+
+# api-notes: NOTES says where the egress CIDRs came from
+notes=$(render_notes --set 'network.apiServer.cidrs={10.96.0.1/32,172.18.0.2/32}')
+must 'API server egress' "$notes"; must '10.96.0.1/32,172.18.0.2/32 (explicit)' "$notes"
+mustnot 'is the kind default' "$notes"
+notes=$(render_notes --set network.apiServer.cidrs=null --set network.kubernetesServiceCIDR=203.0.113.10/32)
+must '203.0.113.10/32 (explicit, deprecated network.kubernetesServiceCIDR)' "$notes"
+echo "ok: api-notes"
 
 # --- distribution: image defaults, digest, pull secrets, non-root (distribution plan PP3) ---
 APPV=$(helm show chart "$CHART" | awk '/^appVersion:/{gsub(/"/,"",$2);print $2}')

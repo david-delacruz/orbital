@@ -19,11 +19,15 @@ spec:
       ports:
         - { protocol: UDP, port: 53 }
         - { protocol: TCP, port: 53 }
+    {{- $api := include "orbital.apiServer" . | fromJson }}
     - to:
-        - ipBlock: { cidr: {{ .Values.network.kubernetesServiceCIDR | quote }} }
+        {{- range $api.cidrs }}
+        - ipBlock: { cidr: {{ . | quote }} }
+        {{- end }}
       ports:
-        - { protocol: TCP, port: 443 }
-        - { protocol: TCP, port: 6443 }
+        {{- range $api.ports }}
+        - { protocol: TCP, port: {{ . | int }} }
+        {{- end }}
     - to:
         - podSelector:
             matchLabels: { app: orchestrator }

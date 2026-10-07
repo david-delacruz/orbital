@@ -13,7 +13,7 @@ GOLDEN=scripts/fixtures/rbac-readonly-golden.json
 
 fail() { echo "FAIL: $*"; exit 1; }
 
-render() { helm template orbital charts/orbital -n orbital "$@"; }
+render() { helm template orbital charts/orbital -n orbital --set 'network.apiServer.cidrs={10.96.0.1/32}' "$@"; }
 
 rbac() {
   render "$@" | yq ea -o=json -I=0 \

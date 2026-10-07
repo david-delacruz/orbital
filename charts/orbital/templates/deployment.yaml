@@ -111,6 +111,7 @@ spec:
             {{- if .Values.delivery.webhook.url }}
             - { name: ORBITAL_WEBHOOK_URL, value: "{{ .Values.delivery.webhook.url }}" }
             {{- end }}
+            - { name: ORBITAL_API_SERVER_CIDRS, value: "{{ include "orbital.apiServerCIDRsCSV" . }}" }
           volumeMounts:
             - { name: evidence-log, mountPath: /data }
             - { name: policy-config, mountPath: /etc/orbital }
@@ -178,6 +179,7 @@ spec:
               valueFrom:
                 secretKeyRef: { name: {{ .Values.server.auth.existingSecret | quote }}, key: token }
             {{- end }}
+            - { name: ORBITAL_API_SERVER_CIDRS, value: "{{ include "orbital.apiServerCIDRsCSV" . }}" }
           ports:
             - { containerPort: {{ .Values.server.port }} }
           volumeMounts:

@@ -12,6 +12,17 @@ $ git diff --quiet -- charts packages && echo P0-SCOPE-OK  -> P0-SCOPE-OK
 ```
 Deviations: baseline rendered from 9b503b1 (not 4e360c7); ADR numbers are 0011/0012 because 0010 is taken.
 
+### P5 API-server egress detection in the chart (ADR 0012)
+
+```
+RED   $ bash scripts/check-chart-render.sh -> exit 1, FAIL: OVH render must gain exactly 6 lines (new api-*/check-24 assertions, chart unchanged)
+GREEN $ bash scripts/check-chart-render.sh -> exit 0, all assertions passed: api-explicit, api-legacy-verbatim, api-offline-fails, api-conflict-fails, api-except-multi, api-ipv6,
+      api-schema-bad-cidr, api-detect-objects (7 fixture shapes through the pure helper), api-notes, ovh-scope-unchanged (exactly the 2 ORBITAL_API_SERVER_CIDRS lines),
+      real-values-ovh-scope-diff (real file, exactly the 2 added lines, 0 removed), check 24/24c (+2 lines each)
+$ check-chart-rbac / check-chart-package / check-release-version -> exit 0 ; helm lint -> 0 chart(s) failed ; full build/typecheck/lint/test + audit -> exit 0
+```
+Deviations: helm 3.16 `helm lint` turns a template `fail` into an INFO line and exits 0 (message still printed), so offline lint does not fail; offline `helm template` and `helm install --dry-run=client` do. Detection is split into a pure helper (orbital.apiServerFromObjects, tested offline) and a thin lookup wrapper; the lookup itself is only provable live (P7). check 25 and check-chart-rbac.sh also gained the explicit CIDR.
+
 ### P4 server and UI across namespaces
 
 ```

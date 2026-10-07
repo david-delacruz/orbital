@@ -34,7 +34,8 @@ Model: {{ $provider }} / {{ $model }} (triage: {{ if .Values.models.local.baseUr
 {{- if .Values.models.byo.baseUrl }}
   models.byo.baseUrl                         = {{ .Values.models.byo.baseUrl }}
 {{- end }}
-  network.kubernetesServiceCIDR              = {{ .Values.network.kubernetesServiceCIDR }}
+{{- $api := include "orbital.apiServer" . | fromJson }}
+  API server egress                          = {{ $api.cidrs | join "," }} ({{ if eq $api.source "auto" }}auto-detected{{ else if eq $api.source "legacy" }}explicit, deprecated network.kubernetesServiceCIDR{{ else }}explicit{{ end }})
 {{- if and (not .Values.models.local.baseUrl) (ne $provider "openai-compatible") }}
 
 Cluster data leaves the cluster: triage and verdict inputs (pod specs and annotations, events, RBAC objects, pod logs with best-effort secret redaction) are sent to {{ $provider }}. See docs/model-providers.md.
@@ -53,12 +54,6 @@ Daily spend cap: ${{ .Values.orchestrator.maxUsdPerDay }} (0 = none), per run pe
 
 WARNING: no models.byo API key set. Investigations will show "no model API key is configured" until you set models.byo.existingSecret (or apiKey).
 {{- end }}
-{{- end }}
-{{- if eq .Values.network.kubernetesServiceCIDR "10.96.0.1/32" }}
-
-WARNING: network.kubernetesServiceCIDR is the kind default. On any other cluster the agents cannot
-reach the API server until you set it to the API endpoint, e.g.:
-  kubectl get endpoints kubernetes -n default -o jsonpath='{.subsets[0].addresses[0].ip}'   # then append /32
 {{- end }}
 {{- range $tier := list "local" "byo" }}
 {{- $m := index $.Values.models $tier }}

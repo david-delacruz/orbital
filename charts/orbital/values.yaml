@@ -203,7 +203,17 @@ delivery:
   approvalWebhookUrl: ""
 
 network:
-  kubernetesServiceCIDR: "10.96.0.1/32"
+  # Egress to the Kubernetes API server (ADR 0012). Empty = detected at helm install/upgrade from the
+  # default/kubernetes Service (ClusterIP) and its EndpointSlice (the real API endpoints, which is what
+  # Calico and k3s kube-router see after DNAT). Offline renders (helm template, lint, --dry-run=client,
+  # Argo CD) cannot detect it and fail: set the list explicitly, e.g.
+  #   kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}'
+  #   kubectl get endpointslice kubernetes -n default -o jsonpath='{.endpoints[*].addresses[*]}'
+  # each + /32 (IPv6: /128). Re-run helm upgrade if your control plane IPs change (for example EKS).
+  apiServer:
+    cidrs: []
+  # Deprecated single-value form; when set it is used as-is, alone (and apiServer.cidrs must be empty).
+  kubernetesServiceCIDR: ""
   dns:
     namespaceSelector:
       kubernetes.io/metadata.name: kube-system

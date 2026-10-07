@@ -140,7 +140,9 @@ describe('Phase 4 exit gate — real kind cluster', () => {
       "--set 'models.local.networkPolicy.namespaceSelector.kubernetes\\.io/metadata\\.name=default' " +
       '--set models.byo.baseUrl=http://y ' +
       '--set models.byo.networkPolicy.podSelector.app=byo-model ' +
-      "--set 'models.byo.networkPolicy.namespaceSelector.kubernetes\\.io/metadata\\.name=default'";
+      "--set 'models.byo.networkPolicy.namespaceSelector.kubernetes\\.io/metadata\\.name=default' " +
+      // An offline render cannot detect the API server address (ADR 0012), so give it explicitly.
+      "--set 'network.apiServer.cidrs={10.96.0.1/32}'";
 
     const lintOut = execSync(`helm lint charts/orbital ${setOverrides}`, { cwd: REPO_ROOT }).toString();
     expect(lintOut).toContain('0 chart(s) failed');
