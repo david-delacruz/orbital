@@ -2,6 +2,16 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## Remote cluster support P2: kubeConfig injection into the four orbits
+
+Additive `createKubeClients({ kubeConfig })` in orbit-workloads, -network, -identity, -posture; the injected config wins over `kubeconfigPath` and is used as is (never `loadFromDefault`/`loadFromFile`). Local commit.
+
+```
+RED   kube-client.spec (x4): "uses an injected KubeConfig as is" 1 failed | 2 passed in each package   exit 1
+GREEN workloads 118 passed, network 59, identity 91, posture 80   exit 0 each
+GATE  build=0 typecheck=0 lint=0 test=0 chart-render=0 chart-rbac=0 chart-package=0 release-version=0 audit(high)=0
+```
+
 ## Remote cluster support P1: core cluster model, stamping, token authenticator, config schema
 
 Core only, no new dependency (`git diff packages/core/package.json` empty). Local commit.

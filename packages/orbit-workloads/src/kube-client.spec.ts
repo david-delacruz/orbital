@@ -43,4 +43,16 @@ describe('createKubeClients', () => {
     loadFromFile.mockRestore();
     vi.restoreAllMocks();
   });
+  test('uses an injected KubeConfig as is (remote clusters, ADR 0013)', () => {
+    const loadFromDefault = vi.spyOn(KubeConfig.prototype, 'loadFromDefault');
+    const loadFromFile = vi.spyOn(KubeConfig.prototype, 'loadFromFile');
+    const kc = new KubeConfig();
+    const make = vi.spyOn(kc, 'makeApiClient').mockImplementation(fakeApiClient);
+    const clients = createKubeClients({ kubeConfig: kc, kubeconfigPath: '/ignored' });
+    expect(loadFromDefault).not.toHaveBeenCalled();
+    expect(loadFromFile).not.toHaveBeenCalled();
+    expect(make).toHaveBeenCalledTimes(3);
+    for (const key of ['core', 'apps', 'rbac']) expect(clients[key as keyof typeof clients]).toBeDefined();
+    vi.restoreAllMocks();
+  });
 });
