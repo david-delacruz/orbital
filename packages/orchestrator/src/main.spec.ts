@@ -588,6 +588,13 @@ describe('buildScopeRunFields (ADR 0011)', () => {
     expect(budget({ ORBITAL_MAX_RUN_SECONDS: '0' })).toBe(0);
   });
 
+  test.each(['', ' ', '\t'])('a blank numeric env %j is unset, not 0 (which would mean unlimited namespaces)', (blank) => {
+    setEnv({ ORBITAL_WATCH_MODE: 'all', ORBITAL_MAX_NAMESPACES_PER_RUN: blank, ORBITAL_MAX_USD_PER_DAY: blank, ORBITAL_MAX_RUN_SECONDS: blank });
+    const f = buildScopeRunFields(process.env, deps());
+    expect(f.scope!.maxNamespacesPerRun).toBe(10);
+    expect(f.scope!.maxRunMs).toBe(60_000);
+  });
+
   test('all mode: clamps the per-run cap to the daily share, defaults K to 10, resolves live namespaces through the scope', async () => {
     setEnv({
       ORBITAL_WATCH_MODE: 'all', ORBITAL_WATCH_EXCLUDE: 'kube-system,orbital',

@@ -53,7 +53,7 @@ const ORBIT_COUNT = 4;
 
 function envNumber(env: Record<string, string | undefined>, name: string): number | undefined {
   const raw = env[name];
-  if (raw === undefined || raw === '') return undefined;
+  if (raw === undefined || raw.trim() === '') return undefined;
   const parsed = Number(raw);
   if (Number.isNaN(parsed)) throw new Error(`invalid numeric env var: ${name}="${raw}"`);
   return parsed;
