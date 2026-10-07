@@ -30,12 +30,16 @@ export class TokenFileAuthenticator {
     return user?.authProvider?.name === ORBITAL_TOKEN_AUTH_PROVIDER && typeof user.authProvider.config?.path === 'string';
   }
 
-  async applyAuthentication(user: TokenUser, opts: { headers?: Record<string, string> }): Promise<void> {
+  async applyAuthentication(user: TokenUser, opts: { headers?: Record<string, string>; rejectUnauthorized?: boolean }): Promise<void> {
     const path = user?.authProvider?.config?.path;
     if (user?.authProvider?.name !== ORBITAL_TOKEN_AUTH_PROVIDER || typeof path !== 'string') {
       throw new CredentialError('credential-missing');
     }
     const token = this.token(path);
+    // client-node only ever sets rejectUnauthorized to false (skipTLSVerify) and otherwise defers to the process-wide
+    // NODE_TLS_REJECT_UNAUTHORIZED, which could be flipped at runtime. Pin it on for every request so the CA from
+    // ca.crt is enforced whatever the environment says (ADR 0013 D7).
+    opts.rejectUnauthorized = true;
     opts.headers ??= {};
     opts.headers.Authorization = `Bearer ${token}`;
   }

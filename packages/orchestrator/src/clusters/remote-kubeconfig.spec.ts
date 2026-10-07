@@ -58,7 +58,7 @@ describe('buildRemoteKubeConfig', () => {
     expect(opts.headers!.Authorization).toBe(`Bearer ${FAKE_TOKEN}`);
     expect(Buffer.isBuffer(opts.ca)).toBe(true);
     expect((opts.ca as Buffer).toString()).toBe(FAKE_PEM);
-    expect(opts.rejectUnauthorized).toBeUndefined();
+    expect(opts.rejectUnauthorized).toBe(true); // explicit, so the pinned CA does not depend on NODE_TLS_REJECT_UNAUTHORIZED (review MUST 2)
   });
 
   test('a missing token file rejects with a credential-missing CredentialError that names no path', async () => {

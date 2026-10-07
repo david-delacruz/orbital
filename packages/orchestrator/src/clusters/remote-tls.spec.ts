@@ -115,6 +115,24 @@ describe.skipIf(!hasOpenssl())('remote credential path against a real TLS server
     expect(seenAuth).toEqual([]);
   });
 
+  test('Fable review MUST 2: pinning does not depend on NODE_TLS_REJECT_UNAUTHORIZED; set to 0 at runtime, a wrong CA is still refused and a valid one still works', async () => {
+    const prev = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+    try {
+      respond = ok;
+      const port = await serve(good);
+      const wrong = gateFor(config(port, credentials({ ca: other.cert })));
+      expect(await wrong.ready()).toBe(false);
+      expect(wrong.health().state).toBe('tls-error');
+      expect(seenAuth).toEqual([]); // the token never reached an unverified server
+      const right = gateFor(config(port, credentials({ ca: good.cert })));
+      expect(await right.ready()).toBe(true);
+    } finally {
+      if (prev === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+      else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prev;
+    }
+  });
+
   test('a server address that is not in the certificate is tls-error, and tlsServerName fixes it', async () => {
     respond = ok;
     const port = await serve(namesOnly);
