@@ -24,3 +24,7 @@ export * from './verdict/index.js';
 export * from './verdict/fingerprint.js';
 export * from './cost-guards.js';
 export * from './status/index.js';
+export * from './scope/watch-scope.js';
+export * from './scope/namespace-rotation.js';
+export * from './scope/run-cap.js';
+export * from './api-server-check.js';

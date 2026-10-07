@@ -12,6 +12,16 @@ $ git diff --quiet -- charts packages && echo P0-SCOPE-OK  -> P0-SCOPE-OK
 ```
 Deviations: baseline rendered from 9b503b1 (not 4e360c7); ADR numbers are 0011/0012 because 0010 is taken.
 
+### P1 core scope model (pure)
+
+```
+RED   $ pnpm -F @orbital/core exec vitest run scope/watch-scope  -> exit 1 (Cannot find module ./watch-scope.js); same for namespace-rotation, run-cap, api-server-check
+GREEN $ pnpm -F @orbital/core exec vitest run src/scope/  -> 3 files, 29 tests passed (PP3: 512 subset/flag combos; PP5: N 1..60 x K 1..12; PP4 cap grid)
+$ pnpm -F @orbital/core test -> 40 files, 3230 passed | 18 expected fail
+$ pnpm typecheck -> exit 0 ; pnpm lint -> exit 0
+$ git diff --quiet 4e360c7 -- packages/core/src/audit-log packages/core/src/verdict/verdict.ts packages/core/src/cost-guards.ts && echo PP6-OK -> PP6-OK
+```
+
 ## Remediation toggle and first run (ADR 0010; the plan text says 0011) — P7 throwaway-kind proofs
 
 All clusters were throwaway kind clusters in their own `--kubeconfig` temp file (`orbital-remediation-check`,
