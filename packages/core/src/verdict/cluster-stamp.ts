@@ -16,7 +16,12 @@ export function scopeFingerprint(fp: string, clusterId: string): string {
  *  carries a remediation action, whatever `remediation.enabled` says. */
 export function stampCluster(verdict: Verdict, clusterId: string): Verdict {
   if (clusterId === LOCAL_CLUSTER_ID) return verdict;
-  if (verdict.cluster === clusterId) return verdict;
+  if (verdict.cluster === clusterId) {
+    // Already stamped: the action is still removed (a remote verdict never carries one, however it got here).
+    if (verdict.remediationAction === undefined) return verdict;
+    const { remediationAction: _dropped, ...rest } = verdict;
+    return rest;
+  }
   if (verdict.cluster !== undefined) throw new Error(`verdict ${verdict.id} already stamped for cluster ${verdict.cluster}`);
   const { remediationAction: _dropped, fingerprint, ...rest } = verdict;
   return {
@@ -34,7 +39,14 @@ export function clusterScopedStore(store: AuditStore, clusterId: string): AuditS
   return {
     append: (entry) => {
       if (entry.tool === VERDICT_TOOL) {
-        const verdict = stampCluster(VerdictSchema.parse(entry.args.verdict), clusterId);
+        // A verdict arriving here has not been stamped yet, even if it already names this cluster: strip the name
+        // so the fingerprint is scoped and the action dropped exactly once.
+        const parsed = VerdictSchema.parse(entry.args.verdict);
+        const { cluster: _own, ...unstamped } = parsed;
+        if (parsed.cluster !== undefined && parsed.cluster !== clusterId) {
+          throw new Error(`verdict ${parsed.id} already stamped for cluster ${parsed.cluster}`);
+        }
+        const verdict = stampCluster(unstamped, clusterId);
         return store.append({ ...entry, args: { ...entry.args, verdict } });
       }
       if (entry.tool === TICK_TOOL) {

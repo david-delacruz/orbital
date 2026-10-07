@@ -30,6 +30,25 @@ const tick: TickSummary = {
   kubeApi: 'ok', dailyCapReached: false, resourcesRead: { pods: 1 },
 };
 
+describe('stampCluster on an already-stamped verdict (Fable review MUST 1)', () => {
+  test('still drops remediationAction (a remote verdict never carries one)', () => {
+    const out = stampCluster({ ...withAction, cluster: 'remote-b' }, 'remote-b');
+    expect(out.remediationAction).toBeUndefined();
+    expect(out.cluster).toBe('remote-b');
+  });
+  test('an already-stamped verdict without an action is returned as is (same reference)', () => {
+    const v: Verdict = { ...vrd0142Fixture, cluster: 'remote-b' };
+    expect(stampCluster(v, 'remote-b')).toBe(v);
+  });
+  test('the scoped store scopes the fingerprint of a verdict that arrives already carrying the cluster and drops its action', async () => {
+    const { store, appended } = fakeStore();
+    await appendVerdict(clusterScopedStore(store, 'remote-b'), { ...withAction, cluster: 'remote-b' });
+    const stored = appended[0]!.args.verdict as Verdict;
+    expect(stored.remediationAction).toBeUndefined();
+    expect(stored.fingerprint).toBe(scopeFingerprint('fp-abc123abc123', 'remote-b'));
+  });
+});
+
 describe('stampCluster', () => {
   test('local is the identity (same reference)', () => {
     expect(stampCluster(withAction, 'local')).toBe(withAction);
