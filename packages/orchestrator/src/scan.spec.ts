@@ -140,3 +140,72 @@ describe('ScanService cost reporting', () => {
     expect(service.status()).toMatchObject({ estimatedUsd: 0.5, dailyCapUsd: null });
   });
 });
+
+describe('ScanService with remote clusters (ADR 0013)', () => {
+  const remoteCfg = (orbit: string) => ({ orbit: { kind: orbit }, cluster: { id: 'remote-b' } }) as unknown as RunConfig;
+  const mk = () => setup({
+    targets: [
+      { orbit: 'workloads', config: cfg('workloads') },
+      { orbit: 'network', config: cfg('network') },
+      { orbit: 'workloads', cluster: 'remote-b', config: remoteCfg('workloads') },
+      { orbit: 'network', cluster: 'remote-b', config: remoteCfg('network') },
+    ],
+  });
+
+  test('the default request still scans only the local cluster', () => {
+    const { service, run } = mk();
+    expect(service.request(['workloads'])).toEqual({ accepted: true, orbits: ['workloads'] });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]![0].cluster).toBeUndefined();
+  });
+
+  test('a request with no orbits scans every local orbit and no remote one', () => {
+    const { service, run } = mk();
+    expect(service.request()).toEqual({ accepted: true, orbits: ['workloads', 'network'] });
+    expect(run.mock.calls.map((c) => c[0].cluster)).toEqual([undefined, undefined]);
+  });
+
+  test('naming a cluster scans only that cluster, only the orbits asked for', () => {
+    const { service, run } = mk();
+    expect(service.request(['workloads'], 'remote-b')).toEqual({ accepted: true, orbits: ['workloads'], cluster: 'remote-b' });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]![0].cluster).toEqual({ id: 'remote-b' });
+  });
+
+  test('naming a cluster without orbits scans every orbit of that cluster', () => {
+    const { service, run } = mk();
+    expect(service.request(undefined, 'remote-b')).toEqual({ accepted: true, orbits: ['workloads', 'network'], cluster: 'remote-b' });
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls.every((c) => c[0].cluster?.id === 'remote-b')).toBe(true);
+  });
+
+  test('an unknown cluster, or an orbit the cluster has not got, is refused and starts nothing', () => {
+    const { service, run } = mk();
+    expect(service.request(['workloads'], 'nope')).toEqual({ accepted: false, reason: 'unknown-cluster', message: expect.any(String) });
+    expect(service.request(['identity'], 'remote-b')).toMatchObject({ accepted: false, reason: 'unknown-orbit' });
+    expect(run).not.toHaveBeenCalled();
+    expect(service.status().running).toBe(false);
+  });
+
+  test('status names the cluster of the scan in flight', () => {
+    const { service } = mk();
+    service.request(['workloads'], 'remote-b');
+    expect(service.status()).toMatchObject({ running: true, cluster: 'remote-b' });
+  });
+
+  test('the forced input gate is handed to a remote run (scoping happens inside the run)', () => {
+    const inputGate = new InputGate({ maxAgeMs: 1000 });
+    const { service, run } = mk();
+    const withGate = setup({ inputGate, targets: [{ orbit: 'workloads', cluster: 'remote-b', config: remoteCfg('workloads') }] });
+    withGate.service.request(['workloads'], 'remote-b');
+    expect(withGate.run.mock.calls[0]![0].inputGate).toBeDefined();
+    expect(service.status().running).toBe(false);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  test('one scan at a time across clusters', () => {
+    const { service } = mk();
+    service.request(['workloads'], 'remote-b');
+    expect(service.request(['workloads'])).toMatchObject({ accepted: false, reason: 'busy' });
+  });
+});

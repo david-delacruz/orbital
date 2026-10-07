@@ -1,4 +1,4 @@
-import type { DailyBudget, InputGate } from '@orbital/core';
+import { LOCAL_CLUSTER_ID, type DailyBudget, type InputGate } from '@orbital/core';
 import { triggerRun, type RunConfig, type RunResult } from './run.js';
 
 /** Runs investigations on demand, for the "Scan" buttons.
@@ -13,12 +13,16 @@ import { triggerRun, type RunConfig, type RunResult } from './run.js';
 
 export interface ScanTarget {
   orbit: string;
+  /** The remote cluster this target runs against; absent = the local cluster (ADR 0013). */
+  cluster?: string;
   config: RunConfig;
 }
 
 export interface ScanStatus {
   running: boolean;
   orbits: string[];
+  /** The cluster of the scan in flight or last finished (absent before the first scan). */
+  cluster?: string;
   startedAt: string | null;
   finishedAt: string | null;
   /** Investigations that could not run (model unavailable, timeout, budget). A run records these
@@ -34,8 +38,8 @@ export interface ScanStatus {
 }
 
 export type ScanRequestResult =
-  | { accepted: true; orbits: string[] }
-  | { accepted: false; reason: 'busy' | 'cooldown' | 'daily-cap' | 'unknown-orbit'; message: string };
+  | { accepted: true; orbits: string[]; cluster?: string }
+  | { accepted: false; reason: 'busy' | 'cooldown' | 'daily-cap' | 'unknown-orbit' | 'unknown-cluster'; message: string };
 
 export interface ScanServiceOptions {
   targets: ScanTarget[];
@@ -50,7 +54,12 @@ export interface ScanServiceOptions {
   run?: (config: RunConfig) => Promise<RunResult>;
 }
 
+function targetKey(cluster: string, orbit: string): string {
+  return `${cluster}/${orbit}`;
+}
+
 export class ScanService {
+  /** Keyed `<cluster>/<orbit>`; the local cluster is `local`. */
   private readonly targets: Map<string, RunConfig>;
   private readonly inputGate?: InputGate;
   private readonly dailyBudget?: DailyBudget;
@@ -61,7 +70,7 @@ export class ScanService {
   private state: ScanStatus = { running: false, orbits: [], startedAt: null, finishedAt: null };
 
   constructor(opts: ScanServiceOptions) {
-    this.targets = new Map(opts.targets.map((t) => [t.orbit, t.config]));
+    this.targets = new Map(opts.targets.map((t) => [targetKey(t.cluster ?? LOCAL_CLUSTER_ID, t.orbit), t.config]));
     this.inputGate = opts.inputGate;
     this.dailyBudget = opts.dailyBudget;
     this.dailyCapUsd = opts.dailyCapUsd && opts.dailyCapUsd > 0 ? opts.dailyCapUsd : null;
@@ -76,9 +85,13 @@ export class ScanService {
 
   /** Validates and starts a scan in the background. Never waits for the investigations: they take
    *  minutes, so the caller polls status() instead. */
-  request(orbits?: string[]): ScanRequestResult {
-    const wanted = orbits && orbits.length > 0 ? orbits : [...this.targets.keys()];
-    const unknown = wanted.filter((o) => !this.targets.has(o));
+  request(orbits?: string[], cluster: string = LOCAL_CLUSTER_ID): ScanRequestResult {
+    const known = [...this.targets.keys()].filter((k) => k.startsWith(`${cluster}/`)).map((k) => k.slice(cluster.length + 1));
+    if (known.length === 0) {
+      return { accepted: false, reason: 'unknown-cluster', message: 'Unknown cluster.' };
+    }
+    const wanted = orbits && orbits.length > 0 ? orbits : known;
+    const unknown = wanted.filter((o) => !this.targets.has(targetKey(cluster, o)));
     if (unknown.length > 0) {
       return { accepted: false, reason: 'unknown-orbit', message: `Unknown orbit: ${unknown.join(', ')}.` };
     }
@@ -97,9 +110,9 @@ export class ScanService {
       };
     }
 
-    this.state = { running: true, orbits: wanted, startedAt: new Date(this.now()).toISOString(), finishedAt: null };
+    this.state = { running: true, orbits: wanted, cluster, startedAt: new Date(this.now()).toISOString(), finishedAt: null };
     const forced = this.inputGate?.forced();
-    void Promise.allSettled(wanted.map((o) => this.run({ ...this.targets.get(o)!, inputGate: forced })))
+    void Promise.allSettled(wanted.map((o) => this.run({ ...this.targets.get(targetKey(cluster, o))!, inputGate: forced })))
       .then((outcomes) => {
         const failed = outcomes.find((o) => o.status === 'rejected') as PromiseRejectedResult | undefined;
         if (failed) console.error('[scan] a scan run failed:', failed.reason);
@@ -124,6 +137,6 @@ export class ScanService {
           ...(failed ? { error: 'A scan run failed; see the orchestrator log.' } : {}),
         };
       });
-    return { accepted: true, orbits: wanted };
+    return { accepted: true, orbits: wanted, ...(cluster === LOCAL_CLUSTER_ID ? {} : { cluster }) };
   }
 }

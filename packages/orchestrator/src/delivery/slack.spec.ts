@@ -66,3 +66,29 @@ describe('deliverToSlack', () => {
     expect(text).not.toContain('<here>');
   });
 });
+
+describe('deliverToSlack cluster line (ADR 0013 D15)', () => {
+  let handle: FakeSlackStubHandle;
+  afterEach(async () => {
+    await handle?.close();
+  });
+
+  test('a remote verdict names its cluster on its own line, escaped', async () => {
+    handle = await startFakeSlackStub();
+    await deliverToSlack({ ...VERDICT, cluster: 'remote-b' }, { webhookUrl: handle.url });
+    expect(handle.received[0].text).toContain('\nCluster: remote-b');
+    expect(handle.received[0].text).toBe('*[HIGH] Crash loop*\nPod crashed.\nCluster: remote-b\n(no UI configured) verdict id: VRD-1');
+  });
+
+  test('a local verdict renders byte-for-byte as before', async () => {
+    handle = await startFakeSlackStub();
+    await deliverToSlack(VERDICT, { webhookUrl: handle.url });
+    expect(handle.received[0].text).toBe('*[HIGH] Crash loop*\nPod crashed.\n(no UI configured) verdict id: VRD-1');
+  });
+
+  test('the cluster id is escaped like any other Slack text', async () => {
+    handle = await startFakeSlackStub();
+    await deliverToSlack({ ...VERDICT, cluster: 'a<b' as never }, { webhookUrl: handle.url });
+    expect(handle.received[0].text).toContain('Cluster: a&lt;b');
+  });
+});

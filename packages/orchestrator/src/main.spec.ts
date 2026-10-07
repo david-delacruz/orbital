@@ -8,7 +8,7 @@ import * as runModule from './run.js';
 import * as schedulerModule from './scheduler.js';
 import {
   runInitialAndSchedule, stopSchedulers, startOrbits, exitIfAllOrbitsFailed, createInternalAuditListener,
-  buildScopeRunFields, reportApiServerAtStartup,
+  buildScopeRunFields, reportApiServerAtStartup, startLoops, exitIfAllLoopsFailed, stopLoops,
 } from './main.js';
 
 // ---------------------------------------------------------------------------
@@ -661,5 +661,96 @@ describe('reportApiServerAtStartup (ADR 0012 D3)', () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await expect(reportApiServerAtStartup(async () => { throw new Error('boom'); })).resolves.toBeUndefined();
     expect(err).not.toHaveBeenCalled();
+  });
+});
+
+describe('startLoops / exitIfAllLoopsFailed / stopLoops (any number of orbit loops, ADR 0013)', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const handle = (stop: () => void = vi.fn()) => ({ stop }) as never;
+
+  test('startLoops returns the handles in order, logs each rejection by label and never rejects', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const h1 = handle();
+    const h3 = handle();
+    const out = await startLoops([
+      { label: 'workloads', promise: Promise.resolve(h1) },
+      { label: 'network@remote-b', promise: Promise.reject(new Error('boom')) },
+      { label: 'identity', promise: Promise.resolve(h3) },
+    ]);
+    expect(out).toEqual([h1, undefined, h3]);
+    expect(err).toHaveBeenCalledWith('[orchestrator] network@remote-b failed to start:', expect.any(Error));
+  });
+
+  test('exitIfAllLoopsFailed exits only when every loop failed', () => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    exitIfAllLoopsFailed([undefined, handle()]);
+    expect(exit).not.toHaveBeenCalled();
+    exitIfAllLoopsFailed([undefined, undefined]);
+    expect(exit).toHaveBeenCalledWith(1);
+  });
+
+  test('stopLoops stops every handle even when one throws', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const a = vi.fn();
+    const c = vi.fn();
+    stopLoops([handle(a), handle(() => { throw new Error('x'); }), undefined, handle(c)]);
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(c).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('createInternalAuditListener cluster routes (ADR 0013)', () => {
+  let servers: Server[] = [];
+  afterEach(async () => {
+    await Promise.all(servers.map((s) => new Promise<void>((resolve) => s.close(() => resolve()))));
+    servers = [];
+  });
+  const health = { id: 'remote-b', state: 'reachable' };
+
+  async function start(opts: Parameters<typeof createInternalAuditListener>[2], scan?: unknown): Promise<string> {
+    const server = createInternalAuditListener({ append: vi.fn() } as never, scan as never, opts);
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    return `http://localhost:${(server.address() as AddressInfo).port}`;
+  }
+
+  test('GET /internal/clusters returns the remote cluster health array', async () => {
+    const base = await start({ clusters: () => [health as never] });
+    const res = await fetch(`${base}/internal/clusters`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual([health]);
+  });
+
+  test('without a cluster source the route does not exist (404, unchanged behaviour)', async () => {
+    const base = await start({});
+    expect((await fetch(`${base}/internal/clusters`)).status).toBe(404);
+  });
+
+  test('a non-GET is refused with 405', async () => {
+    const base = await start({ clusters: () => [] });
+    expect((await fetch(`${base}/internal/clusters`, { method: 'POST' })).status).toBe(405);
+  });
+
+  test('POST /internal/scan forwards a valid cluster and refuses an invalid one before the scan service', async () => {
+    const request = vi.fn(() => ({ accepted: true, orbits: ['workloads'], cluster: 'remote-b' }));
+    const base = await start({}, { status: vi.fn(), request });
+    const post = (body: unknown) => fetch(`${base}/internal/scan`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    expect((await post({ orbits: ['workloads'], cluster: 'remote-b' })).status).toBe(202);
+    expect(request).toHaveBeenCalledWith(['workloads'], 'remote-b');
+    request.mockClear();
+    for (const bad of ['Bad Name', 5, '', 'x'.repeat(40)]) {
+      const res = await post({ cluster: bad });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'invalid_cluster' });
+    }
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  test('an unknown-cluster refusal maps to 400', async () => {
+    const base = await start({}, { status: vi.fn(), request: () => ({ accepted: false, reason: 'unknown-cluster', message: 'm' }) });
+    const res = await fetch(`${base}/internal/scan`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cluster: 'nope' }) });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ reason: 'unknown-cluster' });
   });
 });

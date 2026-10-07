@@ -2,6 +2,28 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## Remote cluster support P3: orchestrator gate, wiring, scoping, /internal/clusters
+
+Orchestrator (plus one local-only guard in the server store). Zero-config path unchanged: `ORBITAL_CLUSTERS_PATH` unset means no remote loops, no gate, no `/internal/clusters` route, same log lines. Local commit.
+
+```
+RED   orbit-registries.spec            Cannot find module ./orbit-registries.js                       exit 1 -> GREEN 2 passed (18 tools, none matches the write-verb denylist, local path still loadFromDefault)
+RED   clusters/load-clusters + remote-kubeconfig specs  Cannot find module                            exit 1 -> GREEN (public applyToHTTPSOptions: bearer trimmed, CA pinned, rotation without rebuild)
+RED   clusters/cluster-health.spec     Cannot find module                                             exit 1 -> GREEN 23 passed
+RED   clusters/cluster-gate.spec       Cannot find module                                             exit 1 -> GREEN 12 passed (single-flight, 30 s cache, timeout, backoff, one transition per failure run)
+RED   run.clusters.spec                9 of 12 failed                                                 exit 1 -> GREEN 12 passed (closed gate: zero tool/model/append/spend; stamped store; tracer bullet chain verifies; scoped gate keys; composite budget)
+RED   correlation/slack/http-server/scan specs  11 failed                                             exit 1 -> GREEN 48 passed
+RED   main.spec (startLoops, /internal/clusters, scan cluster)  TypeError: startLoops is not a function  exit 1 -> GREEN
+RED   clusters/remote-loops.spec       Cannot find module                                             exit 1 -> GREEN
+RED   server verdict-store.clusters.spec  3 failed                                                    exit 1 -> GREEN 4 passed (remote ticks/records never turn local status red)
+RED   load-clusters NODE_TLS_REJECT_UNAUTHORIZED=0 refusal  1 failed                                  exit 1 -> GREEN
+CHAR  clusters/remote-tls.spec 7 passed against a real localhost TLS server (fake tokens, openssl certs); mutation (addAuthenticator removed) -> 2 failed, restored
+GATE  build=0 typecheck=0 lint=0 test=0 (core 3350, orbits 91/59/80/118, ui 233, server 270, orchestrator 459, evals 46) chart-render=0 chart-rbac=0 chart-package=0 release-version=0 audit(high)=0
+PP1   bash scripts/check-ovh-render-identical.sh (base 8ceff9e, real values-ovh with --set remediation.enabled=true; ../k8s-apps untouched):
+        ok: values-ovh render byte-identical vs 8ceff9e / ok: ovh-shape ... / ok: default ...  exit 0 ; with ORBITAL_RENDER_BASE_REF=ec722fb -> FAIL (chart differs), non-zero
+```
+Deviations from the plan (all reasoned in ADR 0013): 4 loops per remote cluster, multi-namespace via ADR 0011 `list` scope (not 4 x namespaces loops); `createInternalAuditListener(store, scan, { clusters })` instead of a third positional argument; `ScanService.request(orbits, cluster)`; `ClusterGate` probe is a one-item pod list classified with the shared API-server classifier (`/version` does not exercise the token); remote ticks are stamped by `clusterScopedStore`; `check-ovh-render-identical.sh` (a P5 file) added early because the render proof was requested.
+
 ## Remote cluster support P2: kubeConfig injection into the four orbits
 
 Additive `createKubeClients({ kubeConfig })` in orbit-workloads, -network, -identity, -posture; the injected config wins over `kubeconfigPath` and is used as is (never `loadFromDefault`/`loadFromFile`). Local commit.

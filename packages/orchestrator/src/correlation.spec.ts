@@ -43,3 +43,27 @@ describe('dedupBySubject', () => {
     expect(result).toEqual(entries);
   });
 });
+
+describe('dedupBySubject across clusters (ADR 0013 D13)', () => {
+  const sameAsset = { namespace: 'ns', pod: 'p1', image: 'app:v1' };
+  const inCluster = (cluster: string | undefined): RunEntry => ({
+    investigationKind: 'crash-loop-new-image', verdict: { ...fakeVerdict(sameAsset), ...(cluster ? { cluster } : {}) },
+  });
+
+  test('the same asset in the local cluster and in a remote cluster are two subjects', () => {
+    expect(dedupBySubject([inCluster(undefined), inCluster('remote-b')])).toHaveLength(2);
+  });
+
+  test('the same asset in two remote clusters are two subjects', () => {
+    expect(dedupBySubject([inCluster('remote-b'), inCluster('remote-c')])).toHaveLength(2);
+  });
+
+  test('the same asset in the same cluster is still deduplicated, local or remote', () => {
+    expect(dedupBySubject([inCluster('remote-b'), inCluster('remote-b')])).toHaveLength(1);
+    expect(dedupBySubject([inCluster(undefined), inCluster(undefined)])).toHaveLength(1);
+  });
+
+  test('an explicit local stamp folds with an unstamped verdict (absent means local)', () => {
+    expect(dedupBySubject([inCluster(undefined), inCluster('local')])).toHaveLength(1);
+  });
+});

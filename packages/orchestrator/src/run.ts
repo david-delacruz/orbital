@@ -5,7 +5,7 @@ import { classifyDiscoveryFailure } from './scope/namespace-lister.js';
 import { scopedGate } from './scope/scoped-gate.js';
 import {
   appendTickSummary, appendVerdict, BudgetGate, ContextGate, createRunObserver, DEFAULT_INVESTIGATION_TIMEOUT_MS,
-  FAILURE_CAUSE,
+  FAILURE_CAUSE, LOCAL_CLUSTER_ID, clusterScopedStore, scopeInputGate, stampCluster,
   type AuditStore, type DailyBudget, type InputGate, type RunObserver, type TickSummary, type ToolRegistry, type Verdict,
 } from '@orbital/core';
 import type { LLMClient } from '@ai-craft/agent-llm';
@@ -25,8 +25,20 @@ interface OrbitLike {
   runInvestigation(kind: string, ctx: InvestigationContext): Promise<Verdict | null>;
 }
 
+/** The remote cluster a run observes (ADR 0013). Absent = the local cluster, whose behaviour is unchanged: the
+ *  store, the input gate and every id are used as is. */
+export interface RunCluster {
+  id: string;
+  /** Checked once before the run. A closed gate makes the run skip with no tool call, no model call, no
+   *  spend and no record (the gate itself records its transitions). */
+  gate?: { ready(): Promise<boolean> };
+}
+
 export interface RunConfig {
   namespace: string;
+  /** Observe this remote cluster instead of the local one. `registry` must then be built from that cluster's
+   *  KubeConfig and `dailyBudget` should be its composite (cluster cap inside the global cap). */
+  cluster?: RunCluster;
   registry: ToolRegistry;
   triageClient: LLMClient;
   verdictClient: LLMClient;
@@ -119,18 +131,23 @@ export interface RunResult {
   /** Multi-namespace runs only: which namespaces were visited, which of those made a model call
    *  (billed), and which were left for the next tick (deferred, least recently visited first). */
   scope?: { visited: string[]; billed: string[]; deferred: string[] };
+  /** The run did nothing because the remote cluster's gate was closed (ADR 0013 D11). */
+  skipped?: 'cluster-unavailable';
 }
 
 /** Builds a schema-valid Inconclusive Verdict for a halted/timed-out/thrown investigation.
  *  affectedAsset only carries {namespace} -- the real subject was never resolved on this path. */
 function buildInconclusiveVerdict(
   kind: string, namespace: string, reason: string, now: string, cause?: string, idWithNamespace = false,
+  clusterId: string = LOCAL_CLUSTER_ID,
 ): Verdict {
   const why = cause ? `${reason} (${cause})` : reason;
+  // Multi-namespace runs put the namespace in the id: the same kind can end up Inconclusive in
+  // several namespaces within one millisecond. A remote cluster's id leads, so two clusters never collide
+  // (ADR 0013 D13). Local ids are unchanged.
+  const idParts = [clusterId === LOCAL_CLUSTER_ID ? '' : clusterId, kind, idWithNamespace ? namespace : '', now].filter(Boolean);
   return {
-    // Multi-namespace runs put the namespace in the id: the same kind can end up Inconclusive in
-    // several namespaces within one millisecond. Legacy ids are unchanged.
-    id: idWithNamespace ? `VRD-inconclusive-${kind}-${namespace}-${now}` : `VRD-inconclusive-${kind}-${now}`,
+    id: `VRD-inconclusive-${idParts.join('-')}`,
     severity: 'LOW', confidence: 0,
     confidenceRationale: `Run halted before verdict authoring: ${reason}`,
     status: 'Inconclusive', issuedAt: now,
@@ -143,6 +160,16 @@ function buildInconclusiveVerdict(
     investigationTrace: { durationSeconds: 0, costEur: 0, steps: [] },
     relatedVerdicts: [],
   };
+}
+
+/** The one record written when a remote cluster enters a failing state (ADR 0013 D11): an Inconclusive from the
+ *  Orchestrator, kind `cluster-reachability`, stamped with the cluster. `message` is a fixed sentence from the
+ *  health reducer, never error text. */
+export function buildClusterReachabilityRecord(clusterId: string, namespace: string, message: string, now: string): Verdict {
+  return stampCluster(
+    buildInconclusiveVerdict('cluster-reachability', namespace, 'error', now, message, false, clusterId),
+    clusterId,
+  );
 }
 
 /** Races `promise` against a `ms` timeout. Attaches a no-op `.catch()` to `promise` itself so a
@@ -180,6 +207,23 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
   const runObserver = config.runObserver ?? createRunObserver({ port: config.prometheusPort ?? 0 });
   await runObserver.prometheus.ready.catch(() => undefined); // degraded flag already handles bind failure; never throw here
 
+  // A remote cluster (ADR 0013): its gate is checked first, so an unreachable cluster costs nothing and writes
+  // nothing. Everything below reads/writes through views that stamp (store) or scope (input gate) for that
+  // cluster; for the local cluster both are the original objects.
+  const clusterId = config.cluster?.id ?? LOCAL_CLUSTER_ID;
+  const remote = clusterId !== LOCAL_CLUSTER_ID;
+  let clusterProbedOk = false;
+  if (config.cluster?.gate) {
+    if (!(await config.cluster.gate.ready())) {
+      return {
+        runId, delivered: [], inconclusive: [], totalCostUsd: 0, prometheusPort: runObserver.prometheus.port,
+        deliveryFailures: [], runFailures: [], skipped: 'cluster-unavailable',
+      };
+    }
+    clusterProbedOk = true;
+  }
+  const store = clusterScopedStore(config.store, clusterId);
+
   const budgetGate = new BudgetGate({ maxUsd: config.maxUsdPerRun ?? Infinity, model: config.verdictClient.model.id });
   const collected: RunEntry[] = [];
   const inconclusive: RunResult['inconclusive'] = [];
@@ -192,7 +236,9 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
   let capSkipped = 0;
   let dailyCapReached = false;
   let findings = 0;
-  let kubeApi: TickSummary['kubeApi'] = 'unknown';
+  // The gate's probe just read the remote API with the remote credential, so it is known to answer; the local
+  // API probe (config.kubeProbe) is never wired for a remote run and would say nothing about it.
+  let kubeApi: TickSummary['kubeApi'] = clusterProbedOk ? 'ok' : 'unknown';
   if (config.kubeProbe) {
     try {
       kubeApi = await config.kubeProbe();
@@ -208,6 +254,11 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
   // Namespaces to visit. Legacy: exactly `config.namespace`. Multi: the resolved scope in
   // least-recently-visited order; a failing discovery is a fixed-cause run failure, never a verdict.
   const scope = config.scope;
+  // Remote input-gate keys are <cluster>/<namespace>/<kind> (ADR 0013 D13); the per-namespace view below adds
+  // the namespace in scope mode, so only the cluster is added here for it.
+  const clusterGate = config.inputGate && remote
+    ? scopeInputGate(config.inputGate, scope ? clusterId : `${clusterId}/${config.namespace}`)
+    : config.inputGate;
   let namespaces: string[] = [config.namespace];
   let discoveryFailed = false;
   if (scope) {
@@ -269,7 +320,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
     const nsTally: ResourceTally = {}; // largest list per resource within this namespace; summed into `tally` below
     const capSkippedBefore = capSkipped;
     let modelCalls = 0;
-    const gate = scope ? scopedGate(config.inputGate, ns) : config.inputGate;
+    const gate = scope ? scopedGate(clusterGate, ns) : clusterGate;
 
     for (const kind of orbit.investigationKinds) {
       if (aborted()) break;
@@ -285,7 +336,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
         capSkipped++;
         if (!config.dailyBudget.announceExhaustion()) continue;
         inconclusiveVerdict = buildInconclusiveVerdict(
-          kind, ns, 'budget', nowFn(), FAILURE_CAUSE.dailyCap, !!scope,
+          kind, ns, 'budget', nowFn(), FAILURE_CAUSE.dailyCap, !!scope, clusterId,
         );
         inconclusiveReason = 'budget';
       } else if (budgetCheck.halt && scope) {
@@ -296,7 +347,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
         continue;
       } else if (budgetCheck.halt) {
         halted = true;
-        inconclusiveVerdict = buildInconclusiveVerdict(kind, ns, 'budget', nowFn(), undefined, !!scope);
+        inconclusiveVerdict = buildInconclusiveVerdict(kind, ns, 'budget', nowFn(), undefined, !!scope, clusterId);
         inconclusiveReason = 'budget';
         tickFailed.push({ kind, reason: 'budget', cause: null });
       } else if (kubeBlockedCause) {
@@ -305,7 +356,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
         // run only the first namespace records it; the rest wait (no N-fold flood of identical entries).
         halted = true;
         gate?.discard(kind);
-        inconclusiveVerdict = buildInconclusiveVerdict(kind, ns, 'error', nowFn(), kubeBlockedCause, !!scope);
+        inconclusiveVerdict = buildInconclusiveVerdict(kind, ns, 'error', nowFn(), kubeBlockedCause, !!scope, clusterId);
         inconclusiveReason = 'error';
         tickFailed.push({ kind, reason: 'error', cause: kubeBlockedCause });
       } else {
@@ -316,7 +367,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
           namespace: ns,
           triageClient: instrumentClient(config.triageClient, { budgetGate, contextGate, bus: runObserver.bus, runId, onModelCall }),
           verdictClient: instrumentClient(config.verdictClient, { budgetGate, contextGate, bus: runObserver.bus, runId, onModelCall }),
-          store: config.store,
+          store,
           now: config.now,
           inputGate: gate,
         };
@@ -330,7 +381,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
           gate?.commit(kind);
           if (verdict) {
             findings++;
-            collected.push({ investigationKind: kind, verdict });
+            collected.push({ investigationKind: kind, verdict: stampCluster(verdict, clusterId) });
           }
         } catch (err) {
           // A failure must NOT count as handled, or an outage (e.g. no credit) would be remembered
@@ -342,7 +393,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
           const errName = err instanceof Error ? err.name : typeof err;
           const cause = reason === 'error' ? classifyFailure(err) : undefined;
           console.error(`[orchestrator] investigation "${kind}" did not complete: ${reason} (${errName})${cause ? ` - ${cause}` : ''}`);
-          inconclusiveVerdict = buildInconclusiveVerdict(kind, ns, reason, nowFn(), cause, !!scope);
+          inconclusiveVerdict = buildInconclusiveVerdict(kind, ns, reason, nowFn(), cause, !!scope, clusterId);
           inconclusiveReason = reason;
           tickFailed.push({ kind, reason, cause: cause ?? null });
         }
@@ -350,7 +401,8 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
 
       if (inconclusiveVerdict && inconclusiveReason && !aborted()) {
         try {
-          await appendVerdict(config.store, inconclusiveVerdict);
+          inconclusiveVerdict = stampCluster(inconclusiveVerdict, clusterId);
+          await appendVerdict(store, inconclusiveVerdict);
           inconclusive.push({ investigationKind: kind, verdictId: inconclusiveVerdict.id, reason: inconclusiveReason });
           collected.push({ investigationKind: kind, verdict: inconclusiveVerdict });
         } catch (err) {
@@ -431,7 +483,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
       const kinds = !scope ? orbit.investigationKinds.length
         : discoveryFailed ? 1
         : orbit.investigationKinds.length * namespacesEntered - budgetSkippedKinds;
-      await appendTickSummary(config.store, buildTickSummary({
+      await appendTickSummary(store, buildTickSummary({
         orbit: orbit.kind as TickSummary['orbit'], startedAt, finishedAt: nowFn(),
         namespace: scope ? undefined : config.namespace,
         kinds, capSkipped, findings, failed: tickFailed,
@@ -463,7 +515,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
     // Visible spend: this is the line to watch when asking "what is Orbital costing?". The figure
     // is an estimate (it prices triage at the verdict model's rate, so it errs high).
     console.log(
-      `[orchestrator] ${orbit.kind} run est. cost $${runCostUsd.toFixed(4)}; ` +
+      `[orchestrator] ${orbit.kind}${remote ? `@${clusterId}` : ''} run est. cost $${runCostUsd.toFixed(4)}; ` +
       `today $${config.dailyBudget.spentToday().toFixed(4)}`,
     );
   }

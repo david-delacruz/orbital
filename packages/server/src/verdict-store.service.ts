@@ -3,7 +3,7 @@ import { staticNamespaceFromEnv } from './cluster/scope-resolver.js';
 import { deriveSetupStatus, isOrbitStale, type SetupStatus } from './status/setup-status.js';
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import {
-  JsonlAuditStore, parseVerdictFromEntry, parseApprovalEventFromEntry, parseTickSummaryFromEntry,
+  JsonlAuditStore, LOCAL_CLUSTER_ID, clusterOf, parseVerdictFromEntry, parseApprovalEventFromEntry, parseTickSummaryFromEntry,
   DEFAULT_INVESTIGATION_TIMEOUT_MS,
   type Verdict, type ReadStats, type AuditEntry, type ApprovalLifecycleEvent, type TickSummary, type ApiServerStatus,
 } from '@orbital/core';
@@ -412,11 +412,14 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
   getOrchestratorHealth(nowMs: number = Date.now()): OrchestratorHealth {
     const scheduleIntervalMs = Number(process.env.ORBITAL_SCHEDULE_INTERVAL_MS ?? 60_000);
     const ticks = this.getTicks();
+    // The local status reads local records only (ADR 0013 D17): a remote cluster's Inconclusive records and
+    // ticks describe that cluster and must never turn the local cluster red.
+    const localVerdicts = this.list().filter((v) => clusterOf(v) === LOCAL_CLUSTER_ID);
     return {
       ...computeOrchestratorHealth(this.lastEntryAt, scheduleIntervalMs, nowMs, DEFAULT_INVESTIGATION_TIMEOUT_MS, ticks),
-      investigations: computeInvestigationHealth(this.list(), nowMs, scheduleIntervalMs, ticks),
+      investigations: computeInvestigationHealth(localVerdicts, nowMs, scheduleIntervalMs, ticks),
       setup: deriveSetupStatus({
-        verdicts: this.list(), ticks, nowMs, scheduleIntervalMs,
+        verdicts: localVerdicts, ticks, nowMs, scheduleIntervalMs,
         namespace: staticNamespaceFromEnv(process.env),
         apiServer: this.apiServerSource?.(),
       }),
@@ -424,6 +427,9 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
   }
 
   private pushTick(tick: TickSummary): void {
+    // Only local ticks feed the local health and setup rules. Per-cluster presentation reads remote ticks
+    // separately (the server phase); until then they are simply not part of the local picture.
+    if (clusterOf(tick) !== LOCAL_CLUSTER_ID) return;
     const list = this.ticks.get(tick.orbit) ?? [];
     list.push(tick);
     if (list.length > TICKS_PER_ORBIT) list.splice(0, list.length - TICKS_PER_ORBIT);
