@@ -2,7 +2,7 @@ import {
   FAILURE_CAUSE, TICK_ORBITS, type ResourceKey, type TickSummary, type Verdict,
 } from '@orbital/core';
 import { KUBE_DENIED_PREFIX, computeInvestigationHealth, latestPerOrbit } from '../investigation-health.js';
-import { NOTHING_FOUND_EMPTY_DETAIL, SETUP_COPY, fillTemplate, formatResources } from './setup-copy.js';
+import { INVESTIGATIONS_FAILING_KUBE_DETAIL, NOTHING_FOUND_EMPTY_DETAIL, SETUP_COPY, fillTemplate, formatResources } from './setup-copy.js';
 
 /** What Orbital is doing right now, derived from the orchestrator's tick summaries (ADR 0010).
  *  Every string comes from the fixed templates in setup-copy.ts. */
@@ -156,10 +156,26 @@ export function deriveSetupStatus(input: DeriveSetupStatusInput): SetupStatus {
   }
   // Failing for a reason nothing above explains (unknown cause, timeouts, a generic read failure).
   if (health.failing && issues.every((i) => i.state === 'daily_cap_reached' || i.state === 'stale')) {
-    issues.push(issueOf('investigations_failing', fillTemplate(SETUP_COPY.investigations_failing.detail, { n: [F, A] })));
+    const unrecognised = latest.some((t) => t.failed.some((f) => !f.cause));
+    const kubeRead = !unrecognised && causes.has(FAILURE_CAUSE.kubeReadFailed);
+    issues.push(issueOf('investigations_failing', fillTemplate(
+      kubeRead ? INVESTIGATIONS_FAILING_KUBE_DETAIL : SETUP_COPY.investigations_failing.detail, { n: [F, A] },
+    )));
   }
   if (health.degraded) {
     issues.push(issueOf('partially_degraded', fillTemplate(SETUP_COPY.partially_degraded.detail, { n: [F, A] })));
+  }
+
+  if (issues.length === 0 && orbits.some((o) => o.status === 'pending')) {
+    // Some orbit has never reported: not an all-clear. Soon after the first report it is still starting;
+    // once the first report is older than an orbit may stay silent, an orbit is missing.
+    const firstReportMs = Math.min(...ticks.map((t) => Date.parse(t.finishedAt)));
+    const kinds = Math.max(...latest.map((t) => t.kinds));
+    if (nowMs - firstReportMs > orbitStaleThresholdMs(scheduleIntervalMs, kinds)) {
+      issues.push(issueOf('stale', fillTemplate(SETUP_COPY.stale.detail, { time: lastCheckedAt })));
+    } else {
+      issues.push(issueOf('waiting_for_first_scan', SETUP_COPY.waiting_for_first_scan.detail));
+    }
   }
 
   if (issues.length === 0) {
@@ -177,6 +193,9 @@ export function deriveSetupStatus(input: DeriveSetupStatusInput): SetupStatus {
       issues.push(issueOf('nothing_found', detail));
     }
   }
+
+  // An overdue orchestrator outranks every older cause: those describe the last report, not now.
+  issues.sort((a, b) => Number(b.state === 'stale') - Number(a.state === 'stale'));
 
   return toStatus(issues, {
     orbits,

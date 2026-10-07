@@ -81,6 +81,10 @@ export const SETUP_COPY: Record<SetupState, { headline: string; detail: string }
 export const NOTHING_FOUND_EMPTY_DETAIL =
   'Nothing found after {n} checks by {n} orbits, but namespace {ns} has no objects Orbital can read. If that is unexpected, check namespace.watch.';
 
+/** investigations_failing when every failure carries the recognised "a Kubernetes API read failed" cause. */
+export const INVESTIGATIONS_FAILING_KUBE_DETAIL =
+  '{n} of {n} checks did not complete in the last scan because a Kubernetes API read failed. Check the orchestrator log for the failing call.';
+
 export type SetupVars = Partial<{ n: number[]; time: string; ns: string; cause: string; resources: string }>;
 
 const PLACEHOLDER = /\{(n|time|ns|cause|resources)\}/g;
@@ -127,6 +131,7 @@ export function templateToRegex(template: string): RegExp {
 export const SETUP_TEMPLATES: readonly string[] = [
   ...Object.values(SETUP_COPY).flatMap((c) => [c.headline, c.detail]),
   NOTHING_FOUND_EMPTY_DETAIL,
+  INVESTIGATIONS_FAILING_KUBE_DETAIL,
 ];
 
 export const SETUP_TEMPLATE_REGEXES: readonly RegExp[] = SETUP_TEMPLATES.map(templateToRegex);

@@ -226,10 +226,10 @@ describe('deriveSetupStatus: precedence and orbit pending', () => {
     expect(s.issues[0]).toMatchObject({ state: s.state, headline: s.headline, detail: s.detail });
   });
 
-  test('E3: orbits that have not ticked are pending and the primary comes from the ticked ones', () => {
+  test('E3: orbits that have not ticked are pending and the primary is never the all-clear while any is pending', () => {
     const s = derive([tk('workloads', 4, [])]);
     expect(s.orbits.map((o) => o.status)).toEqual(['ok', 'pending', 'pending', 'pending']);
-    expect(s.state).toBe('nothing_found');
+    expect(s.state).toBe('waiting_for_first_scan'); // F5: three orbits never reported, so not the all-clear
     expect(s.checked.orbits).toBe(1);
   });
 
@@ -282,5 +282,61 @@ describe('PP4: every output string is a known template', () => {
     const matchesTemplate = (text: string) => SETUP_TEMPLATE_REGEXES.some((re) => re.test(text));
     expect(matchesTemplate('Waiting for the first scan and also user "x" cannot list pods')).toBe(false);
     expect(matchesTemplate('RBAC denied a read')).toBe(true);
+  });
+});
+
+describe('stale wins as the primary state (F2)', () => {
+  const rbac = kubeDeniedCause('list_pods');
+
+  test('every ticked orbit overdue plus an old RBAC cause: primary is stale, the cause stays in issues', () => {
+    const s = derive(allFailing(rbac, 3 * HOUR));
+    expect(s.state).toBe('stale');
+    expect(s.headline).toBe('No report from the orchestrator');
+    expect(s.issues.map((i) => i.state)).toContain('rbac_denied');
+    expect(s.issues[0]!.state).toBe('stale');
+  });
+
+  test('every ticked orbit overdue on the same UTC day as a spend cap: primary is stale, the cap stays in issues', () => {
+    const capped = allOk(3 * HOUR).map((t) => ({ ...t, attempted: 0, completed: 0, dailyCapReached: true }));
+    const s = derive(capped);
+    expect(s.state).toBe('stale');
+    expect(s.issues.map((i) => i.state)).toEqual(expect.arrayContaining(['stale', 'daily_cap_reached']));
+  });
+
+  test('a fresh RBAC denial is still primary when no orbit is overdue', () => {
+    expect(derive(allFailing(rbac)).state).toBe('rbac_denied');
+  });
+});
+
+describe('orbits that never reported (F5)', () => {
+  test('one orbit ticked and three still pending shortly after: waiting_for_first_scan, never nothing_found', () => {
+    const s = derive([tk('workloads', 4, [], MIN, { resourcesRead: { pods: 0, networkpolicies: 1 } })]);
+    expect(s.state).toBe('waiting_for_first_scan');
+    expect(s.state).not.toBe('nothing_found');
+  });
+
+  test('three orbits still pending long after the first report: stale, never nothing_found', () => {
+    const wl = tk('workloads', 4, [], MIN, { resourcesRead: { pods: 0, networkpolicies: 1 } });
+    const old = tk('workloads', 4, [], orbitStaleThresholdMs(INTERVAL, 4) + 5 * MIN, { resourcesRead: { pods: 0 } });
+    const s = derive([old, wl]);
+    expect(s.state).toBe('stale');
+    expect(s.orbits.filter((o) => o.status === 'pending')).toHaveLength(3);
+  });
+
+  test('all four orbits reported: nothing_found as before', () => {
+    expect(derive(allOk()).state).toBe('nothing_found');
+  });
+});
+
+describe('investigations_failing wording (F6)', () => {
+  test('a recognised Kubernetes read failure does not claim the cause was not recognised', () => {
+    const s = derive(allFailing(FAILURE_CAUSE.kubeReadFailed));
+    expect(s.state).toBe('investigations_failing');
+    expect(s.detail).not.toContain('not recognised');
+    expect(s.detail).toContain('Kubernetes API read');
+  });
+
+  test('an unknown cause still says it was not recognised', () => {
+    expect(derive(allFailing(null)).detail).toContain('not recognised');
   });
 });
