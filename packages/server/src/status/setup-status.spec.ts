@@ -1,0 +1,286 @@
+import { describe, expect, test } from 'vitest';
+import {
+  ALL_FAILURE_CAUSES, FAILURE_CAUSE, kubeDeniedCause, type TickSummary, type Verdict,
+} from '@orbital/core';
+import { SETUP_TEMPLATE_REGEXES } from './setup-copy.js';
+import {
+  SETUP_STATES, computeOrbitStatuses, deriveSetupStatus, isOrbitStale, orbitStaleThresholdMs,
+  type SetupState, type SetupStatus,
+} from './setup-status.js';
+
+const NOW = Date.parse('2026-10-06T09:00:00.000Z');
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const INTERVAL = 15 * MIN;
+const NS = 'firstrun-apps';
+const at = (msAgo: number) => new Date(NOW - msAgo).toISOString();
+
+function tk(
+  orbit: TickSummary['orbit'], attempted: number, failedCauses: Array<string | null>, msAgo = MIN,
+  extra: Partial<TickSummary> = {},
+): TickSummary {
+  return {
+    orbit, startedAt: at(msAgo + 10_000), finishedAt: at(msAgo), namespace: NS,
+    kinds: 4, attempted, completed: attempted - failedCauses.length, findings: 0,
+    failed: failedCauses.map((cause, i) => ({ kind: `k-${i}`, reason: 'error' as const, cause })),
+    kubeApi: 'ok', dailyCapReached: false, resourcesRead: {},
+    ...extra,
+  };
+}
+
+/** All four orbits healthy; the network orbit read one NetworkPolicy. */
+function allOk(msAgo = MIN, resources: TickSummary['resourcesRead'] = { pods: 0, networkpolicies: 1 }): TickSummary[] {
+  return [
+    tk('workloads', 4, [], msAgo, { resourcesRead: resources }),
+    tk('network', 2, [], msAgo),
+    tk('identity', 2, [], msAgo),
+    tk('posture', 2, [], msAgo),
+  ];
+}
+
+function allFailing(cause: string | null, msAgo = MIN, over: Partial<TickSummary> = {}): TickSummary[] {
+  return [
+    tk('workloads', 4, [cause, cause, cause, cause], msAgo, over),
+    tk('network', 2, [cause, cause], msAgo, over),
+    tk('identity', 2, [cause, cause], msAgo, over),
+    tk('posture', 2, [cause, cause], msAgo, over),
+  ];
+}
+
+function openVerdict(): Verdict {
+  return {
+    id: 'VRD-1', severity: 'HIGH', confidence: 1, confidenceRationale: '', status: 'Open', issuedAt: at(MIN),
+    title: 'A finding', whatHappened: 'x', timeline: [], evidence: [], checked: [],
+    recommendation: { action: 'none', suggestedManifests: [], blastRadius: 'none', reversibility: 'reversible' },
+    affectedAsset: { namespace: NS }, investigationTrace: { durationSeconds: 0, costEur: 0, steps: [] }, relatedVerdicts: [],
+  };
+}
+
+const derive = (ticks: TickSummary[], verdicts: Verdict[] = [], nowMs = NOW): SetupStatus =>
+  deriveSetupStatus({ verdicts, ticks, nowMs, scheduleIntervalMs: INTERVAL, namespace: NS });
+
+describe('computeOrbitStatuses', () => {
+  const statusOf = (ticks: TickSummary[], orbit: string, nowMs = NOW) =>
+    computeOrbitStatuses(ticks, nowMs, INTERVAL).find((o) => o.orbit === orbit)!;
+
+  test('lists the four orbits in a fixed order, pending until they have ticked', () => {
+    const rows = computeOrbitStatuses([], NOW, INTERVAL);
+    expect(rows.map((r) => [r.orbit, r.status, r.lastTickAt])).toEqual([
+      ['Workloads', 'pending', null], ['Network', 'pending', null], ['Identity', 'pending', null], ['Posture', 'pending', null],
+    ]);
+  });
+
+  test('ok, partial, failing and paused follow the latest tick', () => {
+    expect(statusOf([tk('workloads', 4, [])], 'Workloads')).toMatchObject({ status: 'ok', attempted: 4, failed: 0 });
+    expect(statusOf([tk('workloads', 4, [null])], 'Workloads')).toMatchObject({ status: 'partial', attempted: 4, failed: 1 });
+    expect(statusOf([tk('workloads', 4, [null, null, null, null])], 'Workloads')).toMatchObject({ status: 'failing', failed: 4 });
+    expect(statusOf([tk('workloads', 0, [], MIN, { dailyCapReached: true })], 'Workloads')).toMatchObject({ status: 'paused', attempted: 0 });
+  });
+
+  test('uses only the newest tick of an orbit', () => {
+    const ticks = [tk('workloads', 4, [null, null, null, null], 2 * HOUR), tk('workloads', 4, [], MIN)];
+    expect(statusOf(ticks, 'Workloads', NOW).status).toBe('ok');
+  });
+
+  test('stale boundary: exactly at interval + kinds * 120 s + 90 s + 120 s is fresh, one ms later is stale', () => {
+    const threshold = INTERVAL + 4 * 120_000 + 3 * 30_000 + 120_000;
+    expect(orbitStaleThresholdMs(INTERVAL, 4)).toBe(threshold);
+    const t = tk('workloads', 4, [], threshold);
+    expect(isOrbitStale(t, NOW, INTERVAL)).toBe(false);
+    expect(isOrbitStale(tk('workloads', 4, [], threshold + 1), NOW, INTERVAL)).toBe(true);
+    expect(statusOf([tk('workloads', 4, [], threshold + 1)], 'Workloads').status).toBe('stale');
+  });
+
+  test('a tick finished in the future (clock skew) is never stale (E19)', () => {
+    expect(isOrbitStale(tk('workloads', 4, [], -5 * HOUR), NOW, INTERVAL)).toBe(false);
+  });
+});
+
+describe('deriveSetupStatus: one test per state', () => {
+  test('waiting_for_first_scan: no ticks, even with verdicts from before the upgrade (E1, E2)', () => {
+    expect(derive([]).state).toBe('waiting_for_first_scan');
+    expect(derive([], [openVerdict()]).state).toBe('waiting_for_first_scan');
+    expect(derive([]).checked).toMatchObject({ orbits: 0, checks: 0, lastCheckedAt: null });
+  });
+
+  test('kube_api_unreachable: a latest tick found the API unreachable', () => {
+    const s = derive(allFailing(FAILURE_CAUSE.kubeUnreachable, MIN, { kubeApi: 'unreachable' }));
+    expect(s.state).toBe('kube_api_unreachable');
+    expect(s.detail).toContain('network.kubernetesServiceCIDR');
+  });
+
+  test('rbac_denied: names the denied verb and resource and the namespace (E9)', () => {
+    const ticks = [...allOk().slice(0, 3), tk('posture', 2, [kubeDeniedCause('list_pods'), null])];
+    const s = derive(ticks);
+    expect(s.state).toBe('rbac_denied');
+    expect(s.detail).toContain('the Kubernetes API denied list pods (RBAC)');
+    expect(s.detail).toContain(NS);
+  });
+
+  test('rbac_denied also covers a rejected service account token', () => {
+    expect(derive(allFailing(FAILURE_CAUSE.kubeUnauthorized)).state).toBe('rbac_denied');
+  });
+
+  test('model_not_configured, model_rejected, model_out_of_credit', () => {
+    expect(derive(allFailing(FAILURE_CAUSE.noModelKey)).state).toBe('model_not_configured');
+    expect(derive(allFailing(FAILURE_CAUSE.noModelKey)).detail).toContain('models.byo.existingSecret');
+    expect(derive(allFailing(FAILURE_CAUSE.modelCredentials)).state).toBe('model_rejected');
+    expect(derive(allFailing(FAILURE_CAUSE.modelBilling)).state).toBe('model_out_of_credit');
+  });
+
+  test('a model setup cause on a single check is reported even when the rest is fine (any occurrence)', () => {
+    const ticks = [tk('workloads', 4, [FAILURE_CAUSE.modelCredentials]), ...allOk().slice(1)];
+    const s = derive(ticks);
+    expect(s.state).toBe('model_rejected');
+    expect(s.issues.map((i) => i.state)).toEqual(['model_rejected', 'partially_degraded']);
+  });
+
+  test('model_unreachable and model_rate_limited only when failing, otherwise partially_degraded', () => {
+    expect(derive(allFailing(FAILURE_CAUSE.modelUnreachable)).state).toBe('model_unreachable');
+    expect(derive(allFailing(FAILURE_CAUSE.modelRateLimited)).state).toBe('model_rate_limited');
+    const one = [tk('workloads', 4, [FAILURE_CAUSE.modelUnreachable]), ...allOk().slice(1)];
+    expect(derive(one).state).toBe('partially_degraded');
+    const oneRate = [tk('workloads', 4, [FAILURE_CAUSE.modelRateLimited]), ...allOk().slice(1)];
+    expect(derive(oneRate).state).toBe('partially_degraded');
+  });
+
+  test('daily_cap_reached until the next 00:00 UTC, and not after it', () => {
+    const ticks = allOk().map((t) => ({ ...t, attempted: 0, completed: 0, dailyCapReached: true }));
+    const s = derive(ticks);
+    expect(s.state).toBe('daily_cap_reached');
+    expect(s.dailyCap).toEqual({ reached: true, resumesAt: '2026-10-07T00:00:00.000Z' });
+    expect(s.detail).toContain('2026-10-07T00:00:00.000Z');
+    const resumes = Date.parse('2026-10-07T00:00:00.000Z');
+    expect(derive(ticks, [], resumes - 1).dailyCap.reached).toBe(true);
+    const after = derive(ticks, [], resumes + 1);
+    expect(after.dailyCap).toEqual({ reached: false, resumesAt: null });
+    expect(after.state).not.toBe('daily_cap_reached');
+  });
+
+  test('stale: every orbit that has ticked is overdue', () => {
+    const s = derive(allOk(3 * HOUR));
+    expect(s.state).toBe('stale');
+    expect(s.detail).toContain(at(3 * HOUR));
+    expect(s.orbits.every((o) => o.status === 'stale')).toBe(true);
+  });
+
+  test('one orbit overdue while another is fresh is not stale', () => {
+    const ticks = [tk('workloads', 4, [], 3 * HOUR), ...allOk().slice(1)];
+    expect(derive(ticks).state).toBe('nothing_found');
+  });
+
+  test('investigations_failing: failing with no recognised cause', () => {
+    const s = derive(allFailing(null));
+    expect(s.state).toBe('investigations_failing');
+    expect(s.detail).toContain('10 of 10');
+  });
+
+  test('partially_degraded: a few checks did not complete', () => {
+    const s = derive([tk('workloads', 4, [null]), ...allOk().slice(1)]);
+    expect(s.state).toBe('partially_degraded');
+    expect(s.detail).toContain('1 of 10');
+  });
+
+  test('nothing_found: all ok and no open verdicts, saying what was checked', () => {
+    const s = derive(allOk());
+    expect(s.state).toBe('nothing_found');
+    expect(s.headline).toBe('Nothing needs your attention');
+    expect(s.detail).toBe(
+      `Nothing found after 10 checks by 4 orbits in namespace ${NS}: read 0 pods, 1 network policies. Last checked at ${at(MIN)}.`,
+    );
+    expect(s.checked).toEqual({
+      namespace: NS, orbits: 4, checks: 10, resources: { pods: 0, networkpolicies: 1 }, lastCheckedAt: at(MIN),
+    });
+    expect(s.orbits.map((o) => o.status)).toEqual(['ok', 'ok', 'ok', 'ok']);
+  });
+
+  test('healthy: all ok with open verdicts', () => {
+    const s = derive(allOk(), [openVerdict()]);
+    expect(s.state).toBe('healthy');
+    expect(s.detail).toBe('10 checks in the last scan by 4 orbits.');
+  });
+
+  test('an empty watch namespace gets the empty-namespace detail (E14)', () => {
+    const s = derive(allOk(MIN, {}));
+    expect(s.state).toBe('nothing_found');
+    expect(s.detail).toContain(`namespace ${NS} has no objects Orbital can read`);
+    expect(s.detail).toContain('namespace.watch');
+  });
+
+  test('cluster-scoped lists (always non-empty) do not hide an empty namespace', () => {
+    const s = derive(allOk(MIN, { pods: 0, clusterroles: 60, clusterrolebindings: 40 }));
+    expect(s.detail).toContain('has no objects Orbital can read');
+  });
+});
+
+describe('deriveSetupStatus: precedence and orbit pending', () => {
+  test('E8: an unreachable API wins over a missing model key and both are listed', () => {
+    const ticks = [
+      tk('workloads', 4, [FAILURE_CAUSE.kubeUnreachable, FAILURE_CAUSE.kubeUnreachable, FAILURE_CAUSE.noModelKey, FAILURE_CAUSE.noModelKey], MIN, { kubeApi: 'unreachable' }),
+    ];
+    const s = derive(ticks);
+    expect(s.state).toBe('kube_api_unreachable');
+    const states = s.issues.map((i) => i.state);
+    expect(states).toContain('kube_api_unreachable');
+    expect(states).toContain('model_not_configured');
+    expect(s.issues[0]).toMatchObject({ state: s.state, headline: s.headline, detail: s.detail });
+  });
+
+  test('E3: orbits that have not ticked are pending and the primary comes from the ticked ones', () => {
+    const s = derive([tk('workloads', 4, [])]);
+    expect(s.orbits.map((o) => o.status)).toEqual(['ok', 'pending', 'pending', 'pending']);
+    expect(s.state).toBe('nothing_found');
+    expect(s.checked.orbits).toBe(1);
+  });
+
+  test('every state is reachable and listed in SETUP_STATES', () => {
+    expect([...SETUP_STATES]).toEqual([
+      'waiting_for_first_scan', 'kube_api_unreachable', 'rbac_denied', 'model_not_configured', 'model_rejected',
+      'model_out_of_credit', 'model_unreachable', 'model_rate_limited', 'daily_cap_reached', 'stale',
+      'investigations_failing', 'partially_degraded', 'nothing_found', 'healthy',
+    ]);
+  });
+});
+
+describe('PP4: every output string is a known template', () => {
+  function scenarios(): SetupStatus[] {
+    const out: SetupStatus[] = [];
+    out.push(derive([]));
+    out.push(derive(allOk()), derive(allOk(), [openVerdict()]), derive(allOk(MIN, {})), derive(allOk(3 * HOUR)));
+    out.push(derive(allOk().map((t) => ({ ...t, attempted: 0, completed: 0, dailyCapReached: true }))));
+    out.push(derive(allOk(MIN, { pods: 3, deployments: 2, events: 1, rolebindings: 1, clusterrolebindings: 9, roles: 1, clusterroles: 70, networkpolicies: 2, services: 4 })));
+    for (const cause of ALL_FAILURE_CAUSES) {
+      out.push(derive(allFailing(cause)));
+      out.push(derive([tk('workloads', 4, [cause]), ...allOk().slice(1)]));
+      out.push(derive(allFailing(cause, MIN, { kubeApi: 'unreachable' })));
+    }
+    out.push(derive(allFailing(null)), derive([tk('workloads', 4, [null]), ...allOk().slice(1)]));
+    return out;
+  }
+
+  test('every state is produced by at least one scenario', () => {
+    const seen = new Set<SetupState>();
+    for (const s of scenarios()) for (const i of s.issues) seen.add(i.state);
+    expect([...seen].sort()).toEqual([...SETUP_STATES].sort());
+  });
+
+  test('headline, detail and every issue string match a template after substituting only fixed placeholders', () => {
+    const matchesTemplate = (text: string) => SETUP_TEMPLATE_REGEXES.some((re) => re.test(text));
+    let checked = 0;
+    for (const s of scenarios()) {
+      const strings = [s.headline, s.detail, ...s.issues.flatMap((i) => [i.headline, i.detail])];
+      for (const text of strings) {
+        if (text === null) continue;
+        if (!matchesTemplate(text)) throw new Error(`not a known template: ${JSON.stringify(text)}`);
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(100);
+  });
+
+  test('a string that is not a template does not match (the regexes are anchored)', () => {
+    const matchesTemplate = (text: string) => SETUP_TEMPLATE_REGEXES.some((re) => re.test(text));
+    expect(matchesTemplate('Waiting for the first scan and also user "x" cannot list pods')).toBe(false);
+    expect(matchesTemplate('RBAC denied a read')).toBe(true);
+  });
+});

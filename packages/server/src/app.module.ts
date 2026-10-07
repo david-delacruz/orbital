@@ -1,3 +1,4 @@
+import { StatusController } from './status/status.controller.js';
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ServeStaticModule } from '@nestjs/serve-static';
@@ -23,7 +24,7 @@ import { KubeClusterReader, createClusterApis, type ClusterReader } from './clus
       exclude: ['/api/{*splat}', '/events', '/health'],
     }),
   ],
-  controllers: [VerdictsController, ApplyController, ApprovalsController, EventsController, HealthController, MetaController, ClusterController, ScanController],
+  controllers: [VerdictsController, ApplyController, ApprovalsController, EventsController, HealthController, MetaController, ClusterController, ScanController, StatusController],
   providers: [
     { provide: VerdictStoreService, useFactory: () => new VerdictStoreService() },
     {

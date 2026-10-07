@@ -37,6 +37,7 @@ export class HealthController {
         msSinceLastEntry: orchestratorHealth.msSinceLastEntry,
         investigations: orchestratorHealth.investigations,
       },
+      setup: orchestratorHealth.setup ?? null,
       evidenceLog: {
         skippedEntryCount: this.store.getSkippedEntryCount(),
         lastSkipAt: this.store.getLastSkipAt(),

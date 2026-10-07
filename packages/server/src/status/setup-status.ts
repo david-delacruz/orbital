@@ -1,0 +1,186 @@
+import {
+  FAILURE_CAUSE, TICK_ORBITS, type ResourceKey, type TickSummary, type Verdict,
+} from '@orbital/core';
+import { KUBE_DENIED_PREFIX, computeInvestigationHealth, latestPerOrbit } from '../investigation-health.js';
+import { NOTHING_FOUND_EMPTY_DETAIL, SETUP_COPY, fillTemplate, formatResources } from './setup-copy.js';
+
+/** What Orbital is doing right now, derived from the orchestrator's tick summaries (ADR 0010).
+ *  Every string comes from the fixed templates in setup-copy.ts. */
+export const SETUP_STATES = [
+  'waiting_for_first_scan', 'kube_api_unreachable', 'rbac_denied', 'model_not_configured', 'model_rejected',
+  'model_out_of_credit', 'model_unreachable', 'model_rate_limited', 'daily_cap_reached', 'stale',
+  'investigations_failing', 'partially_degraded', 'nothing_found', 'healthy',
+] as const;
+export type SetupState = (typeof SETUP_STATES)[number];
+
+export interface SetupIssue { state: SetupState; headline: string; detail: string | null }
+
+export type OrbitLabel = 'Workloads' | 'Network' | 'Identity' | 'Posture';
+export type OrbitRunStatus = 'pending' | 'ok' | 'partial' | 'failing' | 'paused' | 'stale';
+
+export interface SetupStatus extends SetupIssue {
+  issues: SetupIssue[];
+  orbits: Array<{ orbit: OrbitLabel; status: OrbitRunStatus; lastTickAt: string | null; attempted: number; failed: number }>;
+  checked: {
+    namespace: string | null; orbits: number; checks: number;
+    resources: Partial<Record<ResourceKey, number>>; lastCheckedAt: string | null;
+  };
+  dailyCap: { reached: boolean; resumesAt: string | null };
+  generatedAt: string;
+}
+
+const ORBIT_LABEL: Record<TickSummary['orbit'], OrbitLabel> = {
+  workloads: 'Workloads', network: 'Network', identity: 'Identity', posture: 'Posture',
+};
+
+/** Orbits start this far apart (main.ts) and the last one waits for the others' timeouts. */
+const ORBIT_STAGGER_MS = 30_000;
+const STALE_MARGIN_MS = 120_000;
+const INVESTIGATION_TIMEOUT_MS = 120_000; // DEFAULT_INVESTIGATION_TIMEOUT_MS
+
+/** DD9: how long after its last run an orbit may stay silent before it counts as overdue. */
+export function orbitStaleThresholdMs(scheduleIntervalMs: number, kinds: number): number {
+  return scheduleIntervalMs + kinds * INVESTIGATION_TIMEOUT_MS + 3 * ORBIT_STAGGER_MS + STALE_MARGIN_MS;
+}
+
+export function isOrbitStale(tick: TickSummary, nowMs: number, scheduleIntervalMs: number): boolean {
+  const elapsed = Math.max(0, nowMs - Date.parse(tick.finishedAt)); // a future timestamp clamps to 0
+  return elapsed > orbitStaleThresholdMs(scheduleIntervalMs, tick.kinds);
+}
+
+export function computeOrbitStatuses(
+  ticks: readonly TickSummary[], nowMs: number, scheduleIntervalMs: number,
+): SetupStatus['orbits'] {
+  const latest = new Map(latestPerOrbit(ticks).map((t) => [t.orbit, t]));
+  return TICK_ORBITS.map((orbit) => {
+    const t = latest.get(orbit);
+    if (!t) return { orbit: ORBIT_LABEL[orbit], status: 'pending' as const, lastTickAt: null, attempted: 0, failed: 0 };
+    const failed = t.failed.length;
+    let status: OrbitRunStatus;
+    if (isOrbitStale(t, nowMs, scheduleIntervalMs)) status = 'stale';
+    else if (t.dailyCapReached && t.attempted === 0) status = 'paused';
+    else if (failed === 0) status = 'ok';
+    else if (failed >= t.attempted) status = 'failing';
+    else status = 'partial';
+    return { orbit: ORBIT_LABEL[orbit], status, lastTickAt: t.finishedAt, attempted: t.attempted, failed };
+  });
+}
+
+/** The next 00:00 UTC strictly after `iso` (when the daily spend cap rolls over). */
+function nextUtcMidnight(iso: string): number {
+  const d = new Date(iso);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+}
+
+/** Namespaced lists only: cluster roles and bindings exist in every cluster, so counting them
+ *  would hide an empty watch namespace. */
+const NAMESPACED_KEYS: readonly ResourceKey[] = ['pods', 'deployments', 'events', 'rolebindings', 'roles', 'networkpolicies', 'services'];
+
+const UNRESOLVED_STATUSES = new Set(['Open', 'Investigating']);
+
+export interface DeriveSetupStatusInput {
+  verdicts: Verdict[];
+  ticks: TickSummary[];
+  nowMs: number;
+  scheduleIntervalMs: number;
+  namespace: string | null;
+}
+
+export function deriveSetupStatus(input: DeriveSetupStatusInput): SetupStatus {
+  const { verdicts, ticks, nowMs, scheduleIntervalMs } = input;
+  const generatedAt = new Date(nowMs).toISOString();
+  const latest = latestPerOrbit(ticks);
+  const orbits = computeOrbitStatuses(ticks, nowMs, scheduleIntervalMs);
+
+  const issueOf = (state: SetupState, detail: string | null): SetupIssue => ({
+    state, headline: SETUP_COPY[state].headline, detail,
+  });
+  const toStatus = (issues: SetupIssue[], rest: Omit<SetupStatus, keyof SetupIssue | 'issues' | 'generatedAt'>): SetupStatus => ({
+    ...issues[0]!, issues, generatedAt, ...rest,
+  });
+
+  if (latest.length === 0) {
+    return toStatus([issueOf('waiting_for_first_scan', SETUP_COPY.waiting_for_first_scan.detail)], {
+      orbits,
+      checked: { namespace: input.namespace, orbits: 0, checks: 0, resources: {}, lastCheckedAt: null },
+      dailyCap: { reached: false, resumesAt: null },
+    });
+  }
+
+  const health = computeInvestigationHealth(verdicts, nowMs, scheduleIntervalMs, ticks);
+  const A = health.attempted ?? 0;
+  const F = health.failedLastTick ?? 0;
+  const causes = new Set<string>();
+  for (const t of latest) for (const f of t.failed) if (f.cause) causes.add(f.cause);
+  const namespace = latest[0]!.namespace ?? input.namespace;
+  const lastCheckedAt = latest.map((t) => t.finishedAt).sort().at(-1)!;
+
+  const resources: Partial<Record<ResourceKey, number>> = {};
+  for (const t of latest) {
+    for (const [key, count] of Object.entries(t.resourcesRead) as Array<[ResourceKey, number]>) {
+      resources[key] = Math.max(resources[key] ?? 0, count);
+    }
+  }
+
+  const capped = latest.filter((t) => t.dailyCapReached);
+  const resumesAtMs = capped.length > 0 ? nextUtcMidnight(capped.map((t) => t.finishedAt).sort().at(-1)!) : null;
+  const capReached = resumesAtMs !== null && nowMs < resumesAtMs;
+  const resumesAt = capReached ? new Date(resumesAtMs).toISOString() : null;
+
+  const issues: SetupIssue[] = [];
+  const ns = namespace ?? '';
+
+  if (latest.some((t) => t.kubeApi === 'unreachable') || causes.has(FAILURE_CAUSE.kubeUnreachable)) {
+    issues.push(issueOf('kube_api_unreachable', SETUP_COPY.kube_api_unreachable.detail));
+  }
+  const rbacCause =
+    [...causes].find((c) => c.startsWith(KUBE_DENIED_PREFIX)) ??
+    (causes.has(FAILURE_CAUSE.kubeUnauthorized) ? FAILURE_CAUSE.kubeUnauthorized : undefined);
+  if (rbacCause) issues.push(issueOf('rbac_denied', fillTemplate(SETUP_COPY.rbac_denied.detail, { cause: rbacCause, ns })));
+  if (causes.has(FAILURE_CAUSE.noModelKey)) issues.push(issueOf('model_not_configured', SETUP_COPY.model_not_configured.detail));
+  if (causes.has(FAILURE_CAUSE.modelCredentials)) issues.push(issueOf('model_rejected', SETUP_COPY.model_rejected.detail));
+  if (causes.has(FAILURE_CAUSE.modelBilling)) issues.push(issueOf('model_out_of_credit', SETUP_COPY.model_out_of_credit.detail));
+  // Transient model trouble is only a headline problem when most checks are failing; otherwise it
+  // is covered by partially_degraded below.
+  if (health.failing && causes.has(FAILURE_CAUSE.modelUnreachable)) {
+    issues.push(issueOf('model_unreachable', SETUP_COPY.model_unreachable.detail));
+  }
+  if (health.failing && causes.has(FAILURE_CAUSE.modelRateLimited)) {
+    issues.push(issueOf('model_rate_limited', fillTemplate(SETUP_COPY.model_rate_limited.detail, { n: [F, A] })));
+  }
+  if (capReached) {
+    issues.push(issueOf('daily_cap_reached', fillTemplate(SETUP_COPY.daily_cap_reached.detail, { time: resumesAt! })));
+  }
+  if (orbits.filter((o) => o.status !== 'pending').every((o) => o.status === 'stale')) {
+    issues.push(issueOf('stale', fillTemplate(SETUP_COPY.stale.detail, { time: lastCheckedAt })));
+  }
+  // Failing for a reason nothing above explains (unknown cause, timeouts, a generic read failure).
+  if (health.failing && issues.every((i) => i.state === 'daily_cap_reached' || i.state === 'stale')) {
+    issues.push(issueOf('investigations_failing', fillTemplate(SETUP_COPY.investigations_failing.detail, { n: [F, A] })));
+  }
+  if (health.degraded) {
+    issues.push(issueOf('partially_degraded', fillTemplate(SETUP_COPY.partially_degraded.detail, { n: [F, A] })));
+  }
+
+  if (issues.length === 0) {
+    const openVerdicts = verdicts.filter((v) => UNRESOLVED_STATUSES.has(v.status)).length;
+    const orbitCount = latest.length;
+    if (openVerdicts > 0) {
+      issues.push(issueOf('healthy', fillTemplate(SETUP_COPY.healthy.detail, { n: [A, orbitCount] })));
+    } else {
+      const empty = NAMESPACED_KEYS.reduce((n, k) => n + (resources[k] ?? 0), 0) === 0;
+      const detail = empty
+        ? fillTemplate(NOTHING_FOUND_EMPTY_DETAIL, { n: [A, orbitCount], ns })
+        : fillTemplate(SETUP_COPY.nothing_found.detail, {
+          n: [A, orbitCount], ns, resources: formatResources(resources), time: lastCheckedAt,
+        });
+      issues.push(issueOf('nothing_found', detail));
+    }
+  }
+
+  return toStatus(issues, {
+    orbits,
+    checked: { namespace, orbits: latest.length, checks: A, resources, lastCheckedAt },
+    dailyCap: { reached: capReached, resumesAt },
+  });
+}

@@ -1,8 +1,10 @@
-import { computeInvestigationHealth, type InvestigationHealth } from './investigation-health.js';
+import { computeInvestigationHealth, latestPerOrbit, type InvestigationHealth } from './investigation-health.js';
+import { deriveSetupStatus, isOrbitStale, type SetupStatus } from './status/setup-status.js';
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import {
-  JsonlAuditStore, parseVerdictFromEntry, parseApprovalEventFromEntry, DEFAULT_INVESTIGATION_TIMEOUT_MS,
-  type Verdict, type ReadStats, type AuditEntry, type ApprovalLifecycleEvent,
+  JsonlAuditStore, parseVerdictFromEntry, parseApprovalEventFromEntry, parseTickSummaryFromEntry,
+  DEFAULT_INVESTIGATION_TIMEOUT_MS,
+  type Verdict, type ReadStats, type AuditEntry, type ApprovalLifecycleEvent, type TickSummary,
 } from '@orbital/core';
 
 export interface OrbitStatus {
@@ -23,6 +25,8 @@ export interface OrchestratorHealth {
   scheduleIntervalMs: number;
   /** Whether investigations are completing, not merely whether the orchestrator is alive. */
   investigations?: InvestigationHealth;
+  /** What Orbital is doing right now (first scan, model setup, RBAC, spend cap...), from tick summaries. */
+  setup?: SetupStatus;
 }
 
 /** REM-FIX MEDIUM (recheck of 44fcdb5, finding 5): result of the periodic
@@ -61,6 +65,9 @@ const STALENESS_MULTIPLIER = 2.5;
  *  timed-out investigation's own Inconclusive verdict is still in flight. */
 const INVESTIGATION_TIMEOUT_MARGIN_MS = 30_000;
 
+/** Ticks kept per orbit; the health and setup rules only read the newest one. */
+const TICKS_PER_ORBIT = 8;
+
 /** REM-FIX MEDIUM (recheck of 44fcdb5, finding 5): how often (in poll ticks) to run the full
  *  JsonlAuditStore.verifyChain() chain-integrity check. verifyChain() re-reads and re-hashes
  *  the ENTIRE evidence log (unlike poll()'s own incremental `fromSeq`-bounded read), so it must
@@ -95,7 +102,20 @@ export function computeOrchestratorHealth(
   scheduleIntervalMs: number,
   nowMs: number = Date.now(),
   investigationTimeoutMs: number = DEFAULT_INVESTIGATION_TIMEOUT_MS,
+  ticks: readonly TickSummary[] = [],
 ): OrchestratorHealth {
+  const latest = latestPerOrbit(ticks);
+  if (latest.length > 0) {
+    // DD9: with tick summaries, a quiet healthy cluster is proof of life (a tick is written every
+    // run), so staleness is per orbit against its own cadence: degraded iff EVERY orbit that has
+    // ticked is overdue. The 2.5x-since-any-entry rule below is only the fallback.
+    return {
+      degraded: latest.every((t) => isOrbitStale(t, nowMs, scheduleIntervalMs)),
+      lastEntryAt,
+      msSinceLastEntry: lastEntryAt === null ? null : Math.max(0, nowMs - new Date(lastEntryAt).getTime()),
+      scheduleIntervalMs,
+    };
+  }
   if (lastEntryAt === null) {
     return { degraded: false, lastEntryAt: null, msSinceLastEntry: null, scheduleIntervalMs };
   }
@@ -154,6 +174,8 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
   // (throttled — see CHAIN_CHECK_INTERVAL_POLLS). null until the first poll has run it.
   private chainIntegrity: ChainIntegrity | null = null;
   private pollCount = 0;
+  // Newest tick summaries per orbit (see TICKS_PER_ORBIT). Cleared when the live file rotates.
+  private readonly ticks = new Map<string, TickSummary[]>();
 
   constructor(
     auditLogPath: string = process.env.ORBITAL_AUDIT_LOG_PATH ?? '/data/evidence.jsonl',
@@ -251,6 +273,7 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
         console.warn('[server] VerdictStore detected a live-file rotation, resetting cursor');
         this.lastSeq = 0;
         this.lastHash = null;
+        this.ticks.clear();
       }
 
       for (const entry of entries) {
@@ -283,6 +306,15 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
         if (approvalEvent) {
           for (const listener of this.listeners) listener({ type: 'remediation-status', event: approvalEvent });
         }
+        // Tick summaries (orbital.tick) carry what each orbit run attempted, failed and read. A
+        // malformed one is skipped and logged like a bad verdict; it must never emit a fatal error.
+        let tick: TickSummary | undefined;
+        try {
+          tick = parseTickSummaryFromEntry(entry);
+        } catch (err) {
+          console.error(`[server] skipping invalid tick summary seq=${entry.seq}:`, err instanceof Error ? err.name : typeof err);
+        }
+        if (tick) this.pushTick(tick);
         if (entry.tool !== 'verdict.append') continue;
         let verdict: Verdict;
         try {
@@ -372,10 +404,32 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
    *  the signal HealthController and the UI's degraded banner both read. */
   getOrchestratorHealth(nowMs: number = Date.now()): OrchestratorHealth {
     const scheduleIntervalMs = Number(process.env.ORBITAL_SCHEDULE_INTERVAL_MS ?? 60_000);
+    const ticks = this.getTicks();
     return {
-      ...computeOrchestratorHealth(this.lastEntryAt, scheduleIntervalMs, nowMs),
-      investigations: computeInvestigationHealth(this.list(), nowMs, scheduleIntervalMs),
+      ...computeOrchestratorHealth(this.lastEntryAt, scheduleIntervalMs, nowMs, DEFAULT_INVESTIGATION_TIMEOUT_MS, ticks),
+      investigations: computeInvestigationHealth(this.list(), nowMs, scheduleIntervalMs, ticks),
+      setup: deriveSetupStatus({
+        verdicts: this.list(), ticks, nowMs, scheduleIntervalMs,
+        namespace: process.env.ORBITAL_WATCH_NAMESPACE?.trim() || null,
+      }),
     };
+  }
+
+  private pushTick(tick: TickSummary): void {
+    const list = this.ticks.get(tick.orbit) ?? [];
+    list.push(tick);
+    if (list.length > TICKS_PER_ORBIT) list.splice(0, list.length - TICKS_PER_ORBIT);
+    this.ticks.set(tick.orbit, list);
+  }
+
+  /** Every retained tick summary (up to the newest few per orbit). */
+  getTicks(): TickSummary[] {
+    return [...this.ticks.values()].flat();
+  }
+
+  /** The newest tick of each orbit. */
+  latestTicks(): TickSummary[] {
+    return latestPerOrbit(this.getTicks());
   }
 
   subscribe(fn: (event: VerdictStoreEvent) => void): () => void {

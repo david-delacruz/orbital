@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { HealthController } from './health.controller.js';
+import { deriveSetupStatus } from '../status/setup-status.js';
 import { VerdictStoreService, type OrchestratorHealth, type ChainIntegrity } from '../verdict-store.service.js';
 
 describe('HealthController', () => {
@@ -29,6 +30,22 @@ describe('HealthController', () => {
     }).compile();
     app = moduleRef.createNestApplication();
     await app.init();
+  });
+
+  test('GET /health includes the setup status and stays 200 when investigations are failing', async () => {
+    const setup = deriveSetupStatus({ verdicts: [], ticks: [], nowMs: Date.now(), scheduleIntervalMs: 60_000, namespace: 'apps' });
+    fakeStore.getOrchestratorHealth = () => ({
+      degraded: false, lastEntryAt: null, msSinceLastEntry: null, scheduleIntervalMs: 60_000,
+      setup: { ...setup, state: 'investigations_failing' },
+    });
+    const res = await request(app.getHttpServer()).get('/health');
+    expect(res.status).toBe(200);
+    expect(res.body.setup.state).toBe('investigations_failing');
+  });
+
+  test('GET /health reports setup null when the store has none', async () => {
+    const res = await request(app.getHttpServer()).get('/health');
+    expect(res.body.setup).toBeNull();
   });
 
   test('GET /health returns 200 with status ok once the app is up, even when the orchestrator is healthy', async () => {
