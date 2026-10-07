@@ -25,7 +25,7 @@ network:
 EOF
 kubectl create namespace orbital
 kubectl -n orbital create secret generic orbital-llm --from-literal=api-key="$LLM_API_KEY"
-helm install orbital oci://ghcr.io/volkz/charts/orbital --version 0.2.0 -n orbital -f orbital-values.yaml \
+helm install orbital oci://ghcr.io/volkz/charts/orbital --version 0.3.0 -n orbital -f orbital-values.yaml \
   --set models.local.existingSecret=orbital-llm --set models.byo.existingSecret=orbital-llm
 kubectl -n orbital port-forward svc/orbital-server 8080:80   # then open http://localhost:8080
 ```
@@ -118,14 +118,14 @@ values file. See `docs/decisions/0010-remediation-opt-in-and-first-run-status.md
   SHA are recorded in the public Rekor transparency log.
 
 ```bash
-cosign verify ghcr.io/volkz/orbital:0.2.0 \
-  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.2.0 \
+cosign verify ghcr.io/volkz/orbital:0.3.0 \
+  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.3.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-cosign verify ghcr.io/volkz/charts/orbital:0.2.0 \
-  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.2.0 \
+cosign verify ghcr.io/volkz/charts/orbital:0.3.0 \
+  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.3.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-docker buildx imagetools inspect ghcr.io/volkz/orbital:0.2.0 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/volkz/orbital:0.2.0 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/volkz/orbital:0.3.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/volkz/orbital:0.3.0 --format '{{ json .Provenance }}'
 ```
 
 There is no `latest` tag; pin a version or digest (`image.digest`).
