@@ -203,9 +203,39 @@ describe('ScanService with remote clusters (ADR 0013)', () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  test('one scan at a time across clusters', () => {
-    const { service } = mk();
+  // Changed test (Fable review SHOULD): the P3 test asserted "one scan at a time across clusters". A remote scan
+  // takes minutes against a possibly tar-pitted remote, so it must not hold the slot of the local cluster.
+  test('a scan of one cluster does not block a scan of another; the same cluster is still one at a time', () => {
+    const { service, run } = mk();
+    expect(service.request(['workloads'], 'remote-b')).toMatchObject({ accepted: true });
+    expect(service.request(['network'], 'remote-b')).toMatchObject({ accepted: false, reason: 'busy' });
+    expect(service.request(['workloads'])).toMatchObject({ accepted: true });
+    expect(service.request(['network'])).toMatchObject({ accepted: false, reason: 'busy' });
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  test('the cooldown is per cluster too', async () => {
+    const { service, release, advance } = mk();
     service.request(['workloads'], 'remote-b');
-    expect(service.request(['workloads'])).toMatchObject({ accepted: false, reason: 'busy' });
+    release.forEach((r) => r());
+    await flush();
+    expect(service.request(['workloads'], 'remote-b')).toMatchObject({ accepted: false, reason: 'cooldown' });
+    expect(service.request(['workloads'])).toMatchObject({ accepted: true });
+    advance(61_000);
+    expect(service.request(['workloads'], 'remote-b')).toMatchObject({ accepted: true });
+  });
+
+  test('a remote scan checks the CLUSTER\'s own daily cap, not only the global one', () => {
+    const exhausted = { exhausted: () => true } as unknown as RunConfig['dailyBudget'];
+    const withCap = setup({
+      dailyBudget: new DailyBudget({ maxUsd: 10 }),
+      targets: [
+        { orbit: 'workloads', config: cfg('workloads') },
+        { orbit: 'workloads', cluster: 'remote-b', config: { ...remoteCfg('workloads'), dailyBudget: exhausted } as RunConfig },
+      ],
+    });
+    expect(withCap.service.request(['workloads'], 'remote-b')).toMatchObject({ accepted: false, reason: 'daily-cap' });
+    expect(withCap.run).not.toHaveBeenCalled();
+    expect(withCap.service.request(['workloads'])).toMatchObject({ accepted: true }); // local keeps scanning
   });
 });

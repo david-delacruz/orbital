@@ -68,6 +68,10 @@ export class ScanService {
   private readonly now: () => number;
   private readonly run: (config: RunConfig) => Promise<RunResult>;
   private state: ScanStatus = { running: false, orbits: [], startedAt: null, finishedAt: null };
+  /** One scan at a time PER CLUSTER, and a cooldown per cluster: a remote scan (minutes, possibly against a slow
+   *  remote) never holds the local cluster's slot. `state` reports the most recently started scan. */
+  private readonly runningClusters = new Set<string>();
+  private readonly finishedAtByCluster = new Map<string, number>();
 
   constructor(opts: ScanServiceOptions) {
     this.targets = new Map(opts.targets.map((t) => [targetKey(t.cluster ?? LOCAL_CLUSTER_ID, t.orbit), t.config]));
@@ -95,21 +99,25 @@ export class ScanService {
     if (unknown.length > 0) {
       return { accepted: false, reason: 'unknown-orbit', message: `Unknown orbit: ${unknown.join(', ')}.` };
     }
-    if (this.state.running) {
+    if (this.runningClusters.has(cluster)) {
       return { accepted: false, reason: 'busy', message: 'A scan is already running.' };
     }
-    const sinceLast = this.state.finishedAt ? this.now() - Date.parse(this.state.finishedAt) : Infinity;
+    const lastFinished = this.finishedAtByCluster.get(cluster);
+    const sinceLast = lastFinished !== undefined ? this.now() - lastFinished : Infinity;
     if (sinceLast < this.cooldownMs) {
       const wait = Math.ceil((this.cooldownMs - sinceLast) / 1000);
       return { accepted: false, reason: 'cooldown', message: `Please wait ${wait}s before scanning again.` };
     }
-    if (this.dailyBudget?.exhausted()) {
+    // The global cap, and for a remote cluster its own cap (its runs carry a composite budget).
+    const clusterExhausted = wanted.some((o) => this.targets.get(targetKey(cluster, o))?.dailyBudget?.exhausted());
+    if (this.dailyBudget?.exhausted() || clusterExhausted) {
       return {
         accepted: false, reason: 'daily-cap',
         message: 'The daily spend cap has been reached. Scans resume at 00:00 UTC.',
       };
     }
 
+    this.runningClusters.add(cluster);
     this.state = { running: true, orbits: wanted, cluster, startedAt: new Date(this.now()).toISOString(), finishedAt: null };
     const forced = this.inputGate?.forced();
     void Promise.allSettled(wanted.map((o) => this.run({ ...this.targets.get(targetKey(cluster, o))!, inputGate: forced })))
@@ -126,6 +134,10 @@ export class ScanService {
         console.log(
           `[scan] finished: est. cost $${estimatedUsd.toFixed(4)}, today $${Math.round(spentTodayUsd * 1e4) / 1e4} of ${cap} cap`,
         );
+        this.runningClusters.delete(cluster);
+        this.finishedAtByCluster.set(cluster, this.now());
+        // Another cluster may still be scanning: the status stays "running" until the last one ends.
+        if (this.runningClusters.size > 0) return;
         this.state = {
           ...this.state,
           running: false,
