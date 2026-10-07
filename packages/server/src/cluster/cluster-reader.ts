@@ -1,6 +1,7 @@
+import type { ResolvedScope, ScopeSource } from './scope-resolver.js';
 import { AppsV1Api, CoreV1Api, KubeConfig, NetworkingV1Api, RbacAuthorizationV1Api } from '@kubernetes/client-node';
 
-/** Read-only view of the watched namespace (see docs/decisions/0007). Every method here is a
+/** Read-only view of the watched namespaces (see docs/decisions/0007). Every method here is a
  *  `get` or `list`; the spec enumerates this class against a write-verb denylist. */
 
 export interface ClusterApis {
@@ -69,8 +70,18 @@ export interface LiveObservation {
   drift: string[];
 }
 
+/** Thrown when a namespace outside the watch scope is requested; the controller answers 400. */
+export class NamespaceOutOfScopeError extends Error {
+  constructor() {
+    super('namespace-out-of-scope');
+    this.name = 'NamespaceOutOfScopeError';
+  }
+}
+
 export interface ClusterReader {
-  inventory(): Promise<Inventory>;
+  scope(): Promise<ResolvedScope>;
+  /** Lists `namespace` (default: the first namespace in scope); refuses any namespace outside the scope. */
+  inventory(namespace?: string): Promise<Inventory>;
   observe(ref: string, snapshot: Record<string, unknown>): Promise<LiveObservation>;
 }
 
@@ -84,13 +95,13 @@ export interface ParsedRef {
 }
 
 /** Evidence refs are model output built from cluster text, so they are untrusted: the kind comes
- *  from a fixed table, the name must be a plain Kubernetes name, and the namespace must be the
- *  watched one. Anything else is refused before a single API call is made. */
-export function parseEvidenceRef(ref: string, watchNamespace: string): ParsedRef | undefined {
+ *  from a fixed table, the name must be a plain Kubernetes name, and the namespace must be in the
+ *  watch scope. Anything else is refused before a single API call is made. */
+export function parseEvidenceRef(ref: string, inScope: (namespace: string) => boolean): ParsedRef | undefined {
   const m = /^k8s:\/\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(ref);
   if (!m) return undefined;
   const [, namespace, kind, name] = m;
-  if (namespace !== watchNamespace || !KINDS.has(kind)) return undefined;
+  if (!inScope(namespace) || !KINDS.has(kind)) return undefined;
   if (name !== 'namespace-wide' && !K8S_NAME.test(name)) return undefined;
   return { namespace, kind, name };
 }
@@ -171,11 +182,16 @@ function countBy<T>(items: T[], key: (t: T) => string): Map<string, number> {
 export class KubeClusterReader implements ClusterReader {
   constructor(
     private readonly apis: ClusterApis,
-    private readonly namespace: string,
+    private readonly scopeSource: ScopeSource,
   ) {}
 
-  async inventory(): Promise<Inventory> {
-    const namespace = this.namespace;
+  scope(): Promise<ResolvedScope> {
+    return this.scopeSource.scope();
+  }
+
+  async inventory(requested?: string): Promise<Inventory> {
+    const namespace = requested ?? (await this.scopeSource.scope()).namespaces[0];
+    if (namespace === undefined || !(await this.scopeSource.inScope(namespace))) throw new NamespaceOutOfScopeError();
     const [pods, deployments, services] = await Promise.all([
       this.apis.core.listNamespacedPod({ namespace }),
       this.apis.apps.listNamespacedDeployment({ namespace }),
@@ -209,7 +225,8 @@ export class KubeClusterReader implements ClusterReader {
   }
 
   async observe(ref: string, snapshot: Record<string, unknown>): Promise<LiveObservation> {
-    const parsed = parseEvidenceRef(ref, this.namespace);
+    const watched = new Set((await this.scopeSource.scope()).namespaces);
+    const parsed = parseEvidenceRef(ref, (ns) => watched.has(ns));
     if (!parsed) return { ref, state: 'unsupported', facts: [], drift: [] };
     try {
       return await this.read(ref, parsed, snapshot);

@@ -916,3 +916,75 @@ describe('OrbitalView cluster header, grouping and filters', () => {
     });
   });
 });
+
+describe('OrbitalView namespace filter and summary (ADR 0011)', () => {
+  const inNs = (id: string, namespace: string | undefined, title: string) =>
+    makeVerdict({ id, status: 'Open', title, affectedAsset: namespace ? { namespace } : {} });
+
+  beforeEach(() => {
+    MockEventSource.instances = [];
+    vi.stubGlobal('EventSource', MockEventSource);
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  test('with several namespaces in scope, a Namespace select filters the open findings', async () => {
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue({ mode: 'all', namespaces: ['team-a', 'team-b'] });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([
+      inNs('VRD-A', 'team-a', 'finding in alpha'), inNs('VRD-B', 'team-b', 'finding in bravo'),
+    ]);
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    await screen.findByText(/finding in alpha/);
+    expect(screen.getByText(/finding in bravo/)).toBeDefined();
+
+    fireEvent.change(await screen.findByLabelText('Namespace'), { target: { value: 'team-b' } });
+    await waitFor(() => expect(screen.queryByText(/finding in alpha/)).toBeNull());
+    expect(screen.getByText(/finding in bravo/)).toBeDefined();
+  });
+
+  test('the per-namespace summary lists counts and clicking a row sets the filter', async () => {
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue({ mode: 'all', namespaces: ['team-a', 'team-b', 'team-c'] });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([
+      inNs('VRD-A', 'team-a', 'finding in alpha'), inNs('VRD-B', 'team-b', 'finding in bravo'), inNs('VRD-B2', 'team-b', 'second in bravo'),
+    ]);
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    const list = await screen.findByRole('list', { name: 'Open findings by namespace' });
+    const buttons = Array.from(list.querySelectorAll('button')).map((b) => b.textContent);
+    expect(buttons[0]).toContain('team-b');
+    expect(buttons[0]).toContain('2 open');
+    expect(buttons[2]).toContain('team-c');
+    expect(buttons[2]).toContain('0 open');
+
+    fireEvent.click(list.querySelectorAll('button')[1]!);
+    await waitFor(() => expect(screen.queryByText(/finding in bravo/)).toBeNull());
+    expect(screen.getByText(/finding in alpha/)).toBeDefined();
+  });
+
+  test('a namespace without open findings says so instead of showing the setup panel', async () => {
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue({ mode: 'all', namespaces: ['team-a', 'team-b'] });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([inNs('VRD-A', 'team-a', 'finding in alpha')]);
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    fireEvent.change(await screen.findByLabelText('Namespace'), { target: { value: 'team-b' } });
+    await screen.findByText('No open findings in namespace team-b.');
+  });
+
+  test('with a single namespace in scope, neither control renders', async () => {
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue({ mode: 'single', namespaces: ['apps'] });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([inNs('VRD-A', 'apps', 'finding in apps')]);
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    await screen.findByText(/finding in apps/);
+    expect(screen.queryByLabelText('Namespace')).toBeNull();
+    expect(screen.queryByRole('list', { name: 'Open findings by namespace' })).toBeNull();
+  });
+
+  test('an unavailable scope renders no controls and the findings as before', async () => {
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue(undefined);
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([inNs('VRD-A', undefined, 'finding without namespace')]);
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    await screen.findByText(/finding without namespace/);
+    expect(screen.queryByLabelText('Namespace')).toBeNull();
+  });
+});

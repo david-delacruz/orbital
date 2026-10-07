@@ -1,5 +1,13 @@
 import { describe, test, expect, vi } from 'vitest';
-import { KubeClusterReader, parseEvidenceRef, type ClusterApis } from './cluster-reader.js';
+import { KubeClusterReader, NamespaceOutOfScopeError, parseEvidenceRef, type ClusterApis } from './cluster-reader.js';
+import type { ScopeSource } from './scope-resolver.js';
+
+function scopeOf(...namespaces: string[]): ScopeSource {
+  return {
+    scope: async () => ({ mode: 'list', namespaces }),
+    inScope: async (ns: string) => namespaces.includes(ns),
+  };
+}
 
 function notFound(): Error {
   return Object.assign(new Error('not found'), { code: 404 });
@@ -55,7 +63,7 @@ function makeApis(over: Partial<Record<keyof ClusterApis, unknown>> = {}): Clust
 
 describe('parseEvidenceRef', () => {
   test('accepts a plain ref in the watched namespace', () => {
-    expect(parseEvidenceRef('k8s://apps/pods/p-1', 'apps')).toEqual({ namespace: 'apps', kind: 'pods', name: 'p-1' });
+    expect(parseEvidenceRef('k8s://apps/pods/p-1', (ns) => ns === 'apps')).toEqual({ namespace: 'apps', kind: 'pods', name: 'p-1' });
   });
 
   test.each([
@@ -66,13 +74,13 @@ describe('parseEvidenceRef', () => {
     ['https://apps/pods/p', 'a non-k8s scheme'],
     ['k8s://apps/pods', 'a missing name'],
   ])('rejects %s (%s)', (ref) => {
-    expect(parseEvidenceRef(ref, 'apps')).toBeUndefined();
+    expect(parseEvidenceRef(ref, (ns) => ns === 'apps')).toBeUndefined();
   });
 });
 
 describe('KubeClusterReader.inventory', () => {
   test('summarises pods, deployments and services without leaking specs, env or annotations', async () => {
-    const reader = new KubeClusterReader(makeApis(), 'apps');
+    const reader = new KubeClusterReader(makeApis(), scopeOf('apps'));
     const inv = await reader.inventory();
 
     expect(inv.namespace).toBe('apps');
@@ -98,7 +106,7 @@ describe('KubeClusterReader.inventory', () => {
     });
     const reader = new KubeClusterReader(
       makeApis({ core: { ...makeApis().core, listNamespacedPod: vi.fn().mockResolvedValue({ items: [crashing] }) } }),
-      'apps',
+      scopeOf('apps'),
     );
     const inv = await reader.inventory();
     expect(inv.pods[0].problem).toBe('CrashLoopBackOff');
@@ -117,7 +125,7 @@ describe('KubeClusterReader.inventory: job pods', () => {
   async function inventoryOf(items: unknown[]) {
     const apis = makeApis();
     (apis.core.listNamespacedPod as ReturnType<typeof vi.fn>).mockResolvedValue({ items });
-    return new KubeClusterReader(apis, 'apps').inventory();
+    return new KubeClusterReader(apis, scopeOf('apps')).inventory();
   }
 
   test('a pod owned by a Job reports the kind and the CronJob name, without the schedule timestamp', async () => {
@@ -136,7 +144,7 @@ describe('KubeClusterReader.inventory: job pods', () => {
   });
 
   test('a Deployment pod keeps ownerKind ReplicaSet and its deployment name', async () => {
-    const inv = await new KubeClusterReader(makeApis(), 'apps').inventory();
+    const inv = await new KubeClusterReader(makeApis(), scopeOf('apps')).inventory();
     expect(inv.pods[0].ownerKind).toBe('ReplicaSet');
     expect(inv.pods[0].workload).toBe('finance-web');
   });
@@ -144,7 +152,7 @@ describe('KubeClusterReader.inventory: job pods', () => {
 
 describe('KubeClusterReader.observe', () => {
   test('pod still present: reports live facts and drift from the saved snapshot', async () => {
-    const reader = new KubeClusterReader(makeApis(), 'apps');
+    const reader = new KubeClusterReader(makeApis(), scopeOf('apps'));
     const r = await reader.observe('k8s://apps/pods/finance-web-5b88874bd-5gv5x', {
       phase: 'Pending',
       containerStatuses: [{ restartCount: 3 }],
@@ -157,13 +165,13 @@ describe('KubeClusterReader.observe', () => {
   test('pod gone: not-found with a plain explanation', async () => {
     const apis = makeApis();
     (apis.core.readNamespacedPod as ReturnType<typeof vi.fn>).mockRejectedValue(notFound());
-    const r = await new KubeClusterReader(apis, 'apps').observe('k8s://apps/pods/old-pod', {});
+    const r = await new KubeClusterReader(apis, scopeOf('apps')).observe('k8s://apps/pods/old-pod', {});
     expect(r.state).toBe('not-found');
     expect(r.drift[0]).toMatch(/no longer exists/);
   });
 
   test('namespace-wide services: compares the live count with what the agent saved', async () => {
-    const r = await new KubeClusterReader(makeApis(), 'apps').observe('k8s://apps/services/namespace-wide', { services: [] });
+    const r = await new KubeClusterReader(makeApis(), scopeOf('apps')).observe('k8s://apps/services/namespace-wide', { services: [] });
     expect(r.state).toBe('found');
     expect(r.facts).toEqual(expect.arrayContaining(['2 services', '1 NodePort', '1 ClusterIP']));
     expect(r.drift).toEqual(['agent saved 0 services, live has 2']);
@@ -172,19 +180,19 @@ describe('KubeClusterReader.observe', () => {
   test('rolebinding removed since the verdict: a fix is visible as not-found', async () => {
     const apis = makeApis();
     (apis.rbac.readNamespacedRoleBinding as ReturnType<typeof vi.fn>).mockRejectedValue(notFound());
-    const r = await new KubeClusterReader(apis, 'apps').observe('k8s://apps/rolebindings/orbit-workloads', {});
+    const r = await new KubeClusterReader(apis, scopeOf('apps')).observe('k8s://apps/rolebindings/orbit-workloads', {});
     expect(r.state).toBe('not-found');
     expect(r.drift[0]).toMatch(/no longer exists/);
   });
 
   test('rolebinding present: shows what it grants', async () => {
-    const r = await new KubeClusterReader(makeApis(), 'apps').observe('k8s://apps/rolebindings/orbit-workloads', {});
+    const r = await new KubeClusterReader(makeApis(), scopeOf('apps')).observe('k8s://apps/rolebindings/orbit-workloads', {});
     expect(r.facts).toEqual(expect.arrayContaining(['grants Role/orbit-workloads', 'to ServiceAccount orbital/orbit-workloads']));
   });
 
   test('an unsafe or unsupported ref never reaches the cluster', async () => {
     const apis = makeApis();
-    const reader = new KubeClusterReader(apis, 'apps');
+    const reader = new KubeClusterReader(apis, scopeOf('apps'));
     const r = await reader.observe('k8s://apps/secrets/db', {});
     expect(r.state).toBe('unsupported');
     expect(apis.core.readNamespacedPod).not.toHaveBeenCalled();
@@ -194,7 +202,7 @@ describe('KubeClusterReader.observe', () => {
   test('other API failures become an error state without leaking the message', async () => {
     const apis = makeApis();
     (apis.core.readNamespacedPod as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('connect ECONNREFUSED 10.43.0.1:443 token=abc'));
-    const r = await new KubeClusterReader(apis, 'apps').observe('k8s://apps/pods/p', {});
+    const r = await new KubeClusterReader(apis, scopeOf('apps')).observe('k8s://apps/pods/p', {});
     expect(r.state).toBe('error');
     expect(JSON.stringify(r)).not.toContain('token=abc');
   });
@@ -204,5 +212,52 @@ describe('KubeClusterReader.observe', () => {
     const calls = [...src.matchAll(/this\.apis\.(\w+)\.(\w+)\(/g)].map((m) => m[2]);
     expect(calls.length).toBeGreaterThan(5);
     for (const method of calls) expect(method).toMatch(/^(read|list)/);
+  });
+});
+
+describe('KubeClusterReader across namespaces (ADR 0011)', () => {
+  test('inventory(namespace) lists in that namespace', async () => {
+    const apis = makeApis();
+    const inv = await new KubeClusterReader(apis, scopeOf('team-a', 'team-b')).inventory('team-b');
+    expect(inv.namespace).toBe('team-b');
+    expect(apis.core.listNamespacedPod).toHaveBeenCalledWith({ namespace: 'team-b' });
+    expect(apis.apps.listNamespacedDeployment).toHaveBeenCalledWith({ namespace: 'team-b' });
+  });
+
+  test('inventory() with no argument uses the first resolved namespace', async () => {
+    const apis = makeApis();
+    const inv = await new KubeClusterReader(apis, scopeOf('team-a', 'team-b')).inventory();
+    expect(inv.namespace).toBe('team-a');
+    expect(apis.core.listNamespacedPod).toHaveBeenCalledWith({ namespace: 'team-a' });
+  });
+
+  test('inventory of a namespace outside the scope throws NamespaceOutOfScopeError and calls nothing', async () => {
+    const apis = makeApis();
+    await expect(new KubeClusterReader(apis, scopeOf('team-a')).inventory('kube-system')).rejects.toBeInstanceOf(NamespaceOutOfScopeError);
+    expect(apis.core.listNamespacedPod).not.toHaveBeenCalled();
+  });
+
+  test('inventory with an empty scope throws NamespaceOutOfScopeError (E1)', async () => {
+    const apis = makeApis();
+    await expect(new KubeClusterReader(apis, scopeOf()).inventory()).rejects.toBeInstanceOf(NamespaceOutOfScopeError);
+    expect(apis.core.listNamespacedPod).not.toHaveBeenCalled();
+  });
+
+  test('scope() delegates to the resolver', async () => {
+    expect(await new KubeClusterReader(makeApis(), scopeOf('a', 'b')).scope()).toEqual({ mode: 'list', namespaces: ['a', 'b'] });
+  });
+
+  test('observe of a ref in another watched namespace is read in that namespace', async () => {
+    const apis = makeApis();
+    const r = await new KubeClusterReader(apis, scopeOf('team-a', 'team-b')).observe('k8s://team-b/pods/p-1', {});
+    expect(r.state).toBe('found');
+    expect(apis.core.readNamespacedPod).toHaveBeenCalledWith({ name: 'p-1', namespace: 'team-b' });
+  });
+
+  test('observe of a ref outside the scope is unsupported and never reaches the cluster', async () => {
+    const apis = makeApis();
+    const r = await new KubeClusterReader(apis, scopeOf('team-a')).observe('k8s://kube-system/pods/x', {});
+    expect(r).toEqual({ ref: 'k8s://kube-system/pods/x', state: 'unsupported', facts: [], drift: [] });
+    expect(apis.core.readNamespacedPod).not.toHaveBeenCalled();
   });
 });

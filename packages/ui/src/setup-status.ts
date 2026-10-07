@@ -20,7 +20,10 @@ export interface SetupStatus extends SetupIssue {
     failed: number;
   }>;
   checked: {
-    namespace: string | null; orbits: number; checks: number;
+    namespace: string | null;
+    /** Namespaces in the watch scope (aggregated multi-namespace ticks); null for a single namespace. */
+    namespaces?: number | null;
+    orbits: number; checks: number;
     resources: Record<string, number>; lastCheckedAt: string | null;
   };
   dailyCap: { reached: boolean; resumesAt: string | null };

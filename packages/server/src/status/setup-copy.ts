@@ -78,6 +78,16 @@ export const SETUP_COPY: Record<SetupState, { headline: string; detail: string }
   },
 };
 
+/** Aggregated multi-namespace ticks name no single namespace, only how many are watched (ADR 0011 D9). */
+export const NOTHING_FOUND_MULTI_DETAIL =
+  'Nothing found after {n} checks by {n} orbits in the {n} watched namespaces: read {resources}. Last checked at {time}.';
+export const NOTHING_FOUND_EMPTY_MULTI_DETAIL =
+  'Nothing found after {n} checks by {n} orbits, but the {n} watched namespaces have no objects Orbital can read. If that is unexpected, check watch.namespaces and watch.exclude.';
+export const NOTHING_FOUND_NO_NAMESPACES_DETAIL =
+  'No namespace matches the watch scope, so there is nothing to check. Review watch.mode, watch.namespaces, watch.namespaceSelector and watch.exclude.';
+export const RBAC_DENIED_MULTI_DETAIL =
+  '{cause}. Orbital needs get, list and watch in every watched namespace (ClusterRole orbit-workloads-scope, or a Role orbit-workloads in each listed namespace) and on the cluster-scoped bindings and roles (ClusterRole orbit-workloads-cluster).';
+
 export const NOTHING_FOUND_EMPTY_DETAIL =
   'Nothing found after {n} checks by {n} orbits, but namespace {ns} has no objects Orbital can read. If that is unexpected, check namespace.watch.';
 
@@ -131,6 +141,10 @@ export function templateToRegex(template: string): RegExp {
 export const SETUP_TEMPLATES: readonly string[] = [
   ...Object.values(SETUP_COPY).flatMap((c) => [c.headline, c.detail]),
   NOTHING_FOUND_EMPTY_DETAIL,
+  NOTHING_FOUND_MULTI_DETAIL,
+  NOTHING_FOUND_EMPTY_MULTI_DETAIL,
+  NOTHING_FOUND_NO_NAMESPACES_DETAIL,
+  RBAC_DENIED_MULTI_DETAIL,
   INVESTIGATIONS_FAILING_KUBE_DETAIL,
 ];
 

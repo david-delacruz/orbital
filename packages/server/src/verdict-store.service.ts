@@ -1,4 +1,5 @@
 import { computeInvestigationHealth, latestPerOrbit, type InvestigationHealth } from './investigation-health.js';
+import { staticNamespaceFromEnv } from './cluster/scope-resolver.js';
 import { deriveSetupStatus, isOrbitStale, type SetupStatus } from './status/setup-status.js';
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import {
@@ -410,7 +411,7 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
       investigations: computeInvestigationHealth(this.list(), nowMs, scheduleIntervalMs, ticks),
       setup: deriveSetupStatus({
         verdicts: this.list(), ticks, nowMs, scheduleIntervalMs,
-        namespace: process.env.ORBITAL_WATCH_NAMESPACE?.trim() || null,
+        namespace: staticNamespaceFromEnv(process.env),
       }),
     };
   }

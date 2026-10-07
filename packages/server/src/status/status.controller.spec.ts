@@ -33,6 +33,6 @@ describe('StatusController', () => {
     expect(res.body.orbits.map((o: { orbit: string; status: string }) => `${o.orbit}:${o.status}`)).toEqual([
       'Workloads:pending', 'Network:pending', 'Identity:pending', 'Posture:pending',
     ]);
-    expect(res.body.checked).toEqual({ namespace: 'apps', orbits: 0, checks: 0, resources: {}, lastCheckedAt: null });
+    expect(res.body.checked).toEqual({ namespace: 'apps', namespaces: null, orbits: 0, checks: 0, resources: {}, lastCheckedAt: null });
   });
 });

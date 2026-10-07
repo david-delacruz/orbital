@@ -72,10 +72,30 @@ export interface Inventory {
   services: ServiceInfo[];
 }
 
-/** Resolves to the inventory, or `undefined` when the server could not read the cluster. */
-export async function fetchInventory(): Promise<Inventory | undefined> {
+/** What Orbital watches (packages/server GET /api/scope): the mode and the namespaces resolved now. */
+export interface WatchScopeInfo {
+  mode: string;
+  namespaces: string[];
+}
+
+/** Never throws; `undefined` when the server could not answer. */
+export async function fetchScope(): Promise<WatchScopeInfo | undefined> {
   try {
-    const res = await fetch('/api/resources');
+    const res = await fetch('/api/scope');
+    if (!res.ok) return undefined;
+    const body = (await res.json()) as Partial<WatchScopeInfo>;
+    if (typeof body.mode !== 'string' || !Array.isArray(body.namespaces)) return undefined;
+    return { mode: body.mode, namespaces: body.namespaces.filter((n): n is string => typeof n === 'string') };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Resolves to the inventory of `namespace` (default: the first namespace in scope), or `undefined` when
+ *  the server could not read the cluster or the namespace is outside the watch scope. */
+export async function fetchInventory(namespace?: string): Promise<Inventory | undefined> {
+  try {
+    const res = await fetch(namespace ? `/api/resources?namespace=${encodeURIComponent(namespace)}` : '/api/resources');
     if (!res.ok) return undefined;
     return (await res.json()) as Inventory;
   } catch {

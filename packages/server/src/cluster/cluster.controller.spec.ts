@@ -5,7 +5,7 @@ import request from 'supertest';
 import type { Verdict } from '@orbital/core';
 import { ClusterController, CLUSTER_READER } from './cluster.controller.js';
 import { VerdictStoreService } from '../verdict-store.service.js';
-import type { ClusterReader } from './cluster-reader.js';
+import { NamespaceOutOfScopeError, type ClusterReader } from './cluster-reader.js';
 
 function verdict(evidenceCount: number): Verdict {
   return {
@@ -26,6 +26,7 @@ describe('ClusterController', () => {
   const reader = {
     inventory: vi.fn(),
     observe: vi.fn(),
+    scope: vi.fn(),
   };
   const store = { getById: (id: string) => (id === 'VRD-1' ? verdict(2) : id === 'VRD-BIG' ? verdict(40) : undefined) };
 
@@ -33,6 +34,7 @@ describe('ClusterController', () => {
     vi.restoreAllMocks();
     reader.inventory.mockReset();
     reader.observe.mockReset();
+    reader.scope.mockReset();
     const mod = await Test.createTestingModule({
       controllers: [ClusterController],
       providers: [
@@ -49,6 +51,35 @@ describe('ClusterController', () => {
     const res = await request(app.getHttpServer()).get('/api/resources');
     expect(res.status).toBe(200);
     expect(res.body.namespace).toBe('apps');
+  });
+
+  test('GET /api/resources?namespace=X reads that namespace', async () => {
+    reader.inventory.mockResolvedValue({ namespace: 'team-b', fetchedAt: 'now', pods: [], deployments: [], services: [] });
+    const res = await request(app.getHttpServer()).get('/api/resources?namespace=team-b');
+    expect(res.status).toBe(200);
+    expect(reader.inventory).toHaveBeenCalledWith('team-b');
+  });
+
+  test('GET /api/resources answers 400 namespace-out-of-scope for a namespace outside the scope', async () => {
+    reader.inventory.mockRejectedValue(new NamespaceOutOfScopeError());
+    const res = await request(app.getHttpServer()).get('/api/resources?namespace=kube-system');
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ error: 'namespace-out-of-scope' });
+  });
+
+  test('GET /api/scope returns the mode and the resolved namespaces', async () => {
+    reader.scope.mockResolvedValue({ mode: 'all', namespaces: ['team-a', 'team-b'] });
+    const res = await request(app.getHttpServer()).get('/api/scope');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ mode: 'all', namespaces: ['team-a', 'team-b'] });
+  });
+
+  test('GET /api/scope answers 502 with a generic error when the namespace list fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    reader.scope.mockRejectedValue(new Error('connect ECONNREFUSED 10.43.0.1:443'));
+    const res = await request(app.getHttpServer()).get('/api/scope');
+    expect(res.status).toBe(502);
+    expect(JSON.stringify(res.body)).not.toContain('10.43.0.1');
   });
 
   test('GET /api/resources answers 502 with a generic error when the cluster is unreachable', async () => {

@@ -1,6 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Verdict, Severity } from '@orbital/core';
-import { fetchVerdicts, fetchMeta, type ClusterMeta } from '../api-client.js';
+import { fetchVerdicts, fetchMeta, fetchScope, type ClusterMeta, type WatchScopeInfo } from '../api-client.js';
+import {
+  ALL_NAMESPACES, OPEN_VERDICT_STATUSES, matchesNamespaceFilter, summariseByNamespace,
+} from '../namespace-summary.js';
+import { NamespaceSummary } from '../components/NamespaceSummary.js';
 import { formatRelativeTime } from '../format-relative-time.js';
 import { groupVerdicts, type VerdictGroup } from '../verdict-groups.js';
 import { VerifyBlock } from '../components/VerifyBlock.js';
@@ -58,14 +62,10 @@ const FLOW_TARGETS: Record<(typeof LIVE_ORBIT_NAMES)[number], { x: number; y: nu
   Posture: { x: 608, y: 505, glowX: 424, glowY: 374 },
 };
 
-/** "current findings" for this panel means unresolved verdicts only -- Resolved/Dismissed/
- *  Inconclusive verdicts are real data but not an open finding requiring attention here. */
 /** States that need no banner above the verdict list: all-clear and in-progress states, and the spend
  *  cap (which has its own banner). Every other state is shown whenever verdicts exist, because the
  *  empty-rail panel is not rendered then. */
 const NO_BANNER_SETUP_STATES = new Set<string>(['nothing_found', 'healthy', 'waiting_for_first_scan', 'daily_cap_reached']);
-
-const OPEN_VERDICT_STATUSES = new Set(['Open', 'Investigating']);
 
 /** `orbitStatus.findingSummary` is server-derived from the top open verdict's title
  *  (`deriveOrbitStatus()` in packages/server's verdict-store.service.ts) and is unbounded --
@@ -252,11 +252,16 @@ export function OrbitalView({
   const [meta, setMeta] = useState<ClusterMeta>({});
   const [orbitMapOpen, setOrbitMapOpen] = useState(false);
   const [visibleGroups, setVisibleGroups] = useState(GROUPS_PAGE_SIZE);
+  const [scope, setScope] = useState<WatchScopeInfo | undefined>();
+  const [nsFilter, setNsFilter] = useState(ALL_NAMESPACES);
 
   useEffect(() => {
     let cancelled = false;
     fetchMeta().then((m) => {
       if (!cancelled) setMeta(m);
+    });
+    fetchScope().then((s) => {
+      if (!cancelled) setScope(s);
     });
 
     const loadVerdicts = () =>
@@ -383,7 +388,16 @@ export function OrbitalView({
     );
   }
 
-  const openVerdicts = verdicts.filter((v) => OPEN_VERDICT_STATUSES.has(v.status));
+  // The namespace filter and summary only exist when the watch scope has several namespaces.
+  const multiNamespace = (scope?.namespaces.length ?? 0) > 1;
+  const nsRows = multiNamespace ? summariseByNamespace(verdicts, scope!.namespaces) : [];
+  const allOpenCount = verdicts.filter((v) => OPEN_VERDICT_STATUSES.has(v.status)).length;
+  const openVerdicts = verdicts.filter(
+    (v) => OPEN_VERDICT_STATUSES.has(v.status) && (!multiNamespace || matchesNamespaceFilter(v, nsFilter)),
+  );
+  const namespaceControls = multiNamespace ? (
+    <NamespaceSummary rows={nsRows} selected={nsFilter} onSelect={setNsFilter} />
+  ) : null;
   const openGroups = groupVerdicts(openVerdicts);
   const hasFinding = Object.values(orbitStatuses).some((s) => s.status === 'has-finding');
 
@@ -790,7 +804,12 @@ export function OrbitalView({
                 <span className="ov-rail__title">VERDICTS</span>
                 <span className="ov-pill ov-pill--green mono">0 open</span>
               </div>
-              <SetupStatusPanel status={orchestratorHealth?.setup ?? null} />
+              {namespaceControls}
+              {allOpenCount > 0 && nsFilter !== ALL_NAMESPACES ? (
+                <p className="ov-rail__no-filter-matches">No open findings in namespace {nsFilter}.</p>
+              ) : (
+                <SetupStatusPanel status={orchestratorHealth?.setup ?? null} />
+              )}
             </div>
           ) : (
             <div className="verdicts-panel">
@@ -802,6 +821,7 @@ export function OrbitalView({
                   </span>
                 ))}
               </div>
+              {namespaceControls}
               <div className="ov-rail__filters" role="group" aria-label="Filter verdicts by severity">
                 {filterOptions.map(({ key, label }) => (
                   <button

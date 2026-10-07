@@ -168,3 +168,31 @@ describe('fetchMeta', () => {
     expect(await fetchMeta()).toEqual({});
   });
 });
+
+describe('fetchScope and fetchInventory(namespace)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  test('fetchScope returns the mode and string namespaces, undefined on a malformed or failed answer', async () => {
+    const { fetchScope } = await import('./api-client.js');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ mode: 'all', namespaces: ['a', 3, 'b'] }), { status: 200 })));
+    expect(await fetchScope()).toEqual({ mode: 'all', namespaces: ['a', 'b'] });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ mode: 'all' }), { status: 200 })));
+    expect(await fetchScope()).toBeUndefined();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('no', { status: 502 })));
+    expect(await fetchScope()).toBeUndefined();
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')));
+    expect(await fetchScope()).toBeUndefined();
+  });
+
+  test('fetchInventory asks for the given namespace, URL-encoded, and for the default when none is given', async () => {
+    const { fetchInventory } = await import('./api-client.js');
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ namespace: 'team-b' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await fetchInventory('team-b');
+    await fetchInventory();
+    await fetchInventory('a&b');
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(['/api/resources?namespace=team-b', '/api/resources', '/api/resources?namespace=a%26b']);
+  });
+});

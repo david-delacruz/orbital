@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Verdict } from '@orbital/core';
-import { fetchInventory, fetchVerdicts, type Inventory, type PodInfo } from '../api-client.js';
+import { fetchInventory, fetchScope, fetchVerdicts, type Inventory, type PodInfo, type WatchScopeInfo } from '../api-client.js';
 import { formatRelativeTime } from '../format-relative-time.js';
 import { indexResourceIssues, resourceKey } from '../resource-issues.js';
 import { severityRank, type VerdictGroup } from '../verdict-groups.js';
@@ -100,10 +100,14 @@ export function ResourcesView({
   const [query, setQuery] = useState('');
   const [problemsOnly, setProblemsOnly] = useState(false);
   const [showCompleted, setShowCompleted] = useState(false);
+  const [scope, setScope] = useState<WatchScopeInfo | undefined>();
+  // undefined = the server's default (the first namespace in scope).
+  const [namespace, setNamespace] = useState<string | undefined>();
 
   const refresh = useCallback(async () => {
-    const [inv, vs] = await Promise.all([fetchInventory(), fetchVerdicts().catch(() => undefined)]);
+    const [inv, vs, sc] = await Promise.all([fetchInventory(namespace), fetchVerdicts().catch(() => undefined), fetchScope()]);
     if (vs) setVerdicts(vs);
+    setScope(sc);
     if (inv) {
       setInventory(inv);
       setLoad('ready');
@@ -111,7 +115,7 @@ export function ResourcesView({
       // Keep showing the last good snapshot if we have one; only a first load becomes an error.
       setLoad((prev) => (prev === 'ready' ? 'ready' : 'error'));
     }
-  }, []);
+  }, [namespace]);
 
   useEffect(() => {
     void refresh();
@@ -152,6 +156,14 @@ export function ResourcesView({
   );
 
   if (load === 'loading') return shell(<p className="rv-state">Reading the cluster…</p>);
+  if (scope && scope.namespaces.length === 0) {
+    return shell(
+      <div className="rv-state" role="status">
+        <p>No namespaces match the watch scope.</p>
+        <p className="rv-muted">Check watch.namespaces, watch.namespaceSelector and watch.exclude in the chart values.</p>
+      </div>,
+    );
+  }
   if (load === 'error' || !inventory) {
     return shell(
       <div className="rv-state" role="alert">
@@ -197,7 +209,26 @@ export function ResourcesView({
         <h1 className="rv-title">
           Resources <span className="rv-ns mono">ns/{inventory.namespace}</span>
         </h1>
-        <p className="rv-sub">What is running in the watched namespace right now, read live from the cluster.</p>
+        <p className="rv-sub">
+          {scope && scope.namespaces.length > 1
+            ? 'What is running in the selected watched namespace right now, read live from the cluster.'
+            : 'What is running in the watched namespace right now, read live from the cluster.'}
+        </p>
+        {scope && scope.namespaces.length > 1 ? (
+          <label className="rv-ns-select">
+            Namespace
+            <select
+              aria-label="Namespace"
+              className="rv-search"
+              value={namespace ?? inventory.namespace}
+              onChange={(e) => setNamespace(e.target.value)}
+            >
+              {scope.namespaces.map((n) => (
+                <option key={n} value={n}>{n}</option>
+              ))}
+            </select>
+          </label>
+        ) : null}
       </header>
 
       <section className="rv-tiles" aria-label="summary">

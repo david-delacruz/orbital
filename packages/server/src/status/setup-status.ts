@@ -2,7 +2,10 @@ import {
   FAILURE_CAUSE, TICK_ORBITS, tickFailedCount, type ResourceKey, type TickSummary, type Verdict,
 } from '@orbital/core';
 import { KUBE_DENIED_PREFIX, computeInvestigationHealth, latestPerOrbit } from '../investigation-health.js';
-import { INVESTIGATIONS_FAILING_KUBE_DETAIL, NOTHING_FOUND_EMPTY_DETAIL, SETUP_COPY, fillTemplate, formatResources } from './setup-copy.js';
+import {
+  INVESTIGATIONS_FAILING_KUBE_DETAIL, NOTHING_FOUND_EMPTY_DETAIL, NOTHING_FOUND_EMPTY_MULTI_DETAIL, NOTHING_FOUND_MULTI_DETAIL,
+  NOTHING_FOUND_NO_NAMESPACES_DETAIL, RBAC_DENIED_MULTI_DETAIL, SETUP_COPY, fillTemplate, formatResources,
+} from './setup-copy.js';
 
 /** What Orbital is doing right now, derived from the orchestrator's tick summaries (ADR 0010).
  *  Every string comes from the fixed templates in setup-copy.ts. */
@@ -22,7 +25,11 @@ export interface SetupStatus extends SetupIssue {
   issues: SetupIssue[];
   orbits: Array<{ orbit: OrbitLabel; status: OrbitRunStatus; lastTickAt: string | null; attempted: number; failed: number }>;
   checked: {
-    namespace: string | null; orbits: number; checks: number;
+    /** The single watched namespace; null when the run covers several (see `namespaces`). */
+    namespace: string | null;
+    /** Namespaces in the watch scope as of the latest aggregated ticks; null for single-namespace ticks. */
+    namespaces: number | null;
+    orbits: number; checks: number;
     resources: Partial<Record<ResourceKey, number>>; lastCheckedAt: string | null;
   };
   dailyCap: { reached: boolean; resumesAt: string | null };
@@ -83,6 +90,7 @@ export interface DeriveSetupStatusInput {
   ticks: TickSummary[];
   nowMs: number;
   scheduleIntervalMs: number;
+  /** The single statically-configured watch namespace (single mode, or a list of one); null otherwise. */
   namespace: string | null;
 }
 
@@ -102,7 +110,7 @@ export function deriveSetupStatus(input: DeriveSetupStatusInput): SetupStatus {
   if (latest.length === 0) {
     return toStatus([issueOf('waiting_for_first_scan', SETUP_COPY.waiting_for_first_scan.detail)], {
       orbits,
-      checked: { namespace: input.namespace, orbits: 0, checks: 0, resources: {}, lastCheckedAt: null },
+      checked: { namespace: input.namespace, namespaces: null, orbits: 0, checks: 0, resources: {}, lastCheckedAt: null },
       dailyCap: { reached: false, resumesAt: null },
     });
   }
@@ -112,7 +120,12 @@ export function deriveSetupStatus(input: DeriveSetupStatusInput): SetupStatus {
   const F = health.failedLastTick ?? 0;
   const causes = new Set<string>();
   for (const t of latest) for (const f of t.failed) if (f.cause) causes.add(f.cause);
-  const namespace = latest[0]!.namespace ?? input.namespace;
+  // Aggregated ticks (several namespaces per run) carry no namespace, only a scope; the count of watched
+  // namespaces is the largest total any orbit saw.
+  const scoped = latest.filter((t) => t.scope);
+  const namespaces = scoped.length > 0 ? Math.max(...scoped.map((t) => t.scope!.total)) : null;
+  const namespace = namespaces === null ? (latest[0]!.namespace ?? input.namespace) : namespaces === 1 ? input.namespace : null;
+  const multi = namespaces !== null && namespace === null;
   const lastCheckedAt = latest.map((t) => t.finishedAt).sort().at(-1)!;
 
   const resources: Partial<Record<ResourceKey, number>> = {};
@@ -136,7 +149,9 @@ export function deriveSetupStatus(input: DeriveSetupStatusInput): SetupStatus {
   const rbacCause =
     [...causes].find((c) => c.startsWith(KUBE_DENIED_PREFIX)) ??
     (causes.has(FAILURE_CAUSE.kubeUnauthorized) ? FAILURE_CAUSE.kubeUnauthorized : undefined);
-  if (rbacCause) issues.push(issueOf('rbac_denied', fillTemplate(SETUP_COPY.rbac_denied.detail, { cause: rbacCause, ns })));
+  if (rbacCause) {
+    issues.push(issueOf('rbac_denied', fillTemplate(multi ? RBAC_DENIED_MULTI_DETAIL : SETUP_COPY.rbac_denied.detail, { cause: rbacCause, ns })));
+  }
   if (causes.has(FAILURE_CAUSE.noModelKey)) issues.push(issueOf('model_not_configured', SETUP_COPY.model_not_configured.detail));
   if (causes.has(FAILURE_CAUSE.modelCredentials)) issues.push(issueOf('model_rejected', SETUP_COPY.model_rejected.detail));
   if (causes.has(FAILURE_CAUSE.modelBilling)) issues.push(issueOf('model_out_of_credit', SETUP_COPY.model_out_of_credit.detail));
@@ -185,11 +200,13 @@ export function deriveSetupStatus(input: DeriveSetupStatusInput): SetupStatus {
       issues.push(issueOf('healthy', fillTemplate(SETUP_COPY.healthy.detail, { n: [A, orbitCount] })));
     } else {
       const empty = NAMESPACED_KEYS.reduce((n, k) => n + (resources[k] ?? 0), 0) === 0;
-      const detail = empty
-        ? fillTemplate(NOTHING_FOUND_EMPTY_DETAIL, { n: [A, orbitCount], ns })
-        : fillTemplate(SETUP_COPY.nothing_found.detail, {
-          n: [A, orbitCount], ns, resources: formatResources(resources), time: lastCheckedAt,
-        });
+      const vars = { ns, resources: formatResources(resources), time: lastCheckedAt };
+      let detail: string;
+      if (multi && namespaces === 0) detail = NOTHING_FOUND_NO_NAMESPACES_DETAIL;
+      else if (multi && empty) detail = fillTemplate(NOTHING_FOUND_EMPTY_MULTI_DETAIL, { n: [A, orbitCount, namespaces] });
+      else if (multi) detail = fillTemplate(NOTHING_FOUND_MULTI_DETAIL, { ...vars, n: [A, orbitCount, namespaces] });
+      else if (empty) detail = fillTemplate(NOTHING_FOUND_EMPTY_DETAIL, { n: [A, orbitCount], ns });
+      else detail = fillTemplate(SETUP_COPY.nothing_found.detail, { ...vars, n: [A, orbitCount] });
       issues.push(issueOf('nothing_found', detail));
     }
   }
@@ -199,7 +216,7 @@ export function deriveSetupStatus(input: DeriveSetupStatusInput): SetupStatus {
 
   return toStatus(issues, {
     orbits,
-    checked: { namespace, orbits: latest.length, checks: A, resources, lastCheckedAt },
+    checked: { namespace, namespaces, orbits: latest.length, checks: A, resources, lastCheckedAt },
     dailyCap: { reached: capReached, resumesAt },
   });
 }

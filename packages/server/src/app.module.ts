@@ -14,6 +14,7 @@ import { VerdictStoreService } from './verdict-store.service.js';
 import { ScanController, ORCHESTRATOR_CLIENT, createOrchestratorClient } from './scan/scan.controller.js';
 import { ClusterController, CLUSTER_READER } from './cluster/cluster.controller.js';
 import { KubeClusterReader, createClusterApis, type ClusterReader } from './cluster/cluster-reader.js';
+import { ScopeResolver, watchScopeFromEnv } from './cluster/scope-resolver.js';
 
 @Module({
   imports: [
@@ -31,9 +32,21 @@ import { KubeClusterReader, createClusterApis, type ClusterReader } from './clus
       provide: CLUSTER_READER,
       // Built lazily so the server still starts (and serves verdicts) where no cluster is reachable.
       useFactory: (): ClusterReader => {
+        // Same scope env the chart renders for the orchestrator (ADR 0011); no hardcoded namespace.
+        const watch = watchScopeFromEnv(process.env);
         let reader: ClusterReader | undefined;
-        const get = () => (reader ??= new KubeClusterReader(createClusterApis(), process.env.ORBITAL_WATCH_NAMESPACE?.trim() || 'apps'));
-        return { inventory: () => get().inventory(), observe: (ref, snapshot) => get().observe(ref, snapshot) };
+        const get = () => {
+          if (!reader) {
+            const apis = createClusterApis();
+            reader = new KubeClusterReader(apis, new ScopeResolver(apis.core, watch));
+          }
+          return reader;
+        };
+        return {
+          scope: () => get().scope(),
+          inventory: (namespace) => get().inventory(namespace),
+          observe: (ref, snapshot) => get().observe(ref, snapshot),
+        };
       },
     },
     { provide: ORCHESTRATOR_CLIENT, useFactory: () => createOrchestratorClient() },

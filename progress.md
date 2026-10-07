@@ -12,6 +12,20 @@ $ git diff --quiet -- charts packages && echo P0-SCOPE-OK  -> P0-SCOPE-OK
 ```
 Deviations: baseline rendered from 9b503b1 (not 4e360c7); ADR numbers are 0011/0012 because 0010 is taken.
 
+### P4 server and UI across namespaces
+
+```
+RED   $ pnpm -F @orbital/server exec vitest run src/cluster/scope-resolver -> exit 1 (module not found); src/cluster (reader+controller) -> 18 failed; src/status/setup-status -> 9 failed (aggregated ticks);
+      $ pnpm -F @orbital/ui exec vitest run src/namespace-summary / components/NamespaceSummary -> exit 1 (module not found); screens/ResourcesView -> 16 failed (fetchScope missing); screens/OrbitalView -> 3 failed (no Namespace select)
+GREEN $ pnpm -F @orbital/server test -> 19 files, 230 passed ; pnpm -F @orbital/ui test -> 14 files, 217 passed | 1 skipped
+$ pnpm -r run build && pnpm typecheck && pnpm lint && CI=true pnpm test -> exit 0 (core 3235, orbits 56/77/88/117, ui 217, server 230, orchestrator 296, evals 46)
+$ bash scripts/check-chart-render.sh / check-chart-rbac.sh / check-chart-package.sh / check-release-version.sh -> exit 0 each ; pnpm audit --audit-level=high -> exit 0 (2 low)
+$ grep -n "'apps'" packages/server/src/app.module.ts || echo NO-APPS-FALLBACK -> NO-APPS-FALLBACK
+```
+GAP 1 (default-mode server pointed at 'apps'): the server now builds its scope with parseWatchScopeEnv (ORBITAL_WATCH_MODE/NAMESPACES/SELECTOR/EXCLUDE or legacy ORBITAL_WATCH_NAMESPACE); no scope env falls back to single "default" with a warning.
+setup-status: aggregated ticks (no namespace, ADR 0011 D9) produce fixed multi-namespace sentences using the watched-namespace count (`checked.namespaces`, new; `checked.namespace` null), a no-namespace-matches sentence for an empty scope, and an rbac sentence without a namespace; a scope of exactly one fixed namespace keeps the single-namespace text. PP4 allowlist covers the new templates.
+Plan deviations: ClusterReader constructor takes a ScopeSource (resolver) instead of a namespace string, existing reader specs adapted mechanically; two existing specs gained `namespaces: null` in the `checked` shape (additive field); the UI banner/health parts of the plan belong to P6.
+
 ### P3 chart: four scope shapes, read-only RBAC, upgrade guard
 
 ```

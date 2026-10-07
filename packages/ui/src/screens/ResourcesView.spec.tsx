@@ -35,6 +35,7 @@ function verdict(id: string, title: string, ref: string, severity: Verdict['seve
 describe('ResourcesView', () => {
   beforeEach(() => {
     vi.spyOn(apiClient, 'fetchInventory').mockResolvedValue(inventory);
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue(undefined);
     vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([
       verdict('VRD-API', 'Readiness probe failing on api', 'k8s://apps/pods/api-7c9d-bbbbb'),
       verdict('VRD-NP', 'NodePort exposure', 'k8s://apps/services/namespace-wide', 'MEDIUM'),
@@ -198,5 +199,43 @@ describe('ResourcesView', () => {
       fireEvent.click(await screen.findByRole('tab', { name: /Scheduled jobs/ }));
       expect(screen.queryByRole('button', { name: /^Scan (workloads|network)/ })).toBeNull();
     });
+  });
+});
+
+describe('ResourcesView namespace selector (ADR 0011)', () => {
+  const inventoryOf = (namespace: string): apiClient.Inventory => ({ ...inventory, namespace });
+  beforeEach(() => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  test('with several namespaces in scope a Namespace select switches the inventory and the header', async () => {
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue({ mode: 'all', namespaces: ['team-a', 'team-b'] });
+    const fetchInventory = vi.spyOn(apiClient, 'fetchInventory').mockImplementation(async (ns) => inventoryOf(ns ?? 'team-a'));
+    render(<ResourcesView onSelectVerdict={() => {}} />);
+
+    await screen.findByText('ns/team-a');
+    const select = await screen.findByLabelText('Namespace');
+    expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['team-a', 'team-b']);
+
+    fireEvent.change(select, { target: { value: 'team-b' } });
+    await screen.findByText('ns/team-b');
+    expect(fetchInventory).toHaveBeenLastCalledWith('team-b');
+  });
+
+  test('with one namespace in scope there is no selector and the header is unchanged', async () => {
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue({ mode: 'single', namespaces: ['apps'] });
+    vi.spyOn(apiClient, 'fetchInventory').mockResolvedValue(inventoryOf('apps'));
+    render(<ResourcesView onSelectVerdict={() => {}} />);
+    await screen.findByText('ns/apps');
+    expect(screen.queryByLabelText('Namespace')).toBeNull();
+  });
+
+  test('an empty scope says so instead of reporting a cluster error (E1)', async () => {
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue({ mode: 'selector', namespaces: [] });
+    vi.spyOn(apiClient, 'fetchInventory').mockResolvedValue(undefined);
+    render(<ResourcesView onSelectVerdict={() => {}} />);
+    await screen.findByText('No namespaces match the watch scope.');
+    expect(screen.queryByText('Could not read the cluster.')).toBeNull();
   });
 });

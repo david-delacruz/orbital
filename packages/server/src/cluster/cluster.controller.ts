@@ -1,6 +1,7 @@
-import { BadGatewayException, Controller, Get, Inject, NotFoundException, Param } from '@nestjs/common';
+import { BadRequestException, BadGatewayException, Controller, Get, Inject, NotFoundException, Param, Query } from '@nestjs/common';
 import { VerdictStoreService } from '../verdict-store.service.js';
-import type { ClusterReader, Inventory, LiveObservation } from './cluster-reader.js';
+import { NamespaceOutOfScopeError, type ClusterReader, type Inventory, type LiveObservation } from './cluster-reader.js';
+import type { ResolvedScope } from './scope-resolver.js';
 
 export const CLUSTER_READER = Symbol('CLUSTER_READER');
 
@@ -28,11 +29,23 @@ export class ClusterController {
   ) {}
 
   @Get('resources')
-  async resources(): Promise<Inventory> {
+  async resources(@Query('namespace') namespace?: string): Promise<Inventory> {
     try {
-      return await this.reader.inventory();
+      return await this.reader.inventory(namespace || undefined);
     } catch (err) {
+      if (err instanceof NamespaceOutOfScopeError) throw new BadRequestException({ error: 'namespace-out-of-scope' });
       console.error('[cluster] inventory failed:', err instanceof Error ? err.message : err);
+      throw new BadGatewayException({ error: 'cluster-unavailable' });
+    }
+  }
+
+  /** What Orbital watches: the mode and the namespaces resolved now (cached for 60 s). */
+  @Get('scope')
+  async scope(): Promise<ResolvedScope> {
+    try {
+      return await this.reader.scope();
+    } catch (err) {
+      console.error('[cluster] scope failed:', err instanceof Error ? err.message : err);
       throw new BadGatewayException({ error: 'cluster-unavailable' });
     }
   }

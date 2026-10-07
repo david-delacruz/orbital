@@ -189,7 +189,7 @@ describe('deriveSetupStatus: one test per state', () => {
       `Nothing found after 10 checks by 4 orbits in namespace ${NS}: read 0 pods, 1 network policies. Last checked at ${at(MIN)}.`,
     );
     expect(s.checked).toEqual({
-      namespace: NS, orbits: 4, checks: 10, resources: { pods: 0, networkpolicies: 1 }, lastCheckedAt: at(MIN),
+      namespace: NS, namespaces: null, orbits: 4, checks: 10, resources: { pods: 0, networkpolicies: 1 }, lastCheckedAt: at(MIN),
     });
     expect(s.orbits.map((o) => o.status)).toEqual(['ok', 'ok', 'ok', 'ok']);
   });
@@ -351,5 +351,105 @@ describe('computeOrbitStatuses with aggregated multi-namespace ticks (ADR 0011 D
     };
     const w = computeOrbitStatuses([aggregated], NOW, INTERVAL).find((o) => o.orbit === 'Workloads')!;
     expect(w).toMatchObject({ status: 'partial', attempted: 20, failed: 3 });
+  });
+});
+
+describe('status text for aggregated multi-namespace ticks (ADR 0011 D9)', () => {
+  /** An aggregated tick has no namespace, only counts of the namespaces the run covered. */
+  function agg(
+    orbit: TickSummary['orbit'], attempted: number, msAgo = MIN, extra: Partial<TickSummary> = {},
+    scope: NonNullable<TickSummary['scope']> = { mode: 'all', total: 3, visited: 3, billed: 1, deferred: 0 },
+  ): TickSummary {
+    const { namespace: _ns, ...base } = tk(orbit, attempted, [], msAgo);
+    return { ...base, scope, ...extra };
+  }
+  const aggOk = (msAgo = MIN, resources: TickSummary['resourcesRead'] = { pods: 6, deployments: 3, networkpolicies: 1 }): TickSummary[] => [
+    agg('workloads', 12, msAgo, { resourcesRead: resources }), agg('network', 6, msAgo), agg('identity', 6, msAgo), agg('posture', 6, msAgo),
+  ];
+  const deriveAgg = (ticks: TickSummary[], verdicts: Verdict[] = []) =>
+    deriveSetupStatus({ verdicts, ticks, nowMs: NOW, scheduleIntervalMs: INTERVAL, namespace: null });
+
+  test('nothing_found names the number of watched namespaces instead of a namespace', () => {
+    const s = deriveAgg(aggOk());
+    expect(s.state).toBe('nothing_found');
+    expect(s.detail).toBe(
+      `Nothing found after 30 checks by 4 orbits in the 3 watched namespaces: read 6 pods, 3 deployments, 1 network policies. Last checked at ${at(MIN)}.`,
+    );
+    expect(s.checked).toMatchObject({ namespace: null, namespaces: 3, orbits: 4, checks: 30 });
+  });
+
+  test('the namespace count is the largest scope total over the latest ticks, deferred namespaces included', () => {
+    const ticks = aggOk();
+    ticks[1] = agg('network', 6, MIN, {}, { mode: 'all', total: 50, visited: 10, billed: 10, deferred: 40 });
+    expect(deriveAgg(ticks).checked.namespaces).toBe(50);
+  });
+
+  test('an empty watch scope reads as a scope problem, not as nothing found in a namespace', () => {
+    const empty = { mode: 'all' as const, total: 0, visited: 0, billed: 0, deferred: 0 };
+    const ticks = ['workloads', 'network', 'identity', 'posture'].map((o) =>
+      agg(o as TickSummary['orbit'], 0, MIN, { kinds: 0, completed: 0, resourcesRead: {} }, empty));
+    const s = deriveAgg(ticks);
+    expect(s.state).toBe('nothing_found');
+    expect(s.detail).toContain('No namespace matches the watch scope');
+    expect(s.detail).toContain('watch.namespaceSelector');
+    expect(s.checked.namespaces).toBe(0);
+  });
+
+  test('watched namespaces without readable objects get the empty detail without a namespace name', () => {
+    const s = deriveAgg(aggOk(MIN, {}));
+    expect(s.state).toBe('nothing_found');
+    expect(s.detail).toContain('the 3 watched namespaces have no objects Orbital can read');
+    expect(s.detail).toContain('watch.exclude');
+  });
+
+  test('rbac_denied does not name a single namespace', () => {
+    const rbac = kubeDeniedCause('list_pods');
+    const failing = ['workloads', 'network', 'identity', 'posture'].map((o) =>
+      agg(o as TickSummary['orbit'], 4, MIN, {
+        failedCount: 4, completed: 0, failed: [{ kind: 'k', reason: 'error', cause: rbac }],
+      }));
+    const s = deriveAgg(failing);
+    expect(s.state).toBe('rbac_denied');
+    expect(s.detail).toContain(rbac);
+    expect(s.detail).toContain('every watched namespace');
+    expect(s.detail).not.toMatch(/namespace\s+\.|namespace  /);
+  });
+
+  test('one watched namespace with a known name still reads as before', () => {
+    const one = { mode: 'list' as const, total: 1, visited: 1, billed: 0, deferred: 0 };
+    const ticks = aggOk().map((t) => ({ ...t, scope: one }));
+    const s = deriveSetupStatus({ verdicts: [], ticks, nowMs: NOW, scheduleIntervalMs: INTERVAL, namespace: 'team-a' });
+    expect(s.detail).toContain('in namespace team-a:');
+    expect(s.checked).toMatchObject({ namespace: 'team-a', namespaces: 1 });
+  });
+
+  test('legacy single-namespace ticks keep checked.namespaces null', () => {
+    expect(derive(allOk()).checked.namespaces).toBeNull();
+  });
+
+  test('waiting_for_first_scan carries the configured namespace and no count', () => {
+    const s = deriveSetupStatus({ verdicts: [], ticks: [], nowMs: NOW, scheduleIntervalMs: INTERVAL, namespace: null });
+    expect(s.checked).toMatchObject({ namespace: null, namespaces: null });
+  });
+
+  test('PP4/PP12: every aggregated-scenario string is a fixed template; a canary namespace name from env never reaches the text', () => {
+    const matchesTemplate = (text: string) => SETUP_TEMPLATE_REGEXES.some((re) => re.test(text));
+    const empty = { mode: 'selector' as const, total: 0, visited: 0, billed: 0, deferred: 0 };
+    const emptyTicks = ['workloads', 'network', 'identity', 'posture'].map((o) =>
+      agg(o as TickSummary['orbit'], 0, MIN, { kinds: 0, completed: 0, resourcesRead: {} }, empty));
+    const all: SetupStatus[] = [
+      deriveAgg(aggOk()), deriveAgg(aggOk(MIN, {})), deriveAgg(emptyTicks), deriveAgg(aggOk(), [openVerdict()]),
+      deriveAgg(aggOk(3 * HOUR)),
+    ];
+    for (const cause of ALL_FAILURE_CAUSES) {
+      all.push(deriveAgg(['workloads', 'network', 'identity', 'posture'].map((o) =>
+        agg(o as TickSummary['orbit'], 4, MIN, { failedCount: 4, completed: 0, failed: [{ kind: 'k', reason: 'error', cause }] }))));
+    }
+    for (const s of all) {
+      for (const text of [s.headline, s.detail, ...s.issues.flatMap((i) => [i.headline, i.detail])]) {
+        if (text !== null && !matchesTemplate(text)) throw new Error(`not a known template: ${JSON.stringify(text)}`);
+      }
+      expect(JSON.stringify(s)).not.toContain('CANARY');
+    }
   });
 });
