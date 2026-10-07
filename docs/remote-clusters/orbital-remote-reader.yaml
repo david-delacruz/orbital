@@ -4,6 +4,9 @@
 #   kubectl -n <namespace> create rolebinding orbital-remote-reader \
 #     --clusterrole=orbital-remote-reader-namespaced --serviceaccount=orbital-remote:orbital-reader
 # Read-only: get/list/watch (pods/log: get). No Secrets, no ConfigMaps, no exec, no tokens.
+# What it DOES expose: pod logs, and pod specs, which carry plaintext env values (spec.containers[].env[].value);
+# keep credentials out of plain env values in watched namespaces (use secretKeyRef). It also lists ClusterRoles
+# and ClusterRoleBindings cluster-wide.
 apiVersion: v1
 kind: Namespace
 metadata:

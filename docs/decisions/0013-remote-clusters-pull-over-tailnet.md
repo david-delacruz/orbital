@@ -141,7 +141,10 @@ Kubernetes path first.
   events, services, deployments, roles, rolebindings, networkpolicies, pod logs) and the cluster-wide
   `clusterroles`/`clusterrolebindings` until the token expires (at most 90 days) or the ServiceAccount is recreated.
   It cannot write, exec, port-forward, or read Secrets or ConfigMaps. Pod logs are the most sensitive grant; they
-  are needed by `read_pod_logs`.
+  are needed by `read_pod_logs`. Pod specs are readable too, so plaintext `env[].value` entries in watched pod
+  specs are exposed (secretKeyRef values are not); live-checked with a token-only kubeconfig, which could not read
+  Secrets, ConfigMaps, namespaces, nodes or `pods -A`, create tokens, exec or attach. Do not use
+  `kubectl auth can-i get pods/exec` as evidence: it answers yes misleadingly; use a real request or `--raw`.
 - The remote API server must accept TCP 6443 from the OVH node's tailnet IP.
 - More moving parts in one pod: four extra orbit loops per remote cluster, more model spend (capped by D12) and
   memory on a node with little static headroom.
