@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { EventBus, type Sink } from '@ai-craft/agent-observer';
 import * as runModule from './run.js';
 import * as heartbeatModule from './heartbeat.js';
-import { startScheduler, type RetentionConfig } from './scheduler.js';
+import { startScheduler, runDeadlineMs, type RetentionConfig } from './scheduler.js';
 
 describe('startScheduler', () => {
   beforeEach(() => {
@@ -318,3 +318,103 @@ describe('startScheduler in-flight guard (review fix)', () => {
     b.stop();
   });
 });
+
+describe('startScheduler: a run that never settles', () => {
+  const RESULT = { runId: 'r', delivered: [], inconclusive: [], totalCostUsd: 0, prometheusPort: 0, deliveryFailures: [] };
+  // 2 kinds x 1000 ms investigation timeout + maxRunMs 3000 + the 60 s margin
+  const config = {
+    orbit: { kind: 'workloads', investigationKinds: ['a', 'b'] }, investigationTimeoutMs: 1000,
+    scope: { maxRunMs: 3000 }, heartbeat: vi.fn(),
+  } as never;
+  const DEADLINE = 3000 + 2 * 1000 + 60_000;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(heartbeatModule, 'touchHeartbeat').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  test('the deadline is maxRunMs + kinds x investigation timeout + a margin; legacy has no maxRunMs', () => {
+    expect(runDeadlineMs(config)).toBe(DEADLINE);
+    expect(runDeadlineMs({ orbit: { investigationKinds: ['a'] }, investigationTimeoutMs: 120_000 } as never)).toBe(120_000 + 60_000);
+  });
+
+  test('a hung run is abandoned at the deadline: fixed log line, signal aborted, next tick starts a new run', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const signals: AbortSignal[] = [];
+    const spy = vi.spyOn(runModule, 'triggerRun').mockImplementation((c) => {
+      signals.push(c.signal!);
+      return new Promise(() => undefined);
+    });
+    const { stop } = startScheduler(10_000, config);
+    await vi.advanceTimersByTimeAsync(DEADLINE - 1);
+    expect(spy).toHaveBeenCalledTimes(1); // still skipped as in progress
+    expect(signals[0]!.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(20_000); // the run began at the first tick (10 s), so it is abandoned at 10 s + deadline
+    expect(signals[0]!.aborted).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(signals[1]!.aborted).toBe(false);
+    const lines = err.mock.calls.map((c) => String(c[0]));
+    expect(lines).toContain('[orchestrator] workloads run exceeded its deadline; abandoned it and released the schedule');
+    stop();
+  });
+
+  test('while an abandoned run has not settled, neither the tick nor the run touches the heartbeat; settling restores it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const touch = heartbeatModule.touchHeartbeat as unknown as ReturnType<typeof vi.fn>;
+    const inner = vi.fn();
+    let settleFirst: (v: typeof RESULT) => void = () => undefined;
+    let n = 0;
+    vi.spyOn(runModule, 'triggerRun').mockImplementation((c) => {
+      n++;
+      c.heartbeat?.();
+      if (n === 1) return new Promise((resolve) => { settleFirst = resolve; });
+      return Promise.resolve(RESULT);
+    });
+    const { stop } = startScheduler(10_000, { ...(config as object), heartbeat: inner } as never, '/hb');
+    await vi.advanceTimersByTimeAsync(DEADLINE - 1);
+    const before = touch.mock.calls.length;
+    expect(before).toBeGreaterThan(1);
+    await vi.advanceTimersByTimeAsync(20_000); // deadline passes, run 2 starts and calls its heartbeat
+    const atDeadline = touch.mock.calls.length;
+    const innerAtDeadline = inner.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000); // six more ticks while run 1 is still hung
+    expect(touch.mock.calls.length).toBe(atDeadline);
+    expect(inner.mock.calls.length).toBe(innerAtDeadline);
+    settleFirst(RESULT);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(touch.mock.calls.length).toBeGreaterThan(atDeadline);
+    stop();
+  });
+
+  test('a late result or failure of an abandoned run does not release the newer run', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const settle: Array<(v: typeof RESULT) => void> = [];
+    const spy = vi.spyOn(runModule, 'triggerRun').mockImplementation(() => new Promise((resolve) => { settle.push(resolve); }));
+    const { stop } = startScheduler(10_000, config);
+    await vi.advanceTimersByTimeAsync(DEADLINE + 20_000);
+    expect(spy).toHaveBeenCalledTimes(2);
+    settle[0]!(RESULT); // the abandoned run finishes late
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(spy).toHaveBeenCalledTimes(2); // run 2 is still in flight: this tick is skipped
+    stop();
+  });
+
+  test('normal runs: triggerRun still receives every config field, one run per tick, no abandon line', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const spy = vi.spyOn(runModule, 'triggerRun').mockResolvedValue(RESULT);
+    const { stop } = startScheduler(1000, { namespace: 'x', investigationTimeoutMs: 5 } as never);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(spy).toHaveBeenCalledTimes(3);
+    expect(spy.mock.calls[0]![0]).toMatchObject({ namespace: 'x', investigationTimeoutMs: 5 });
+    expect(err).not.toHaveBeenCalled();
+    stop();
+  });
+});
+

@@ -38,6 +38,11 @@ export interface RunConfig {
   nowMs?: () => number;
   /** Called before each namespace of a multi-namespace run is entered (the liveness heartbeat). */
   heartbeat?: () => void;
+  /** Aborted by the scheduler when it abandons this run after its deadline. From then on the run starts no new
+   *  work and appends, marks, flushes and delivers nothing, so a late settle cannot double-append verdicts or
+   *  corrupt the rotation store. An investigation already in flight cannot be cancelled and may still
+   *  self-append its own verdict. Unset = never aborted (direct callers and tests). */
+  signal?: AbortSignal;
   slack?: SlackDeliveryOpts;
   webhook?: WebhookDeliveryOpts;
   prometheusPort?: number;
@@ -222,6 +227,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
       console.log(`[orchestrator] ${orbit.kind} scope: no namespaces in scope`);
     }
   }
+  const aborted = (): boolean => config.signal?.aborted === true;
   const visited: string[] = [];
   const billed: string[] = [];
   const deferred: string[] = [];
@@ -240,6 +246,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
   // the branching, per iteration. Investigations still self-append their own successfully-returned
   // verdicts (never re-appended here); this file only ever appends Inconclusive verdicts.
   for (const ns of namespaces) {
+    if (aborted()) break;
     if (scope) {
       const budgetBefore = await budgetGate.check();
       if (budgetBefore.halt) { halted = true; budgetHalted = true; }
@@ -265,6 +272,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
     const gate = scope ? scopedGate(config.inputGate, ns) : config.inputGate;
 
     for (const kind of orbit.investigationKinds) {
+      if (aborted()) break;
       let inconclusiveVerdict: Verdict | undefined;
       let inconclusiveReason: RunResult['inconclusive'][number]['reason'] | undefined;
 
@@ -340,7 +348,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
         }
       }
 
-      if (inconclusiveVerdict && inconclusiveReason) {
+      if (inconclusiveVerdict && inconclusiveReason && !aborted()) {
         try {
           await appendVerdict(config.store, inconclusiveVerdict);
           inconclusive.push({ investigationKind: kind, verdictId: inconclusiveVerdict.id, reason: inconclusiveReason });
@@ -357,6 +365,8 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
       }
     }
 
+    if (aborted()) break; // abandoned: leave the rotation untouched
+
     for (const [key, count] of Object.entries(nsTally) as Array<[keyof ResourceTally, number]>) {
       tally[key] = (tally[key] ?? 0) + count;
     }
@@ -372,6 +382,14 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
         if (modelCalls > 0) billed.push(ns);
       }
     }
+  }
+
+  if (aborted()) {
+    // Abandoned by the scheduler: the work above is not recorded, delivered or counted.
+    return {
+      runId, delivered: [], inconclusive: [], totalCostUsd: budgetGate.estimatedUsd(),
+      prometheusPort: runObserver.prometheus.port, deliveryFailures: [], runFailures,
+    };
   }
 
   scope?.rotation.flush?.();
