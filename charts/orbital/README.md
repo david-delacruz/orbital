@@ -21,7 +21,7 @@ models:
     baseUrl: http://litellm.models.svc.cluster.local:4000/v1
     networkPolicy: { podSelector: { app: litellm }, namespaceSelector: { kubernetes.io/metadata.name: models }, port: 4000 }
 network:
-  kubernetesServiceCIDR: 10.96.0.1/32   # kind default; elsewhere: the `kubernetes` endpoint IP + /32
+  apiServer: { cidrs: [] }   # auto-detected on helm install/upgrade; set it for helm template, Argo CD and other offline renders
 EOF
 kubectl create namespace orbital
 kubectl -n orbital create secret generic orbital-llm --from-literal=api-key="$LLM_API_KEY"
@@ -48,12 +48,55 @@ helm install ... --set 'imagePullSecrets[0].name=ghcr-pull'
 
 ## Network
 
-`network.kubernetesServiceCIDR` must be the API server endpoint (`/32`) on any cluster that is not
-`kind`, otherwise the agents cannot reach the Kubernetes API:
+The NetworkPolicy lets the pods reach the Kubernetes API server. `helm install` and `helm upgrade`
+detect the addresses themselves: the `kubernetes` Service ClusterIP plus the real endpoint IPs from its
+EndpointSlice (Calico and k3s kube-router match the endpoint IP after DNAT, so the ClusterIP alone is
+blocked there). Nothing to set on a normal install.
+
+Renders that cannot read the cluster (`helm template`, `--dry-run=client`, Argo CD and other GitOps
+tools) fail with a message until you list the addresses (`helm lint` prints the same message but exits 0):
 
 ```bash
-kubectl get endpoints kubernetes -n default -o jsonpath='{.subsets[0].addresses[0].ip}'   # then append /32
+kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}'
+kubectl get endpointslice kubernetes -n default -o jsonpath='{.endpoints[*].addresses[*]}'
+# helm ... --set 'network.apiServer.cidrs={<clusterIP>/32,<endpointIP>/32}'   (IPv6: /128)
 ```
+
+`network.kubernetesServiceCIDR` (a single value) still works, alone, exactly as before, but is
+deprecated; setting it together with `network.apiServer.cidrs` fails the render. If your control plane
+IPs change (for example EKS), run `helm upgrade` again. A wrong value is loud: `GET /health` carries
+`apiServer: {state, hint}` (always HTTP 200), the orchestrator logs `ERROR: Kubernetes API server
+unreachable`, and the control room shows a banner. On Cilium, ipBlock rules may not match the API
+server's reserved identity: use Cilium `policy-cidr-match-mode: nodes`, or an operator-owned
+`CiliumNetworkPolicy` with `toEntities: [kube-apiserver]` (unproven here).
+
+## Watch scope
+
+By default Orbital watches every namespace except `kube-system`, `kube-public`, `kube-node-lease` and
+its own, through a read-only (get/list/watch) ClusterRole `<release>-orbit-workloads-scope`: pods,
+`pods/log`, events, services, deployments, roles, rolebindings, networkpolicies and namespaces; never
+secrets or configmaps. Exclusion is applied by Orbital, not by RBAC; use `watch.namespaces` for a real
+boundary.
+
+| Values | Scope | RBAC |
+|---|---|---|
+| nothing (default) | all namespaces except the system ones and the release namespace; `watch.exclude`, `watch.includeSystemNamespaces`, `watch.includeReleaseNamespace` adjust it | read-only ClusterRole |
+| `watch.namespaces: [a, b]` | exactly those (they must exist) | namespaced Roles only: the least-privilege mode |
+| `watch.namespaceSelector: {team: x}` | namespaces with those labels | read-only ClusterRole (the label filter is not an RBAC boundary) |
+| `namespace.watch: apps` | one namespace, the pre-scope shape, rendered exactly as before | one Role |
+
+Cost stays bounded with N namespaces: each orbit run visits least-recently-visited namespaces first,
+at most `orchestrator.maxNamespacesPerRun` (default 10) of them make model calls, a per-run wall-clock
+budget (`orchestrator.maxRunSeconds`, default 80% of `scheduleIntervalMs`, at least 60 s) defers the
+rest, an orbit never starts a run while its previous one is still going, and the per-run spend cap is
+clamped to `maxUsdPerDay / (dailyCapMinTicks x 4)`.
+
+Upgrading a release that watched a single namespace to the new default fails the render and names
+both ways out: `--set namespace.watch=<ns>` keeps the scope, `--set watch.mode=all` widens it. The
+guard only runs on a real `helm upgrade` (or `--dry-run=server`); `helm template`, `--dry-run=client`
+and Argo CD never trigger it. With `--reuse-values`, clear a stored value with
+`--set-string namespace.watch=` (`=null` does not clear it). Remediation write RBAC is never widened:
+in `all` and `selector` modes the namespaced RoleBinding delete is unavailable (403).
 
 ## First run
 
@@ -71,7 +114,7 @@ curl -s http://localhost:8080/api/status
 | `model_not_configured` | No model API key | Set `models.byo.existingSecret` (key `api-key`) or `models.byo.apiKey`, then `helm upgrade` |
 | `model_rejected` / `model_out_of_credit` | The provider refused the key / the account is empty | Check the key and provider, or top up |
 | `model_unreachable` / `model_rate_limited` | The model endpoint did not answer / is throttling | Check `models.byo.baseUrl` and its `networkPolicy` |
-| `kube_api_unreachable` | The NetworkPolicy blocks the Kubernetes API | Set `network.kubernetesServiceCIDR` (see Network) |
+| `kube_api_unreachable` | The NetworkPolicy blocks the Kubernetes API | Run `helm upgrade` against the cluster to re-detect, or set `network.apiServer.cidrs` (see Network) |
 | `rbac_denied` | A read was denied; the verb and resource are named | Check the Role and ClusterRole `orbit-workloads` |
 | `daily_cap_reached` | Spend cap hit; paused until 00:00 UTC | Raise `orchestrator.maxUsdPerDay` |
 | `stale` | The orchestrator has not reported on schedule | Check the orchestrator container |

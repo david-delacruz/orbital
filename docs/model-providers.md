@@ -70,7 +70,7 @@ external rule for the provider.
 With `models.byo.networkPolicy.external` effective, the orchestrator pod may open TCP 443
 (`port`) to `cidrs` (default `0.0.0.0/0`) except `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
 `100.64.0.0/10`, `169.254.0.0/16` (cloud metadata), `127.0.0.0/8` and the IPv4
-`network.kubernetesServiceCIDR`. `external.mode` is a string enum: `auto` (default) is on for
+the API-server CIDRs (`network.apiServer.cidrs`, auto-detected). `external.mode` is a string enum: `auto` (default) is on for
 `anthropic`/`openai` without a `baseUrl` and off otherwise; `on` / `off` force it. It is a string,
 not a null tri-state, so it can be set and reverted with `--set` under `helm upgrade --reuse-values`
 (Helm 3.16 drops `null` values before the reuse merge, so `=null` silently did nothing). The old

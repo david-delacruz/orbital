@@ -16,6 +16,10 @@ set -euo pipefail
 set +x
 cd "$(dirname "$0")/.."
 
+# bash 3.2 runs the EXIT trap with the failing command's redirection still active (`k ... >/dev/null`
+# would swallow the cleanup report), so keep the real stdout/stderr on fds 3/4 for the trap.
+exec 3>&1 4>&2
+
 NAME=${ORBITAL_SAAS_KIND_NAME:-orbital-saas-check}
 CTX=kind-$NAME
 NS=orbital
@@ -57,6 +61,7 @@ cleanup() {
   status=$?
   trap - EXIT
   set +e
+  exec >&3 2>&4
   if [ "$status" -ne 0 ]; then diagnose; fi
   kind delete cluster --name "$NAME" --kubeconfig "$KC" >/dev/null 2>&1
   rm -f "$KC"

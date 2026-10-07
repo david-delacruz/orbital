@@ -12,6 +12,26 @@ $ git diff --quiet -- charts packages && echo P0-SCOPE-OK  -> P0-SCOPE-OK
 ```
 Deviations: baseline rendered from 9b503b1 (not 4e360c7); ADR numbers are 0011/0012 because 0010 is taken.
 
+### P7 live proofs (kindnet, Calico), docs, review fixes
+
+All clusters were throwaway kind clusters (`orbital-scope-check`, `orbital-fix-check`, `orbital-saas-check`) in their own `--kubeconfig` temp file, deleted by an EXIT trap. Every run printed
+`kubectl current-context after: kind-thaamiru-local (unchanged; kubeconfig checksum unchanged)` and `cluster <name> deleted`; `~/.kube/config` sha256 stayed `355dd30c...0038e`. No real provider or key. `../k8s-apps` HEAD c7e0bd5 untouched.
+
+```
+$ bash scripts/check-scope-kind.sh kindnet -> exit 0, "all scenarios passed (SKIPPED-ENFORCEMENT)": K1 (can-i matrix: list pods yes, pods/log yes, secrets/configmaps/delete no), K2, K3 (400 namespace-out-of-scope),
+    K8 (workloads scope: visited=6/6 billed=6 deferred=0 cap=$0.3125), K4, K5, K6, K7c (dropping namespace.watch=team-a fails naming both fixes; --set watch.mode=all passes), K7 (0.3.0 install),
+    K7b (legacy namespace.watch=apps outside the release namespace: guard fires, Role kept, no scope CRB created; keep or widen explicitly passes), N1 (ClusterIP + endpoint IP in the NetworkPolicy, /health ok),
+    observe: kindnet clusterIP-only => ok, N1-restored; N2 SKIPPED-ENFORCEMENT (kindnet does not enforce)
+$ ORBITAL_SCOPE_STRESS=1 bash scripts/check-scope-kind.sh kindnet -> exit 0, ok: S50 (visited=10/56 billed=10 deferred=46 cap=0.3125)
+$ bash scripts/check-scope-kind.sh calico (Calico v3.29.3) -> exit 0, all scenarios passed, no SKIPPED-ENFORCEMENT: N1 auto-detect ok on Calico (ClusterIP + 172.24.0.3), N2 wrong CIDR 192.0.2.1/32 =>
+    /health state unreachable with hint naming network.apiServer.cidrs, /api/status kube_api_unreachable, orchestrator "ERROR: Kubernetes API server unreachable"; observe: calico clusterIP-only => unreachable; N1-restored
+$ bash scripts/check-chart-upgrade-kind.sh -> exit 0 ; bash scripts/check-saas-kind.sh -> exit 0 (SKIPPED-ENFORCEMENT) ; both now isolated-kubeconfig with fd restore
+$ cilium: UNPROVEN (cilium CLI not installed)
+$ PP6-OK, grep -c 'await appendVerdict(' run.ts -> 1, PP7-OK
+```
+Review fixes landed as separate commits: guard for legacy namespace.watch outside the release namespace (2b6d6ec), rotation persisted once per run + pruned, per-run wall-clock budget, per-orbit in-flight guard (4522097), resourcesRead sums (3771680), blank numeric env (0b20e3e), stale threshold (f3f1c3e), list-mode filters rejected and exclusion-is-not-RBAC wording (0091dc5).
+Deferred: Chart.yaml is still 0.3.0 although the chart changed since the published 0.3.0 (release needs a bump with the docs pins); failure-cause string kubeUnreachable still names network.kubernetesServiceCIDR (closed enum, changing it would invalidate old ticks); multi-mode budget halts append Inconclusive 'budget' verdicts that Slack/webhook deliver (measured: 0 with cheap calls, 1-2 per orbit per tick at >= $0.15 per call with the default $0.3125 per-run share; proposal: defer remaining kinds without a record in multi mode).
+
 ### P6 API-server self-check in /health, logs and the UI (ADR 0012 D3)
 
 ```

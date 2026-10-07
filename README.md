@@ -58,7 +58,7 @@ models:
     baseUrl: http://litellm.models.svc.cluster.local:4000/v1
     networkPolicy: { podSelector: { app: litellm }, namespaceSelector: { kubernetes.io/metadata.name: models }, port: 4000 }
 network:
-  kubernetesServiceCIDR: 10.96.0.1/32   # kind default; elsewhere: the `kubernetes` endpoint IP + /32
+  apiServer: { cidrs: [] }   # auto-detected on helm install/upgrade; set it for helm template, Argo CD and other offline renders
 EOF
 kubectl create namespace orbital
 kubectl -n orbital create secret generic orbital-llm --from-literal=api-key="$LLM_API_KEY"

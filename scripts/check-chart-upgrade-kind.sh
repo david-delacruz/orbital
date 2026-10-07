@@ -1,31 +1,67 @@
 #!/usr/bin/env bash
 # Live proof on a throwaway kind cluster: helm upgrade preserves model keys and honours existingSecret.
-# Uses ONLY the throwaway context kind-$NAME (explicit on every call; default NAME=orbital-fix-check,
-# override with ORBITAL_KIND_CLUSTER); deletes the cluster on exit and restores the previous
-# kubectl current-context. Every scenario check is a real assertion (eq/contains) that exits non-zero.
+#
+# Safety: the cluster lives in its OWN kubeconfig file (kind create/delete --kubeconfig), so the user's
+# ~/.kube/config and current-context are never written. Every kubectl/helm/kind call passes explicit
+# --kubeconfig and --context. Refuses a pre-existing cluster of that name, deletes the cluster and the temp
+# kubeconfig on exit, then asserts the user's current-context and kubeconfig checksum are unchanged.
+# Every scenario check is a real assertion (eq/contains) that exits non-zero.
 set -euo pipefail
+set +x
 cd "$(dirname "$0")/.."
+
+# bash 3.2 runs the EXIT trap with the failing command's redirection still active (`k ... >/dev/null`
+# would swallow the cleanup report), so keep the real stdout/stderr on fds 3/4 for the trap.
+exec 3>&1 4>&2
 
 NAME=${ORBITAL_KIND_CLUSTER:-orbital-fix-check}
 CTX=kind-$NAME
 NS=orbital
 V=scripts/fixtures/chart-check-values.yaml
+CTX_CHANGED=0
 
 if kind get clusters 2>/dev/null | grep -qx "$NAME"; then
   echo "cluster $NAME already exists; delete it first"
   exit 1
 fi
-# `kind create/delete` rewrite kubeconfig's current-context; remember and restore the user's.
+
+# The user's own kubeconfig is only READ (current-context + checksum) before and after.
+USER_KC=${KUBECONFIG:-$HOME/.kube/config}
 PREV_CTX=$(kubectl config current-context 2>/dev/null || true)
+PREV_SUM=$(shasum -a 256 "$USER_KC" 2>/dev/null | cut -d' ' -f1 || true)
+echo "kubectl current-context before: ${PREV_CTX:-<none>}"
+KC=$(mktemp)
+chmod 600 "$KC"
+
 cleanup() {
-  kind delete cluster --name "$NAME" >/dev/null 2>&1 || true
-  if [ -n "$PREV_CTX" ]; then kubectl config use-context "$PREV_CTX" >/dev/null 2>&1 || true; fi
+  status=$?
+  trap - EXIT
+  set +e
+  exec >&3 2>&4
+  kind delete cluster --name "$NAME" --kubeconfig "$KC" >/dev/null 2>&1
+  rm -f "$KC"
+  after=$(kubectl config current-context 2>/dev/null)
+  after_sum=$(shasum -a 256 "$USER_KC" 2>/dev/null | cut -d' ' -f1)
+  if [ "$after" != "$PREV_CTX" ] || [ "$after_sum" != "$PREV_SUM" ]; then
+    echo "FAIL: user kubeconfig changed (context before '$PREV_CTX', after '$after'; checksum equal: $([ "$after_sum" = "$PREV_SUM" ] && echo yes || echo no))"
+    CTX_CHANGED=1
+  else
+    echo "kubectl current-context after: ${after:-<none>} (unchanged; kubeconfig checksum unchanged)"
+  fi
+  if kind get clusters 2>/dev/null | grep -qx "$NAME"; then
+    echo "FAIL: cluster $NAME still exists after delete"
+    CTX_CHANGED=1
+  else
+    echo "cluster $NAME deleted"
+  fi
+  if [ "$CTX_CHANGED" -ne 0 ] && [ "$status" -eq 0 ]; then status=1; fi
+  exit "$status"
 }
 trap cleanup EXIT
-kind create cluster --name "$NAME" --wait 60s
+kind create cluster --name "$NAME" --kubeconfig "$KC" --wait 60s
 
-k() { kubectl --context "$CTX" -n "$NS" "$@"; }
-h() { helm --kube-context "$CTX" "$@"; }
+k() { kubectl --kubeconfig "$KC" --context "$CTX" -n "$NS" "$@"; }
+h() { helm --kubeconfig "$KC" --kube-context "$CTX" "$@"; }
 key() { k get secret orbital-model-keys -o go-template="{{ index .data \"$1\" }}" | base64 -d; }
 eq() { [ "$1" = "$2" ] || { echo "FAIL $3: got '$1' want '$2'"; exit 1; }; echo "ok: $3"; }
 # contains <haystack> <needle> <label>: fixed-string substring assertion
