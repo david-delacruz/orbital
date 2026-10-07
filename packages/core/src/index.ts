@@ -28,3 +28,6 @@ export * from './scope/watch-scope.js';
 export * from './scope/namespace-rotation.js';
 export * from './scope/run-cap.js';
 export * from './api-server-check.js';
+export * from './verdict/cluster-stamp.js';
+export * from './clusters/index.js';
+export * from './cluster-scope.js';

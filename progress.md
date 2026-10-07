@@ -2,6 +2,24 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## Remote cluster support P1: core cluster model, stamping, token authenticator, config schema
+
+Core only, no new dependency (`git diff packages/core/package.json` empty). Local commit.
+
+```
+RED   verdict/cluster.spec          Cannot find module ./cluster.js                                  exit 1  -> GREEN 15 passed
+RED   status/tick-summary.spec      1 failed (cluster key rejected by the strict schema)             exit 1  -> GREEN 26 passed
+RED   verdict/cluster-stamp.spec    Cannot find module ./cluster-stamp.js                            exit 1  -> GREEN 11 passed
+GREEN verdict/cluster-chain.spec    3 passed (old log + stamped verdicts + stamped tick verify; restart verifies; rollback strips cluster)
+RED   clusters/cluster-config.spec  Cannot find module ./cluster-config.js                           exit 1  -> GREEN 31 passed
+RED   clusters/remote-client-options.spec  Cannot find module                                       exit 1  -> GREEN 9 passed
+RED   clusters/token-file-auth.spec + token-expiry.spec  Cannot find module                          exit 1  -> GREEN (63 passed with the above)
+GREEN cluster-scope.spec            scoped gate never cross-skips; composite budget caps both
+GATE  pnpm -r run build=0, typecheck=0, lint=0, CI=true pnpm test=0 (core 3350 passed, ui 233, server 266, orchestrator 350, orbits 56/77/88/117, evals 46)
+GATE  check-chart-render / check-chart-rbac / check-chart-package / check-release-version = 0 (0.4.0); pnpm audit --audit-level=high = 0 (2 low)
+```
+Reconciled with the current tree: `orbital.tick` (strict schema, ADR 0010) gains an optional `cluster`; `clusterScopedStore` stamps remote ticks as well as verdicts; the cluster config file uses `watch.namespaces` (ADR 0011 D16 composition) and reuses `K8S_NAMESPACE_RE`; `InputGate` scoping forwards the `force` flag of scans. Changed test: the plan's `token-file-auth` "does not contain `tok`" assertion is wrong (the fixed message says "token"); it asserts the file content is absent instead.
+
 ## Remote cluster support P0: ADR 0013 and the remote reader RBAC artifact
 
 Plan `docs/plans/2026-10-08-orbital-remote-cluster-support-plan.md`, phases P0-P3 only. The plan's "ADR 0012" is ADR **0013** (0010-0012 were taken by the remediation toggle, watch scope and API-server egress detection). Local commit, nothing pushed.

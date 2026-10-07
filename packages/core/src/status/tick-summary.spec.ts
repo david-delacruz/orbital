@@ -222,3 +222,25 @@ describe('aggregated multi-namespace ticks', () => {
     }
   });
 });
+
+describe('TickSummary cluster dimension (ADR 0013)', () => {
+  test('a tick without cluster parses and stays byte-identical (no cluster key is added)', () => {
+    const parsed = TickSummarySchema.parse(summary());
+    expect('cluster' in parsed).toBe(false);
+    expect(JSON.stringify(parsed)).toBe(JSON.stringify(TickSummarySchema.parse(JSON.parse(JSON.stringify(summary())))));
+  });
+
+  test('accepts a valid cluster id and survives an append/parse round trip', async () => {
+    const store = makeStore();
+    await appendTickSummary(store, summary({ cluster: 'thaamiru' }));
+    expect(parseTickSummaryFromEntry(store.entries[0]!)).toEqual(summary({ cluster: 'thaamiru' }));
+  });
+
+  test.each(['Bad Name', '', 'a_b', 'x'.repeat(33)])('rejects the cluster id %j', (cluster) => {
+    expect(TickSummarySchema.safeParse({ ...summary(), cluster }).success).toBe(false);
+  });
+
+  test('stays strict: an unknown key is still rejected', () => {
+    expect(TickSummarySchema.safeParse({ ...summary(), clusterName: 'x' }).success).toBe(false);
+  });
+});

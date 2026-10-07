@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { AuditEntry } from '../audit-log/types.js';
 import type { AuditAppender } from '../hitl/approval-log.js';
 import { ALL_FAILURE_CAUSES } from './failure-causes.js';
+import { ClusterIdSchema } from '../verdict/cluster.js';
 
 /** One summary per orbit run, written to the hash-chained evidence log so the server can tell what
  *  actually happened (what ran, what failed and why, what was read) even when nothing was found.
@@ -35,6 +36,9 @@ export const TickScopeSchema = z.object({
 
 export const TickSummarySchema = z.object({
   orbit: z.enum(TICK_ORBITS),
+  /** Additive (ADR 0013): the remote cluster this run observed; absent = the local cluster, so every tick
+   *  written before this existed keeps parsing and a local tick is byte-identical to today's. */
+  cluster: ClusterIdSchema.optional(),
   startedAt: z.string().datetime(),
   finishedAt: z.string().datetime(),
   /** The single watched namespace. Absent on aggregated ticks (see `scope`). */

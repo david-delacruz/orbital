@@ -6,3 +6,4 @@ export * from './remediation-action.js';
 export * from './verdict.js';
 export * from './verdict-log.js';
 export * from './verdict-narrative-schema.js';
+export * from './cluster.js';

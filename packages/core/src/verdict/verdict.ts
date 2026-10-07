@@ -4,6 +4,7 @@ import { TimelineEntrySchema, OrbitSchema, type Orbit } from './timeline-entry.j
 import { CheckedSchema } from './checked.js';
 import { RecommendationSchema } from './recommendation.js';
 import { RemediationActionSchema } from './remediation-action.js';
+import { ClusterIdSchema } from './cluster.js';
 
 export const SeveritySchema = z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
 export type Severity = z.infer<typeof SeveritySchema>;
@@ -87,6 +88,9 @@ export const VerdictSchema = z.object({
   // orbit that built the verdict. Lets the control room fold repeats without reading titles.
   // Optional so every verdict stored before this existed keeps parsing.
   fingerprint: z.string().optional(),
+  // Additive (ADR 0013): id of the remote cluster this verdict is about; absent = local, so every verdict
+  // stored before this existed keeps parsing and local verdicts are never stamped.
+  cluster: ClusterIdSchema.optional(),
 });
 export type Verdict = z.infer<typeof VerdictSchema>;
 
