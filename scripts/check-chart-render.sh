@@ -747,6 +747,90 @@ out=$(render --set remediation.enabled=true --set 'imagePullSecrets[0].name=ghcr
 eqn "$(count 'imagePullSecrets:' "$out")" 2 dist-rem-pull-secrets
 echo "ok: dist-non-root-remediation"
 
+# 33. remote clusters (ADR 0013): nothing rendered by default, one ConfigMap + Secret mount + /32 rule per cluster
+RC() { render -f scripts/fixtures/remote-cluster-values.yaml "$@"; }
+out=$(render)
+mustnot 'orbital-clusters' "$out"
+mustnot 'ORBITAL_CLUSTERS_PATH' "$out"
+mustnot 'checksum/clusters' "$out"
+echo "ok: R-ZERO"
+
+out=$(RC)
+must 'name: orbital-clusters' "$out"
+must 'clusters.json: |' "$out"
+must '"name":"remote-b"' "$out"
+must '"credentialsDir":"/etc/orbital-clusters/creds/remote-b"' "$out"
+must '"watch":{"namespaces":["orbital-evals"]}' "$out"
+must 'secretName: "orbital-remote-b"' "$out"
+must 'optional: true' "$out"
+must 'defaultMode: 0440' "$out"
+must 'mountPath: /etc/orbital-clusters/creds/remote-b' "$out"
+eqn "$(count 'mountPath: /etc/orbital-clusters/creds/remote-b' "$out")" 2 R-mount-both-containers
+eqn "$(count 'mountPath: /etc/orbital-clusters/config' "$out")" 2 R-config-mount-both-containers
+eqn "$(count 'ORBITAL_CLUSTERS_PATH' "$out")" 2 R-env-both-containers
+eqn "$(count 'optional: true' "$out")" 1 R-optional-secret
+must 'checksum/clusters:' "$out"
+# the server needs the global cap to re-validate the reserve; the zero-config server env stays unchanged
+eqn "$(count 'ORBITAL_MAX_USD_PER_DAY' "$out")" 2 R-cap-env-both-containers
+eqn "$(count 'ORBITAL_MAX_USD_PER_DAY' "$(render)")" 1 R-cap-env-zero-config
+# clusters.json carries exactly the keys the core schema accepts, and no credential-shaped key
+cj=$(sed -n '/clusters.json: |/,/^---/p' <<<"$out")
+for k in token kubeconfig skipTLSVerify existingSecret networkPolicy cidr; do mustnot "\"$k\"" "$cj"; done
+echo "ok: R-RENDER"
+
+must 'cidr: "192.0.2.10/32"' "$out"
+echo "ok: R-NP-1"
+
+entry() { jq -cn --argjson o "$1" '{name:"remote-b",server:"https://192.0.2.10:6443",existingSecret:"orbital-remote-b",watch:{namespaces:["orbital-evals"]},maxUsdPerDay:1,networkPolicy:{cidr:"192.0.2.10/32"}} + $o'; }
+RCJ() { render --set orchestrator.maxUsdPerDay=5 --set-json "clusters=[$1]"; }
+fails() { local err; if err=$(RCJ "$1" 2>&1); then echo "FAIL $3: expected a render error"; exit 1; fi; must "$2" "$err"; echo "ok: $3"; }
+RCJ "$(entry '{}')" >/dev/null   # the baseline entry itself renders, so every failure below is about its one change
+
+fails "$(entry '{"networkPolicy":{"cidr":"192.0.2.0/24"}}')" 'single host' R-NP-wide
+fails "$(entry '{"networkPolicy":{"cidr":"100.64.0.0/10"}}')" 'single host' R-NP-cgnat
+fails "$(entry '{"networkPolicy":{"cidr":"0.0.0.0/0"}}')" 'single host' R-NP-any
+fails "$(entry '{"server":"https://127.0.0.1:6443","networkPolicy":{"cidr":"127.0.0.1/32"}}')" 'loopback' R-NP-loopback
+fails "$(entry '{"server":"https://169.254.169.254:6443","networkPolicy":{"cidr":"169.254.169.254/32"}}')" 'link-local' R-NP-metadata
+fails "$(entry '{"server":"https://192.0.2.99:6443"}')" 'does not match' R-NP-server-mismatch
+fails "$(entry '{"networkPolicy":{"cidr":"192.0.2.10/32","port":6553}}')" 'port' R-NP-port-mismatch
+# a Tailscale address inside 100.64.0.0/10 is exactly what a remote cluster needs: one /32 is allowed
+out=$(RCJ "$(entry '{"server":"https://100.64.0.7:6443","networkPolicy":{"cidr":"100.64.0.7/32"}}')")
+must 'cidr: "100.64.0.7/32"' "$out"
+echo "ok: R-NP-tailscale-host"
+
+# D9: the SaaS rule keeps its except list (100.64.0.0/10 included) next to the remote /32 rule
+out=$(SAAS -f scripts/fixtures/remote-cluster-values.yaml --set models.byo.provider=anthropic --set models.byo.existingSecret=k)
+for c in $EXCEPT_LIST; do must "- $c" "$out"; done
+must 'cidr: "192.0.2.10/32"' "$out"
+echo "ok: R-NP-4"
+
+fails "$(entry '{"name":"local"}')" 'local' R-name-reserved
+fails "$(entry '{}'),$(entry '{}')" 'duplicate' R-name-duplicate
+fails "$(entry '{"name":"Bad"}')" 'name' R-name-pattern
+
+fails "$(entry '{"token":"x"}')" 'token' R-no-inline-token
+fails "$(entry '{"skipTLSVerify":true}')" 'skipTLSVerify' R-no-skip-tls
+fails "$(entry '{"kubeconfig":"x"}')" 'kubeconfig' R-no-kubeconfig
+fails "$(entry '{"server":"http://192.0.2.10:6443"}')" 'server' R-https-only
+fails "$(entry '{"watch":{"all":true}}')" 'all' R-no-watch-all
+fails "$(entry '{"watch":{"namespaces":[]}}')" 'namespaces' R-namespaces-min
+fails "$(entry '{"watch":{"namespaces":["a","b","c","d","e","f"]}}')" 'namespaces' R-namespaces-max
+
+fails "$(entry '{"maxUsdPerDay":5}')" 'reserve' R-budget-reserve
+render --set orchestrator.maxUsdPerDay=0 --set-json "clusters=[$(entry '{"maxUsdPerDay":5}')]" >/dev/null
+echo "ok: R-budget-no-global-cap"
+
+# no template reads a token value (PP2)
+if grep -rn '\.token' charts/orbital/templates; then echo "FAIL: a template reads a token value"; exit 1; fi
+
+# R-NOTES: the install notes name each remote cluster, its namespaces and cap
+if helm install --dry-run=client orbital "$CHART" -n orbital -f "$V" -f scripts/fixtures/remote-cluster-values.yaml >"$TMPDIR_/notes.txt" 2>&1; then
+  must 'Remote clusters: remote-b (https://192.0.2.10:6443, namespaces orbital-evals, cap $1/day)' "$(cat "$TMPDIR_/notes.txt")"
+  echo "ok: R-NOTES"
+else
+  echo "skip: R-NOTES (no cluster for helm install --dry-run=client)"; SKIPPED=1
+fi
+
 if [ "$SKIPPED" = "1" ]; then
   echo "check-chart-render: all assertions passed (1 skipped: notes-saas)"
 else

@@ -3,11 +3,11 @@
 # values-ovh.yaml (read-only reference, rendered with the remediation opt-in applied the way upgrade.sh
 # will once the user's opt-in line lands), the OVH-shape fixture and the default fixture.
 #
-# Base ref: ORBITAL_RENDER_BASE_REF, else /tmp/orbital-remote-render-base, else 8ceff9e (the commit the
-# remote-cluster work started from; the chart is unchanged between it and the end of phase P3).
+# Base ref: ORBITAL_RENDER_BASE_REF, else /tmp/orbital-remote-render-base, else 51fcb29 (the commit just before the
+# first chart change of the remote-cluster work, P5; the chart was unchanged between 8ceff9e and it).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-REF=${ORBITAL_RENDER_BASE_REF:-$(cat /tmp/orbital-remote-render-base 2>/dev/null || echo 8ceff9e)}
+REF=${ORBITAL_RENDER_BASE_REF:-$(cat /tmp/orbital-remote-render-base 2>/dev/null || echo 51fcb29)}
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 git archive "$REF" charts/orbital | tar -x -C "$T"
 check() { # $1 label, $2 show-diff (1/0), $3.. helm args

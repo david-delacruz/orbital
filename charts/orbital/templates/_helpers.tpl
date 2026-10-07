@@ -406,7 +406,7 @@ anything broader than /24 (IPv4) or /64 (IPv6) including 0.0.0.0/0 and ::/0, loo
 metadata (169.254.0.0/16, fe80::/10), and the unspecified address. Call with (dict "name" "<value path>" "cidr" "<cidr>").
 Renders nothing; fails with the fix.
 */}}
-{{- define "orbital.apiServerCIDRGuard" -}}
+{{- define "orbital.cidrRisk" -}}
 {{- $parts := splitList "/" .cidr -}}
 {{- $addr := lower (first $parts) -}}
 {{- $len := int (last $parts) -}}
@@ -418,6 +418,11 @@ Renders nothing; fails with the fix.
 {{- else if or (hasPrefix "127." $addr) (eq $addr "::1") (hasPrefix "::ffff:127." $addr) }}{{ $why = "a loopback address" }}
 {{- else if or (hasPrefix "0." $addr) (eq $addr "::") }}{{ $why = "the unspecified address" }}
 {{- end -}}
+{{- $why -}}
+{{- end -}}
+
+{{- define "orbital.apiServerCIDRGuard" -}}
+{{- $why := include "orbital.cidrRisk" . -}}
 {{- if $why -}}
 {{- fail (printf "%s contains %q, which is %s. The API server rule must list the control-plane /32 (IPv4) or /128 (IPv6) addresses, not a range. List them with: kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes -o jsonpath='{.items[*].endpoints[*].addresses[*]}' (plus the ClusterIP from kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}'). ADR 0012 D5." .name .cidr $why) -}}
 {{- end -}}
@@ -466,6 +471,63 @@ Both 1 and 2 set fails. Reads are made with dig so values from older releases re
 {{- else -}}
 {{ printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion | toString) }}
 {{- end -}}
+{{- end -}}
+
+{{/*
+Remote clusters (ADR 0013). Renders nothing; fails with the fix. The schema already rejected unknown keys (so no
+token, kubeconfig or skipTLSVerify can be set), https-only servers, 1-5 explicit namespaces and a required cap.
+This adds what a schema cannot express:
+  - name "local" is reserved, names are unique;
+  - networkPolicy.cidr is ONE host (/32 or /128), never loopback, link-local/metadata or unspecified (the same
+    risk check as network.apiServer.cidrs). A Tailscale address inside 100.64.0.0/10 is a valid /32 here: the SaaS
+    rule's except list keeps 100.64.0.0/10, and this separate rule allows exactly one tailnet host on one port;
+  - when `server` names an IP, the rule's CIDR is that IP and its port is the server's port (otherwise the policy
+    would silently block the connection);
+  - the remote caps sum to less than orchestrator.maxUsdPerDay when that cap is set, so the local cluster keeps a
+    reserve.
+*/}}
+{{- define "orbital.clustersValidate" -}}
+{{- $seen := dict -}}
+{{- $sum := 0.0 -}}
+{{- range $i, $c := .Values.clusters }}
+{{- if eq $c.name "local" }}{{ fail "clusters[].name \"local\" is reserved for the cluster Orbital runs in" }}{{ end }}
+{{- if hasKey $seen $c.name }}{{ fail (printf "duplicate clusters[].name %q" $c.name) }}{{ end }}
+{{- $_ := set $seen $c.name true }}
+{{- $cidr := $c.networkPolicy.cidr }}
+{{- if not (or (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}/32$" $cidr) (regexMatch "^[0-9a-fA-F:]+/128$" $cidr)) }}
+{{- fail (printf "clusters[%s].networkPolicy.cidr must be a single host (/32 or /128), got %q" $c.name $cidr) }}
+{{- end }}
+{{- $why := include "orbital.cidrRisk" (dict "cidr" $cidr) }}
+{{- if $why }}{{ fail (printf "clusters[%s].networkPolicy.cidr %q is %s; it must be the remote API server host." $c.name $cidr $why) }}{{ end }}
+{{- $host := regexReplaceAll "^https://(\\[[^\\]]+\\]|[^:/]+)(:[0-9]+)?$" $c.server "${1}" | trimAll "[]" | lower }}
+{{- $port := "443" }}
+{{- if regexMatch ":[0-9]+$" $c.server }}{{ $port = regexFind "[0-9]+$" $c.server }}{{ end }}
+{{- $isIP := or (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}$" $host) (contains ":" $host) }}
+{{- if and $isIP (ne (printf "%s/%s" $host (ternary "128" "32" (contains ":" $host))) (lower $cidr)) }}
+{{- fail (printf "clusters[%s].server host %q does not match networkPolicy.cidr %q; the egress rule would block the connection. Use that host's /32 (/128 for IPv6)." $c.name $host $cidr) }}
+{{- end }}
+{{- $policyPort := toString (int (dig "networkPolicy" "port" 6443 $c)) }}
+{{- if ne $policyPort $port }}
+{{- fail (printf "clusters[%s].networkPolicy.port (%s) must equal the port in server (%s; https defaults to 443). Set both to the API server port." $c.name $policyPort $port) }}
+{{- end }}
+{{- $sum = addf $sum (float64 $c.maxUsdPerDay) }}
+{{- end }}
+{{- $global := float64 (.Values.orchestrator.maxUsdPerDay | default 0) }}
+{{- if and (gt $global 0.0) (ge $sum $global) }}
+{{- fail (printf "the remote clusters' maxUsdPerDay (sum %v) leaves the local cluster no reserve under orchestrator.maxUsdPerDay %v; lower them or raise the global cap" $sum $global) }}
+{{- end }}
+{{- end -}}
+
+{{/* The non-secret clusters.json the orchestrator and the server read (packages/core clusters/cluster-config.ts).
+Exactly the keys that schema accepts; credentials are two files in credentialsDir, never a value. */}}
+{{- define "orbital.clustersJson" -}}
+{{- $list := list -}}
+{{- range .Values.clusters }}
+{{- $d := dict "name" .name "displayName" (.displayName | default .name) "server" .server "credentialsDir" (printf "/etc/orbital-clusters/creds/%s" .name) "watch" (dict "namespaces" .watch.namespaces) "scheduleOffsetMs" (.scheduleOffsetMs | default 0) "maxUsdPerDay" .maxUsdPerDay "probeTimeoutMs" (.probeTimeoutMs | default 5000) "backoffMaxMs" (.backoffMaxMs | default 3600000) }}
+{{- if .tlsServerName }}{{ $_ := set $d "tlsServerName" .tlsServerName }}{{ end }}
+{{- $list = append $list $d }}
+{{- end }}
+{{- dict "version" 1 "clusters" $list | toJson -}}
 {{- end -}}
 
 {{- define "orbital.containerSecurityContext" -}}

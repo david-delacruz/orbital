@@ -85,3 +85,10 @@ NOTE: remediation-executor was removed by this upgrade (remediation.enabled now 
 NOTE: delivery.approvalWebhookUrl is ignored while remediation.enabled=false.
 {{- end }}
 {{- end }}
+{{- if .Values.clusters }}
+
+{{- range .Values.clusters }}
+Remote clusters: {{ .name }} ({{ .server }}, namespaces {{ join "," .watch.namespaces }}, cap ${{ .maxUsdPerDay }}/day)
+{{- end }}
+Remote credentials come from existing Secrets (keys token and ca.crt); a missing Secret only marks that cluster credential-missing. Observing a remote cluster is read-only, but its pod logs and pod specs (including plaintext env values) are readable by this install until the token expires (at most 90 days) or the remote ServiceAccount is recreated. See docs/remote-clusters.md and docs/decisions/0013-remote-clusters-pull-over-tailnet.md.
+{{- end }}

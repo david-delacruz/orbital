@@ -1,0 +1,12 @@
+{{- if .Values.clusters }}
+{{- $_ := include "orbital.clustersValidate" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-clusters
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "orbital.labels" . | nindent 4 }}
+data:
+  clusters.json: |
+    {{- include "orbital.clustersJson" . | nindent 4 }}
+{{- end }}

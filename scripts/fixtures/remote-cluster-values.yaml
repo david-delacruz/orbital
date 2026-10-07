@@ -1,0 +1,11 @@
+# One remote cluster for chart render checks (ADR 0013). RFC 5737 documentation address and a fake Secret name:
+# no real host, token or CA anywhere. The global cap (5) stays above the sum of the remote caps (1).
+orchestrator: { maxUsdPerDay: 5 }
+clusters:
+  - name: remote-b
+    server: https://192.0.2.10:6443
+    existingSecret: orbital-remote-b
+    watch: { namespaces: [orbital-evals] }
+    scheduleOffsetMs: 300000
+    maxUsdPerDay: 1
+    networkPolicy: { cidr: 192.0.2.10/32 }

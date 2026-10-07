@@ -40,6 +40,17 @@ spec:
         {{- range $api.ports }}
         - { protocol: TCP, port: {{ . | int }} }
         {{- end }}
+    {{- if .Values.clusters }}
+    {{- $_c := include "orbital.clustersValidate" . }}
+    {{- range .Values.clusters }}
+    # Remote cluster {{ .name }}: its API server only, one host, one port (ADR 0013 D8). A separate rule from the
+    # SaaS one below, whose except list keeps 100.64.0.0/10, so no other tailnet host becomes reachable.
+    - to:
+        - ipBlock: { cidr: {{ .networkPolicy.cidr | quote }} }
+      ports:
+        - { protocol: TCP, port: {{ dig "networkPolicy" "port" 6443 . | int }} }
+    {{- end }}
+    {{- end }}
     {{- if .Values.remediation.enabled }}
     - to:
         - podSelector:

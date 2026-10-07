@@ -2,6 +2,19 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## Remote cluster support P5: the chart renders remote clusters safely, zero-config render byte-identical
+
+Chart only. New optional value `clusters: []` (default render unchanged, so no version bump: `check-release-version.sh` passes at 0.4.0). Local commit.
+
+```
+RED   bash scripts/check-chart-render.sh   (R-* checks appended)   ok: R-ZERO then "FAIL: expected: name: orbital-clusters"   exit 1
+GREEN bash scripts/check-chart-render.sh   ok: R-ZERO R-RENDER R-NP-1 R-NP-{wide,cgnat,any,loopback,metadata,server-mismatch,port-mismatch,tailscale-host,4} R-name-{reserved,duplicate,pattern} R-no-{inline-token,skip-tls,kubeconfig,watch-all} R-https-only R-namespaces-{min,max} R-budget-{reserve,no-global-cap} R-NOTES   exit 0
+PP1   bash scripts/check-ovh-render-identical.sh (base 51fcb29, real values-ovh with --set remediation.enabled=true; ../k8s-apps untouched):
+        ok: values-ovh render byte-identical vs 51fcb29 / ok: ovh-shape ... / ok: default ...  exit 0
+GATE  chart-render=0 chart-rbac=0 chart-package=0 release-version=0 remote-reader-rbac=0 helm lint (with the remote fixture) 0 failed; kubeconform -strict on the remote fixture render: Valid 11, Invalid 0; audit(high)=0
+```
+Deviations from the plan text: the ConfigMap `clusters.json` is the core file shape (`version`, `clusters[].watch.namespaces`, `credentialsDir`; no `networkPolicy`/`existingSecret`), not the plan's flat `namespaces`; the schema's `not const local` was dropped because Helm's message does not name the value, the template guard `clusters[].name "local" is reserved` fires instead; extra render guards beyond the plan: when `server` is an IP literal the rule's CIDR must be that IP and `networkPolicy.port` (default 6443) must equal the server port (otherwise the policy silently blocks); the shared CIDR risk check (`orbital.cidrRisk`) was extracted from `orbital.apiServerCIDRGuard` so loopback/link-local/metadata/unspecified are rejected for remote hosts too (the API-server messages are unchanged; zero-config render byte-identical); a 100.64.0.0/10 address is accepted only as a /32; the render-identity base ref default is now 51fcb29.
+
 ## Remote cluster support P4: the server reads, filters and guards per cluster
 
 Server (plus the shared fixed health sentences moved to core). Zero-config: no `ORBITAL_CLUSTERS_PATH` means `/api/clusters` lists only `local`, `/health` has no `clusters` key, `?cluster=` other than `local` is 404/400. Local commit.

@@ -168,6 +168,15 @@ Upgrading from chart 0.3.x (0.4.0 changes defaults, ADR 0011 and 0012):
   budget (see `values.yaml`). A per-run budget halt in a multi-namespace scope is now a deferral, not an
   Inconclusive verdict.
 
+## Remote clusters (optional)
+
+Set `clusters:` to also observe other Kubernetes clusters, read-only, from this one (ADR 0013, `docs/remote-clusters.md`). The default is empty: nothing is rendered and the install is byte-identical to one without the feature.
+
+- Each entry names a remote API server (`https://host[:port]`), the namespaces to watch (1-5), a daily spend cap, and an EXISTING Secret with exactly two keys, `token` and `ca.crt`. The Secret is mounted as files in both containers with `optional: true`, so a missing Secret only marks that cluster `credential-missing`. No token, kubeconfig or `skipTLSVerify` can be put in values (the schema rejects them).
+- Apply `docs/remote-clusters/orbital-remote-reader.yaml` on the REMOTE cluster by hand, plus one RoleBinding per watched namespace. Its token is read-only but can read pod logs and pod specs (plaintext `env` values included).
+- `networkPolicy.cidr` is ONE host (`/32`) and must be the host in `server`; the chart adds exactly one egress rule per remote cluster for that host and port. A Tailscale address (100.64.0.0/10) is fine here; the SaaS model rule still excludes the whole range.
+- The remote daily caps must sum to less than `orchestrator.maxUsdPerDay`, so the local cluster keeps a reserve. Remote verdicts never offer Apply.
+
 ## Provenance
 
 - Images and charts are built by `.github/workflows/release.yml` in `volkz/orbital` from a `vX.Y.Z`

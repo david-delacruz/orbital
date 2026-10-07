@@ -73,6 +73,24 @@ remediation:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { cpu: 500m, memory: 512Mi }
 
+# Remote clusters this install also observes, read-only (docs/remote-clusters.md, ADR 0013).
+# Empty (default) = only the cluster Orbital runs in; nothing below is rendered.
+# Entry fields (any other key is rejected, so a token can never be put in values):
+#   name: thaamiru                          # DNS-1123 label, unique, not "local"; stamped on its verdicts
+#   displayName: ""                         # header label ("" = name)
+#   server: https://100.101.102.103:6443    # https only, host[:port], no path
+#   tlsServerName: ""                       # name to verify when server is an IP not in the certificate
+#   existingSecret: orbital-remote-thaamiru # EXISTING Secret with exactly the keys `token` and `ca.crt`
+#   watch: { namespaces: [thaamiru] }       # 1-5 namespaces; each needs the remote RoleBinding
+#   scheduleOffsetMs: 300000                # start offset vs the local orbits
+#   maxUsdPerDay: 1                         # required; the sum must stay below orchestrator.maxUsdPerDay
+#   probeTimeoutMs: 5000
+#   backoffMaxMs: 3600000
+#   networkPolicy: { cidr: 100.101.102.103/32, port: 6443 }  # ONE host only, and it must be the host in `server`.
+#     # Separate from the SaaS 443 rule: its except list keeps 100.64.0.0/10, so tailnet hosts stay
+#     # unreachable there. A Tailscale address (100.64.0.0/10) is allowed here as a /32.
+clusters: []
+
 evidenceLog:
   # false = emptyDir (the hash-chained log is lost whenever the pod is replaced).
   # true = a PersistentVolumeClaim that survives pod replacement and helm upgrades.

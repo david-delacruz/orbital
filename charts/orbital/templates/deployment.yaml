@@ -24,6 +24,10 @@ spec:
   template:
     metadata:
       labels: { app: orchestrator }
+      {{- if .Values.clusters }}
+      # A changed clusters list restarts the pod; the credentials (Secret volumes) rotate without one.
+      annotations: { checksum/clusters: {{ include "orbital.clustersJson" . | sha256sum | quote }} }
+      {{- end }}
     spec:
       serviceAccountName: orbit-workloads
       # Both containers now run as node:22-alpine's built-in non-root `node` user (uid 1000,
@@ -49,6 +53,22 @@ spec:
         - { name: evidence-log, emptyDir: {} }
         {{- end }}
         - { name: policy-config, configMap: { name: "{{ .Release.Name }}-policy" } }
+        {{- if .Values.clusters }}
+        {{- $_ := include "orbital.clustersValidate" . }}
+        - { name: clusters-config, configMap: { name: "{{ .Release.Name }}-clusters" } }
+        {{- range .Values.clusters }}
+        # Remote cluster {{ .name }}: an EXISTING Secret with the keys token and ca.crt (ADR 0013 D5). optional:
+        # a missing Secret never stops the pod or the local orbits; that cluster just reports credential-missing.
+        - name: cluster-creds-{{ .name }}
+          secret:
+            secretName: {{ .existingSecret | quote }}
+            optional: true
+            defaultMode: 0440
+            items:
+              - { key: token, path: token }
+              - { key: ca.crt, path: ca.crt }
+        {{- end }}
+        {{- end }}
       containers:
         - name: orchestrator
           image: "{{ include "orbital.image" . }}"
@@ -116,9 +136,18 @@ spec:
             - { name: ORBITAL_WEBHOOK_URL, value: "{{ .Values.delivery.webhook.url }}" }
             {{- end }}
             - { name: ORBITAL_API_SERVER_CIDRS, value: "{{ include "orbital.apiServerCIDRsCSV" . }}" }
+            {{- if .Values.clusters }}
+            - { name: ORBITAL_CLUSTERS_PATH, value: /etc/orbital-clusters/config/clusters.json }
+            {{- end }}
           volumeMounts:
             - { name: evidence-log, mountPath: /data }
             - { name: policy-config, mountPath: /etc/orbital }
+            {{- if .Values.clusters }}
+            - { name: clusters-config, mountPath: /etc/orbital-clusters/config, readOnly: true }
+            {{- range .Values.clusters }}
+            - { name: cluster-creds-{{ .name }}, mountPath: /etc/orbital-clusters/creds/{{ .name }}, readOnly: true }
+            {{- end }}
+            {{- end }}
           resources: {{- .Values.orchestrator.resources | toYaml | nindent 12 }}
           # No HTTP surface to probe (P4.9 REM-FIX HIGH) — the scheduler loop (scheduler.ts)
           # touches this file's mtime once on start and once per tick; a hung-but-not-crashed
@@ -184,10 +213,21 @@ spec:
                 secretKeyRef: { name: {{ .Values.server.auth.existingSecret | quote }}, key: token }
             {{- end }}
             - { name: ORBITAL_API_SERVER_CIDRS, value: "{{ include "orbital.apiServerCIDRsCSV" . }}" }
+            {{- if .Values.clusters }}
+            # The server reads the same clusters.json and re-validates the cap reserve with the global cap.
+            - { name: ORBITAL_CLUSTERS_PATH, value: /etc/orbital-clusters/config/clusters.json }
+            - { name: ORBITAL_MAX_USD_PER_DAY, value: "{{ .Values.orchestrator.maxUsdPerDay }}" }
+            {{- end }}
           ports:
             - { containerPort: {{ .Values.server.port }} }
           volumeMounts:
             - { name: evidence-log, mountPath: /data, readOnly: true }
+            {{- if .Values.clusters }}
+            - { name: clusters-config, mountPath: /etc/orbital-clusters/config, readOnly: true }
+            {{- range .Values.clusters }}
+            - { name: cluster-creds-{{ .name }}, mountPath: /etc/orbital-clusters/creds/{{ .name }}, readOnly: true }
+            {{- end }}
+            {{- end }}
           resources: {{- .Values.server.resources | toYaml | nindent 12 }}
           readinessProbe:
             httpGet: { path: /health, port: {{ .Values.server.port }} }
