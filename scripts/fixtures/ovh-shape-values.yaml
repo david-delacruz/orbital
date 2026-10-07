@@ -6,6 +6,10 @@
 # chart for this exact file; only the two new env lines may differ in the pod spec.
 # Production overrides the image too (values-ovh.yaml); pinned to the baseline's image so the diff
 # stays about the model wiring only.
+# Explicit since the chart default became "all namespaces" (ADR 0011). The baseline was rendered with
+# the then-default (release namespace = orbital), so this keeps check 24 identical.
+namespace:
+  watch: orbital
 image:
   repository: orbital-orchestrator-server
   tag: "0.1.0"

@@ -2,6 +2,16 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## Watch scope and network defaults (ADR 0011 watch scope, ADR 0012 API egress; the plan text says 0010/0011) — P0 baselines and ADRs
+
+```
+$ helm template orbital charts/orbital -n orbital -f scripts/fixtures/ovh-shape-values.yaml --set namespace.watch=apps > scripts/fixtures/ovh-scope-baseline.yaml   -> exit 0 (chart 0.3.0 at 9b503b1, remediation.enabled=true from the fixture)
+$ grep -c 'ORBITAL_WATCH_NAMESPACE, value: "apps"' baseline -> 2 ; grep -c 'namespace: apps' -> 4 ; grep -cx '  name: orbit-workloads' -> 4 ; grep -cx '  name: orbital-remediation' -> 4
+$ bash scripts/check-chart-render.sh   -> exit 0, last line: check-chart-render: all assertions passed
+$ git diff --quiet -- charts packages && echo P0-SCOPE-OK  -> P0-SCOPE-OK
+```
+Deviations: baseline rendered from 9b503b1 (not 4e360c7); ADR numbers are 0011/0012 because 0010 is taken.
+
 ## Remediation toggle and first run (ADR 0010; the plan text says 0011) — P7 throwaway-kind proofs
 
 All clusters were throwaway kind clusters in their own `--kubeconfig` temp file (`orbital-remediation-check`,

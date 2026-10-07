@@ -1,0 +1,67 @@
+# 0012 — API-server egress detection
+
+Status: accepted, 2026-10-08. (The watch-scope plan calls this ADR 0011; that number was free when the
+plan was written and is now taken by `0011-watch-scope-and-namespace-rbac.md`. Every "ADR 0011"
+reference to API-server egress in that plan means this file.)
+
+## Context
+
+The chart's NetworkPolicy allows egress to the API server through `network.kubernetesServiceCIDR`,
+which defaulted to kind's `10.96.0.1/32`. That is wrong almost everywhere else, and wrong on CNIs that
+evaluate policy after kube-proxy DNAT (Calico, k3s kube-router), where the destination is the endpoint
+IP on 6443 and a ClusterIP-only rule is blocked (OVH finding CP-NODEIP). The only signal was a NOTES
+warning. A wrong value shows up as an orbit that silently cannot read the cluster.
+
+## Decision
+
+**D1 `network.apiServer.cidrs` (default `[]`), with this precedence:**
+1. `network.kubernetesServiceCIDR`: the legacy single value, now defaulting to `""`. When set it is
+   rendered verbatim and alone, exactly as before (OVH).
+2. `network.apiServer.cidrs`: explicit list, rendered verbatim.
+3. Auto: `lookup` of Service `default/kubernetes` (`spec.clusterIPs`, falling back to `spec.clusterIP`)
+   plus EndpointSlice `default/kubernetes` (`endpoints[].addresses[]`, `ports[].port`), falling back to
+   Endpoints `default/kubernetes`. Every IP is rendered `/32` (IPv4) or `/128` (IPv6), deduplicated and
+   sorted. Ports are `443` and `6443` plus any extra endpoint port.
+4. If the lookup returns nothing (`helm template`, `helm lint`, `--dry-run=client`, Argo CD, or no
+   permission to read `default/kubernetes`), the render fails with an actionable message naming the two
+   `kubectl` commands.
+Setting both 1 and 2 fails the render.
+
+**D2 No pre-install hook Job.** It would run before the chart's NetworkPolicy exists, so it would not
+test the rule that matters; it would also need its own ServiceAccount, image and policy, and maps poorly
+onto GitOps hooks.
+
+**D3 In-pod self-check.** The server checks `GET /version` (allowed to every authenticated identity by the
+default `system:public-info-viewer` binding, so no RBAC change) at startup and every 5 minutes with a 5 s
+timeout, classifying the result with a pure core function. `GET /health` gains an `apiServer` field and
+stays HTTP 200, because it is the readiness target and a failing readiness probe would hide the UI that
+must show the problem. The orchestrator runs the same check once at startup and logs one actionable
+`ERROR` line. Raw error messages are never surfaced. The orchestrator and server build on the existing
+Kubernetes reachability probe (`packages/orchestrator/src/kube-probe.ts`, ADR 0010 D8) rather than adding a
+second one.
+
+## CNI matrix
+
+| Environment | Status |
+|---|---|
+| kindnet | Enforcement depends on the kind version; recorded, never required. |
+| Calico | Proven by the live kind lane (a later phase of the plan). |
+| Cilium | Unproven unless the optional lane runs. Cilium gives the API server reserved identities, so ipBlock rules may not match node IPs. Override: Cilium `policy-cidr-match-mode: nodes`, or an operator-owned `CiliumNetworkPolicy` with `toEntities: [kube-apiserver]`. |
+| k3s flannel / kube-router | OVH CP-NODEIP evidence: the node IP `/32` works; auto-detect renders that IP. |
+| EKS / GKE / AKS | Unproven. Endpoints may move; the self-check reports it and `helm upgrade` re-detects. |
+
+## Rejected alternatives
+
+- **Offline fallback to a guessed list (10.96.0.1, 10.43.0.1, 10.100.0.1, 10.0.0.1).** Still broken on
+  post-DNAT CNIs, and dishonest.
+- **Allow 443/6443 to `0.0.0.0/0` minus private ranges.** Opens a second public-egress path from the
+  pod, and with private ranges excluded it would block in-cluster API endpoints anyway.
+- **Pre-install hook Job** (D2).
+
+## Consequences
+
+- Offline renders (`helm lint`, `helm template`, `--dry-run=client`, Argo CD) need explicit
+  `network.apiServer.cidrs`; in-repo offline callers get fixture values.
+- Auto-detected endpoint IPs are a snapshot. Managed control planes can move; the self-check says so and
+  `helm upgrade` fixes it.
+- `network.kubernetesServiceCIDR` becomes a deprecated alias; an explicit value renders as before.
