@@ -4,6 +4,9 @@ import * as path from 'path';
 import { describe, test, expect } from 'vitest';
 import type { AuditEntry, AuditEntryInput } from '../audit-log/types.js';
 import { JsonlAuditStore } from '../audit-log/jsonl-store.js';
+import { exportEvidence } from '../audit-log/evidence.js';
+import { appendVerdict } from '../verdict/verdict-log.js';
+import { vrd0142Fixture } from '../verdict/__fixtures__/vrd-0142.js';
 import { kubeDeniedCause } from './failure-causes.js';
 import {
   appendTickSummary, parseTickSummaryFromEntry, TickSummarySchema, RESOURCE_KEYS, type TickSummary,
@@ -47,9 +50,10 @@ describe('appendTickSummary', () => {
     expect(store.entries).toHaveLength(1);
     const e = store.entries[0]!;
     expect(e).toMatchObject({
-      tool: 'orbital.tick', actor: 'orbital-orchestrator', decision: 'log',
-      compliance_mapping: ['SOC 2'], timestamp: s.finishedAt,
+      tool: 'orbital.tick', actor: 'orbital-orchestrator', decision: 'log', timestamp: s.finishedAt,
     });
+    // Operational telemetry, not compliance evidence: it must not be mapped to any control.
+    expect(e.compliance_mapping ?? []).toEqual([]);
   });
 
   test('round-trips through parseTickSummaryFromEntry', async () => {
@@ -121,5 +125,22 @@ describe('parseTickSummaryFromEntry', () => {
       'pods', 'deployments', 'events', 'rolebindings', 'clusterrolebindings',
       'roles', 'clusterroles', 'networkpolicies', 'services',
     ]);
+  });
+});
+
+describe('tick entries and compliance exports', () => {
+  test('a verdict, tick, verdict log exports only the two verdicts for SOC 2', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbital-tick-export-'));
+    try {
+      const store = new JsonlAuditStore(path.join(dir, 'e.jsonl'));
+      await appendVerdict(store, vrd0142Fixture);
+      await appendTickSummary(store, summary());
+      await appendVerdict(store, { ...vrd0142Fixture, id: 'VRD-0143' });
+      const bundle = await exportEvidence(store, 'SOC 2', '2026-10-08T12:00:00.000Z');
+      expect(bundle.entries.map((e) => e.tool)).toEqual(['verdict.append', 'verdict.append']);
+      expect(bundle.summary.total).toBe(2);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

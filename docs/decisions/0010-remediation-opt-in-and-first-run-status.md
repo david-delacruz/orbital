@@ -61,7 +61,8 @@ Restrict further with `remediation.rbac.resourceNames`.
 
 **Tick summaries and a closed cause set (D6).** The orchestrator writes one tick summary per orbit
 run to the hash-chained evidence log (`tool: "orbital.tick"`, `actor: "orbital-orchestrator"`,
-`decision: "log"`). `args` is validated by a strict schema whose strings are enums, fixed regexes or
+`decision: "log"`, no `compliance_mapping`: ticks are operational telemetry and never appear in a
+compliance export; amended after review, the original draft mapped them to SOC 2). `args` is validated by a strict schema whose strings are enums, fixed regexes or
 members of the closed failure-cause set in `@orbital/core`, so no cluster text can enter. Entries
 are appended only when `RunConfig.recordTickSummary` is true (set in `main.ts`). Kubernetes API
 failures (RBAC denied, unauthorized, unreachable) are classified separately from model failures.
@@ -96,7 +97,7 @@ green.
 - A default install has no write-capable workload, no `delete` verb and no apply surface; verdicts
   still list proposed manifests as text.
 - Anyone relying on Apply must set `remediation.enabled=true`.
-- The evidence log gains tick entries, which appear in exports.
+- The evidence log gains tick entries. They carry no `compliance_mapping`, so `exportEvidence` for a control never includes them; only verdicts and approvals are exported as evidence.
 - `yq` becomes a required tool for the RBAC check.
 
 ## Alternatives rejected

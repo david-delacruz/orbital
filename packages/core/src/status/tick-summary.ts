@@ -51,7 +51,7 @@ export async function appendTickSummary(store: AuditAppender, summary: TickSumma
     tool: TICK_TOOL,
     args: args as unknown as Record<string, unknown>,
     decision: 'log',
-    compliance_mapping: ['SOC 2'],
+    // No compliance_mapping: ticks are operational telemetry (thousands a day) and must not enter SOC 2 exports.
   });
 }
 
