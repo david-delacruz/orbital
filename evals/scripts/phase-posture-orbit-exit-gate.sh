@@ -69,6 +69,7 @@ models:
       podSelector: { app: byo-verdict-stub }
       namespaceSelector: { kubernetes.io/metadata.name: orbital-evals }
 EOF
-helm upgrade --install orbital charts/orbital -n orbital -f /tmp/orbital-exit-gate-values.yaml
+helm upgrade --install orbital charts/orbital -n orbital -f /tmp/orbital-exit-gate-values.yaml \
+  --set image.repository=orbital-orchestrator-server --set-string image.tag=0.1.0
 
 kubectl wait --for=condition=Available deployment/orchestrator -n orbital --timeout=120s

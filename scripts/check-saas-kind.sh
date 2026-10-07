@@ -125,7 +125,7 @@ echo "ok: anthropic-stub available"
 
 # 4. S6 gateway path: orchestrator -> in-cluster Anthropic-format stub, key from an existing Secret
 notes=$(h install orbital charts/orbital -n "$NS" \
-  --set image.tag="$TAG" \
+  --set image.repository=orbital-orchestrator-server --set-string image.tag="$TAG" \
   --set models.byo.provider=anthropic \
   --set models.byo.existingSecret=my-key \
   --set models.byo.baseUrl="$STUB_URL" \

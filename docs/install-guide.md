@@ -33,6 +33,8 @@ kubectl --context kind-orbital-demo wait --for=condition=Available deployment/by
 
 ## 4. Install via Helm
 
+The chart now defaults to the published `ghcr.io/volkz/orbital` image; the `--set image.*` flags below keep using the locally built image loaded into kind.
+
 ```bash
 kubectl --context kind-orbital-demo create namespace orbital --dry-run=client -o yaml | kubectl --context kind-orbital-demo apply -f -
 cat > /tmp/orbital-values.yaml <<'EOF'
@@ -50,7 +52,8 @@ models:
       podSelector: { app: byo-verdict-stub }
       namespaceSelector: { kubernetes.io/metadata.name: orbital-evals }
 EOF
-helm --kube-context kind-orbital-demo upgrade --install orbital charts/orbital -n orbital -f /tmp/orbital-values.yaml
+helm --kube-context kind-orbital-demo upgrade --install orbital charts/orbital -n orbital -f /tmp/orbital-values.yaml \
+  --set image.repository=orbital-orchestrator-server --set-string image.tag=0.1.0
 kubectl --context kind-orbital-demo wait --for=condition=Available deployment/orchestrator -n orbital --timeout=180s
 ```
 
