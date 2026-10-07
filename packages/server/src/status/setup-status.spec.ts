@@ -403,6 +403,51 @@ describe('status text for aggregated multi-namespace ticks (ADR 0011 D9)', () =>
     expect(s.detail).toContain('watch.exclude');
   });
 
+  describe('budget deferral (ADR 0011 D-budget-deferral)', () => {
+    const halted = { mode: 'all' as const, total: 20, visited: 3, billed: 3, deferred: 17, budgetHalted: true as const };
+    const haltedTicks = (scope: NonNullable<TickSummary['scope']> = halted) =>
+      aggOk().map((t) => ({ ...t, scope, failed: [], failedCount: 0 }));
+
+    test('a budget deferral is not a failure: no failing, no partially_degraded, orbits ok', () => {
+      const s = deriveAgg(haltedTicks());
+      expect(s.state).toBe('nothing_found');
+      expect(s.issues.map((i) => i.state)).toEqual(['nothing_found']);
+      expect(s.orbits.map((o) => o.status)).toEqual(['ok', 'ok', 'ok', 'ok']);
+    });
+
+    test('nothing_found does not claim every namespace was checked while some were deferred', () => {
+      const s = deriveAgg(haltedTicks());
+      expect(s.detail).toBe(
+        `Nothing found yet after 30 checks by 4 orbits: the last scan covered part of the 20 watched namespaces and the rest follow on the next scans. Read 6 pods, 3 deployments, 1 network policies. Last checked at ${at(MIN)}.`,
+      );
+      expect(s.detail).not.toContain('in the 20 watched namespaces');
+    });
+
+    test('a deferral by count alone (maxNamespacesPerRun, deferred > 0) also gets the partial wording', () => {
+      const s = deriveAgg(haltedTicks({ mode: 'all', total: 50, visited: 10, billed: 10, deferred: 40 }));
+      expect(s.detail).toContain('covered part of the 50 watched namespaces');
+    });
+
+    test('a budget halt in the last namespace (deferred 0) is still partial coverage', () => {
+      const s = deriveAgg(haltedTicks({ mode: 'all', total: 3, visited: 3, billed: 3, deferred: 0, budgetHalted: true }));
+      expect(s.detail).toContain('covered part of the 3 watched namespaces');
+    });
+
+    test('empty readable objects with a deferral does not claim the namespaces have no objects', () => {
+      const ticks = haltedTicks().map((t) => ({ ...t, resourcesRead: {} }));
+      expect(deriveAgg(ticks).detail).not.toContain('have no objects');
+    });
+
+    test('with findings open the status stays healthy', () => {
+      expect(deriveAgg(haltedTicks(), [openVerdict()]).state).toBe('healthy');
+    });
+
+    test('PP4: the partial sentence is a known fixed template and carries no namespace text', () => {
+      const s = deriveAgg(haltedTicks());
+      expect(SETUP_TEMPLATE_REGEXES.some((re) => re.test(s.detail!))).toBe(true);
+    });
+  });
+
   test('rbac_denied does not name a single namespace', () => {
     const rbac = kubeDeniedCause('list_pods');
     const failing = ['workloads', 'network', 'identity', 'posture'].map((o) =>

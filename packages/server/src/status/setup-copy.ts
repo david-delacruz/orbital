@@ -81,6 +81,9 @@ export const SETUP_COPY: Record<SetupState, { headline: string; detail: string }
 /** Aggregated multi-namespace ticks name no single namespace, only how many are watched (ADR 0011 D9). */
 export const NOTHING_FOUND_MULTI_DETAIL =
   'Nothing found after {n} checks by {n} orbits in the {n} watched namespaces: read {resources}. Last checked at {time}.';
+/** Some namespaces were deferred (run limits, or the per-run spend cap: ADR 0011 D-budget-deferral): never claim all were checked. */
+export const NOTHING_FOUND_PARTIAL_MULTI_DETAIL =
+  'Nothing found yet after {n} checks by {n} orbits: the last scan covered part of the {n} watched namespaces and the rest follow on the next scans. Read {resources}. Last checked at {time}.';
 export const NOTHING_FOUND_EMPTY_MULTI_DETAIL =
   'Nothing found after {n} checks by {n} orbits, but the {n} watched namespaces have no objects Orbital can read. If that is unexpected, check watch.namespaces and watch.exclude.';
 export const NOTHING_FOUND_NO_NAMESPACES_DETAIL =
@@ -142,6 +145,7 @@ export const SETUP_TEMPLATES: readonly string[] = [
   ...Object.values(SETUP_COPY).flatMap((c) => [c.headline, c.detail]),
   NOTHING_FOUND_EMPTY_DETAIL,
   NOTHING_FOUND_MULTI_DETAIL,
+  NOTHING_FOUND_PARTIAL_MULTI_DETAIL,
   NOTHING_FOUND_EMPTY_MULTI_DETAIL,
   NOTHING_FOUND_NO_NAMESPACES_DETAIL,
   RBAC_DENIED_MULTI_DETAIL,

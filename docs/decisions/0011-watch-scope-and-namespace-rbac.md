@@ -87,6 +87,39 @@ and are not failures.
 `configmaps` or `*`, and no verb outside get/list/watch. Tools are unchanged; `read_pod_logs` keeps
 `redactSecrets()`.
 
+## D-budget-deferral (amendment, 2026-10-09)
+
+**In multi-namespace modes (`RunConfig.scope` present), a per-run budget halt is a normal deferral, not a failure.**
+With the chart defaults the per-orbit-run cap is `$5/(4x4) = $0.3125`. Once a model call pushed the run past it, the old
+code appended an Inconclusive `budget` verdict for each remaining kind and delivery (Slack/webhook) sent them: with
+calls costing $0.15 or more that was 1 to 2 records and messages per orbit per tick, every tick, and the evidence log and
+UI filled with records that meant "ran out of budget, will continue". Now, on a budget halt:
+
+- No Inconclusive verdict is appended and nothing is delivered for the kinds and namespaces left over. They wait for the
+  next tick; the single `await appendVerdict(` call site is unchanged and still only serves real failures.
+- The run logs ONE fixed sentence: `[orchestrator] <orbit> run budget reached; deferred N namespace(s) and M kind(s) to
+  the next tick` (counts only; no namespace names or cluster text).
+- The aggregated `orbital.tick` records it as counts: `scope.deferred` (namespaces not started) and a new strict optional
+  `scope.budgetHalted: true` (written only when true; `z.literal(true)`, so old ticks and legacy ticks parse unchanged and
+  the hash chain is untouched). Kind-runs that were never started are subtracted from `kinds`, so they are neither
+  attempted nor failed and the health rule (`failed / attempted`) and setup status never see them as failures.
+- Coverage stays honest: when any latest aggregated tick has `scope.deferred > 0` or `budgetHalted`, a `nothing_found` status
+  uses the fixed sentence "Nothing found yet after N checks by N orbits: the last scan covered part of the N watched
+  namespaces and the rest follow on the next scans. ..." instead of "in the N watched namespaces", and the empty-scope
+  "have no objects" claim is not made.
+- Starvation-free: the first kind of the first namespace in rotation order always runs (the gate sees zero spend), and a
+  namespace halted part-way is still stamped visited, so it moves to the back of the rotation and the others get their turn.
+  Simulated with N=20, K=10, cap $0.3125 and no input-gate hits (worst case): every namespace is billed within 2, 5, 10,
+  10, 20 and 20 ticks for $0.01, $0.04, $0.08 (and $0.15), $0.30 and $1.00 per call, never more than N ticks.
+- Unchanged: **legacy single-namespace mode** (budget halts still append Inconclusive records and deliver them, byte for
+  byte); the **daily cap** (announced once, then silent, with its own state); and genuine model, timeout, context and
+  Kubernetes failures, which still produce Inconclusive records.
+
+Rejected: raising the per-run cap (the cap is the cost bound, D6/D7); keeping the records but suppressing delivery (the
+evidence log and UI would still fill with non-events); a dedicated verdict status for deferrals (schema change for no gain).
+Known limit: when a model call alone exceeds the cap, only the first kind of each namespace runs per tick, so later kinds of
+a namespace whose inputs keep changing wait until the cap or the call cost allows; the status text says coverage is partial.
+
 ## Rejected alternatives
 
 - **Cluster-wide list calls (`listPodForAllNamespaces`) in one investigation per kind.** Fewer API

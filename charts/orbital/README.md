@@ -89,7 +89,7 @@ Cost stays bounded with N namespaces: each orbit run visits least-recently-visit
 at most `orchestrator.maxNamespacesPerRun` (default 10) of them make model calls, a per-run wall-clock
 budget (`orchestrator.maxRunSeconds`, default 80% of `scheduleIntervalMs`, at least 60 s) defers the
 rest, an orbit never starts a run while its previous one is still going, and the per-run spend cap is
-clamped to `maxUsdPerDay / (dailyCapMinTicks x 4)`.
+clamped to `maxUsdPerDay / (dailyCapMinTicks x 4)`. Reaching that per-run cap defers the remaining namespaces and kinds to the next scan without any Inconclusive record or Slack/webhook message (one log line, counts in the status).
 
 Upgrading a release that watched a single namespace to the new default fails the render and names
 both ways out: `--set namespace.watch=<ns>` keeps the scope, `--set watch.mode=all` widens it. The

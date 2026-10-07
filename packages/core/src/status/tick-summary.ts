@@ -28,6 +28,9 @@ export const TickScopeSchema = z.object({
   visited: bigCount,
   billed: bigCount,
   deferred: bigCount,
+  /** The per-run spend cap ended the run early (ADR 0011 D-budget-deferral): `deferred` and the untried
+   *  kinds of the last namespace wait for the next tick. Written only when true; never a failure. */
+  budgetHalted: z.literal(true).optional(),
 }).strict();
 
 export const TickSummarySchema = z.object({

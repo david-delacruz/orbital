@@ -229,6 +229,10 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
   const nowMs = config.nowMs ?? Date.now;
   const runStartMs = nowMs();
   let halted = false; // the run budget halted, or the API is known to be blocked: start no more namespaces
+  // Multi-namespace only (ADR 0011 D-budget-deferral): the per-run spend cap ended the run early. That is a
+  // normal deferral, not a failure: nothing is appended or delivered for the work left, only counted.
+  let budgetHalted = false;
+  let budgetSkippedKinds = 0;
 
   // NOTE: exactly one appendVerdict() call site below (awaited once, per iteration) -- each
   // failure branch only *builds* an Inconclusive Verdict and records its reason; the append
@@ -238,7 +242,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
   for (const ns of namespaces) {
     if (scope) {
       const budgetBefore = await budgetGate.check();
-      if (budgetBefore.halt) halted = true;
+      if (budgetBefore.halt) { halted = true; budgetHalted = true; }
       const limit = scope.maxNamespacesPerRun;
       const maxRunMs = scope.maxRunMs ?? 0;
       const outOfTime = maxRunMs > 0 && namespacesEntered > 0 && nowMs() - runStartMs >= maxRunMs;
@@ -276,6 +280,12 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
           kind, ns, 'budget', nowFn(), FAILURE_CAUSE.dailyCap, !!scope,
         );
         inconclusiveReason = 'budget';
+      } else if (budgetCheck.halt && scope) {
+        // Defer this kind (and, as the spend only grows, the rest of this namespace) to the next tick.
+        halted = true;
+        budgetHalted = true;
+        budgetSkippedKinds++;
+        continue;
       } else if (budgetCheck.halt) {
         halted = true;
         inconclusiveVerdict = buildInconclusiveVerdict(kind, ns, 'budget', nowFn(), undefined, !!scope);
@@ -365,6 +375,13 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
   }
 
   scope?.rotation.flush?.();
+  if (budgetHalted) {
+    // One fixed sentence per run: counts only, never a namespace name or cluster text.
+    console.log(
+      `[orchestrator] ${orbit.kind} run budget reached; deferred ${deferred.length} namespace(s) and ` +
+      `${budgetSkippedKinds} kind(s) to the next tick`,
+    );
+  }
 
   const deduped = dedupBySubject(collected);
   const delivered: RunResult['delivered'] = [];
@@ -395,13 +412,16 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
     try {
       const kinds = !scope ? orbit.investigationKinds.length
         : discoveryFailed ? 1
-        : orbit.investigationKinds.length * namespacesEntered;
+        : orbit.investigationKinds.length * namespacesEntered - budgetSkippedKinds;
       await appendTickSummary(config.store, buildTickSummary({
         orbit: orbit.kind as TickSummary['orbit'], startedAt, finishedAt: nowFn(),
         namespace: scope ? undefined : config.namespace,
         kinds, capSkipped, findings, failed: tickFailed,
         scope: scope
-          ? { mode: scope.mode, total: namespaces.length, visited: visited.length, billed: billed.length, deferred: deferred.length }
+          ? {
+            mode: scope.mode, total: namespaces.length, visited: visited.length, billed: billed.length, deferred: deferred.length,
+            ...(budgetHalted ? { budgetHalted: true as const } : {}),
+          }
           : undefined,
         kubeApi, dailyCapReached, tally,
       }));

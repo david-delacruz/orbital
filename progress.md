@@ -2,6 +2,20 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## Multi-namespace budget halt is a deferral, not a record (ADR 0011 D-budget-deferral)
+
+```
+RED   core tick-summary.spec: 2 failed (Unrecognized key "budgetHalted") -> exit 1
+RED   orchestrator run.budget-deferral.spec: 6 failed (inconclusive appended + delivered; sim $0.15 appended=10, $1.00 appended=20) ; run.scope (d) failed vs old run.ts
+RED   server setup-status.spec: 4 failed (old "in the N watched namespaces" sentence while deferred)
+GREEN same specs pass; run.spec.ts and run.cost-guards.spec.ts unmodified and green
+SIM   N=20 K=10 cap=$0.3125, input always changed: cost/call -> billed on tick 1 / records / deliveries / ticks to full coverage
+      $0.01 -> 10 / 0 / 0 / 2 ; $0.04 -> 4 / 0 / 0 / 5 ; $0.08 -> 2 / 0 / 0 / 10 ; $0.15 -> 2 / 0 / 0 / 10 ; $0.30 -> 1 / 0 / 0 / 20 ; $1.00 -> 1 / 0 / 0 / 20
+```
+Behaviour: multi mode only; no Inconclusive, no delivery, one fixed log line, tick `scope.budgetHalted: true` + `deferred`; status says "covered part of the N watched namespaces". Legacy mode, daily cap and real failures unchanged.
+Replaced stale requirement: run.scope.spec (d) expected an Inconclusive 'budget' record for the cut-off kind.
+Known limit: a call costing more than the cap runs only the first kind of each namespace per tick.
+
 ## Watch scope and network defaults (ADR 0011 watch scope, ADR 0012 API egress; the plan text says 0010/0011) — P0 baselines and ADRs
 
 ```
@@ -30,7 +44,7 @@ $ cilium: UNPROVEN (cilium CLI not installed)
 $ PP6-OK, grep -c 'await appendVerdict(' run.ts -> 1, PP7-OK
 ```
 Review fixes landed as separate commits: guard for legacy namespace.watch outside the release namespace (2b6d6ec), rotation persisted once per run + pruned, per-run wall-clock budget, per-orbit in-flight guard (4522097), resourcesRead sums (3771680), blank numeric env (0b20e3e), stale threshold (f3f1c3e), list-mode filters rejected and exclusion-is-not-RBAC wording (0091dc5).
-Deferred: Chart.yaml is still 0.3.0 although the chart changed since the published 0.3.0 (release needs a bump with the docs pins); failure-cause string kubeUnreachable still names network.kubernetesServiceCIDR (closed enum, changing it would invalidate old ticks); multi-mode budget halts append Inconclusive 'budget' verdicts that Slack/webhook deliver (measured: 0 with cheap calls, 1-2 per orbit per tick at >= $0.15 per call with the default $0.3125 per-run share; proposal: defer remaining kinds without a record in multi mode).
+Deferred: Chart.yaml is still 0.3.0 although the chart changed since the published 0.3.0 (release needs a bump with the docs pins); failure-cause string kubeUnreachable still names network.kubernetesServiceCIDR (closed enum, changing it would invalidate old ticks). (Resolved: multi-mode budget halts no longer append or deliver Inconclusive 'budget' verdicts, see ADR 0011 D-budget-deferral.)
 
 ### P6 API-server self-check in /health, logs and the UI (ADR 0012 D3)
 

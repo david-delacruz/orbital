@@ -158,7 +158,9 @@ describe('triggerRun with a multi-namespace scope (ADR 0011)', () => {
     expect(result.scope!.deferred).toEqual(names.slice(40));
   });
 
-  test('(d) a budget halt in the middle of namespace 2 marks only its remaining kinds and defers the rest', async () => {
+  // Stale requirement replaced (ADR 0011 D-budget-deferral): this used to expect an Inconclusive 'budget' verdict
+  // for the kind the cap cut off. In multi-namespace mode a per-run budget halt is now a silent deferral.
+  test('(d) a budget halt in the middle of namespace 2 defers its remaining kinds and the rest without any record', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const names = nsNames(5);
     const store = makeStore();
@@ -168,13 +170,11 @@ describe('triggerRun with a multi-namespace scope (ADR 0011)', () => {
     const result = await triggerRun(h.config);
     expect(result.scope!.visited).toEqual(['ns-01', 'ns-02']);
     expect(result.scope!.deferred).toEqual(['ns-03', 'ns-04', 'ns-05']);
-    expect(result.inconclusive.map((i) => i.investigationKind)).toEqual(['kind-b']);
-    expect(result.inconclusive[0]!.reason).toBe('budget');
+    expect(result.inconclusive).toEqual([]);
     const verdicts = (await entriesOf(store)).filter((e) => e.tool === 'verdict.append');
-    // ns-01: 2 findings; ns-02: 1 finding + 1 Inconclusive.
-    expect(verdicts).toHaveLength(4);
-    const inconclusiveAsset = (verdicts.at(-1)!.args as { verdict: Verdict }).verdict.affectedAsset;
-    expect(inconclusiveAsset.namespace).toBe('ns-02');
+    // ns-01: 2 findings; ns-02: 1 finding. No Inconclusive record for the deferred kind.
+    expect(verdicts).toHaveLength(3);
+    for (const v of verdicts) expect((v.args as { verdict: Verdict }).verdict.status).toBe('Open');
   });
 
   test('(e) daily cap exhausted before the run: one announcement, no namespace visited', async () => {

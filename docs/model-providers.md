@@ -137,13 +137,21 @@ answer. Spend is bounded by the caps, with two known overshoot margins:
 - `maxUsdPerDay` is checked before each investigation, so the daily cap can be overshot by at most
   one investigation.
 
+When several namespaces are watched (the default), reaching `maxUsdPerRun` in a run is a normal
+deferral, not a failure: the rest of that run's namespaces and kinds wait for the next scan, nothing is
+recorded as an Inconclusive verdict or sent to Slack or the webhook, and the orchestrator log shows one
+line (`run budget reached; deferred N namespace(s) and M kind(s) to the next tick`). The least recently
+visited namespaces go first, so every namespace is reached over successive scans; the status page says the
+last scan covered part of the watched namespaces. With a single `namespace.watch`, a run that hits the cap
+still records Inconclusive verdicts as before. The daily cap is unchanged.
+
 The `server` container shares the orchestrator pod and therefore its TCP 443 egress rule. There is
 no SSRF primitive in `server` today; moving it into its own Deployment (so it gets no external
 egress) is a tracked follow-up (todo.md).
 
 ## First-install troubleshooting
 
-Investigations that cannot run are recorded as Inconclusive verdicts with one of these fixed causes:
+Investigations that fail to run are recorded as Inconclusive verdicts with one of these fixed causes (a multi-namespace run that only reaches its per-run spend cap is deferred, not recorded):
 
 - `no model API key is configured (set models.byo.existingSecret or models.byo.apiKey)`: the Secret
   is missing, empty or still the placeholder. Check the Secret name and key (`api-key` by default,

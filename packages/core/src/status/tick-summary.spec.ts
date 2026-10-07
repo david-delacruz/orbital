@@ -183,6 +183,26 @@ describe('aggregated multi-namespace ticks', () => {
     expect(() => parseTickSummaryFromEntry(entryOf(multi({ namespace: 'Bad NS' })))).toThrow();
   });
 
+  test('budgetHalted (ADR 0011 D-budget-deferral) is an optional strict literal true on scope; old scopes still parse', () => {
+    const halted = { mode: 'all', total: 12, visited: 3, billed: 3, deferred: 9, budgetHalted: true };
+    expect(parseTickSummaryFromEntry(entryOf(multi({ scope: halted })))!.scope).toEqual(halted);
+    expect(parseTickSummaryFromEntry(entryOf(multi()))!.scope).not.toHaveProperty('budgetHalted');
+    expect(() => parseTickSummaryFromEntry(entryOf(multi({ scope: { ...halted, budgetHalted: false } })))).toThrow();
+    expect(() => parseTickSummaryFromEntry(entryOf(multi({ scope: { ...halted, budgetHalted: 'yes' } })))).toThrow();
+  });
+
+  test('a budgetHalted tick chains in a real hash-chained store', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tick-halted-'));
+    try {
+      const store = new JsonlAuditStore(path.join(dir, 'e.jsonl'));
+      await appendTickSummary(store, summary());
+      await appendTickSummary(store, TickSummarySchema.parse(multi({ scope: { mode: 'all', total: 12, visited: 3, billed: 3, deferred: 9, budgetHalted: true } })));
+      expect((await store.verifyChain()).valid).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('counts above the single-namespace bound are valid (kinds x namespaces)', () => {
     expect(() => TickSummarySchema.parse(multi({ kinds: 400, attempted: 400, completed: 400, failed: [], failedCount: 0 }))).not.toThrow();
   });

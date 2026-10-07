@@ -4,7 +4,7 @@ import {
 import { KUBE_DENIED_PREFIX, computeInvestigationHealth, latestPerOrbit } from '../investigation-health.js';
 import {
   INVESTIGATIONS_FAILING_KUBE_DETAIL, NOTHING_FOUND_EMPTY_DETAIL, NOTHING_FOUND_EMPTY_MULTI_DETAIL, NOTHING_FOUND_MULTI_DETAIL,
-  NOTHING_FOUND_NO_NAMESPACES_DETAIL, RBAC_DENIED_MULTI_DETAIL, SETUP_COPY, fillTemplate, formatResources,
+  NOTHING_FOUND_NO_NAMESPACES_DETAIL, NOTHING_FOUND_PARTIAL_MULTI_DETAIL, RBAC_DENIED_MULTI_DETAIL, SETUP_COPY, fillTemplate, formatResources,
 } from './setup-copy.js';
 
 /** What Orbital is doing right now, derived from the orchestrator's tick summaries (ADR 0010).
@@ -145,6 +145,8 @@ export function deriveSetupStatus(input: DeriveSetupStatusInput): SetupStatus {
   const namespaces = scoped.length > 0 ? Math.max(...scoped.map((t) => t.scope!.total)) : null;
   const namespace = namespaces === null ? (latest[0]!.namespace ?? input.namespace) : namespaces === 1 ? input.namespace : null;
   const multi = namespaces !== null && namespace === null;
+  // Any orbit that left namespaces (or kinds, on a budget halt) for a later scan: the text must not say all were checked.
+  const partialCoverage = scoped.some((t) => t.scope!.deferred > 0 || t.scope!.budgetHalted === true);
   const lastCheckedAt = latest.map((t) => t.finishedAt).sort().at(-1)!;
 
   const resources: Partial<Record<ResourceKey, number>> = {};
@@ -222,6 +224,7 @@ export function deriveSetupStatus(input: DeriveSetupStatusInput): SetupStatus {
       const vars = { ns, resources: formatResources(resources), time: lastCheckedAt };
       let detail: string;
       if (multi && namespaces === 0) detail = NOTHING_FOUND_NO_NAMESPACES_DETAIL;
+      else if (multi && partialCoverage) detail = fillTemplate(NOTHING_FOUND_PARTIAL_MULTI_DETAIL, { ...vars, n: [A, orbitCount, namespaces] });
       else if (multi && empty) detail = fillTemplate(NOTHING_FOUND_EMPTY_MULTI_DETAIL, { n: [A, orbitCount, namespaces] });
       else if (multi) detail = fillTemplate(NOTHING_FOUND_MULTI_DETAIL, { ...vars, n: [A, orbitCount, namespaces] });
       else if (empty) detail = fillTemplate(NOTHING_FOUND_EMPTY_DETAIL, { n: [A, orbitCount], ns });

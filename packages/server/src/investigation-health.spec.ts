@@ -192,6 +192,13 @@ describe('computeInvestigationHealth with aggregated multi-namespace ticks (ADR 
     expect(h.failing).toBe(true);
   });
 
+  test('a budget-halted aggregated tick (deferred work, no failures) is neither failing nor degraded (D-budget-deferral)', () => {
+    const t = agg('workloads', 3, 0, 0);
+    const halted: TickSummary = { ...t, scope: { mode: 'all', total: 20, visited: 3, billed: 3, deferred: 17, budgetHalted: true } };
+    const h = computeInvestigationHealth([], NOW, 15 * MIN, [halted]);
+    expect(h).toMatchObject({ failing: false, degraded: false, failedLastTick: 0, attempted: 3 });
+  });
+
   test('a minority of failures across namespaces is degraded, not failing', () => {
     const h = computeInvestigationHealth([], NOW, 15 * MIN, [agg('workloads', 20, 3, 1)]);
     expect(h.failedLastTick).toBe(3);
