@@ -17,13 +17,13 @@ const storeStub = {
   setupFor: vi.fn((id: string) => ({ state: id === 'remote-b' ? 'kube_api_unreachable' : 'nothing_found' })),
 };
 
-async function boot(remotes: RemoteClusterConfig[], source: () => Promise<unknown>): Promise<INestApplication> {
+async function boot(remotes: RemoteClusterConfig[], source: () => Promise<unknown>, configError?: string): Promise<INestApplication> {
   const mod = await Test.createTestingModule({
     controllers: [ClustersController],
     providers: [
       { provide: VerdictStoreService, useValue: storeStub },
       { provide: CLUSTER_HEALTH_SOURCE, useValue: source },
-      { provide: ClustersService, useFactory: (s: typeof storeStub, src: () => Promise<unknown>) => new ClustersService({ local, remote: remotes }, s as never, src), inject: [VerdictStoreService, CLUSTER_HEALTH_SOURCE] },
+      { provide: ClustersService, useFactory: (s: typeof storeStub, src: () => Promise<unknown>) => new ClustersService({ local, remote: remotes, ...(configError ? { configError } : {}) }, s as never, src), inject: [VerdictStoreService, CLUSTER_HEALTH_SOURCE] },
     ],
   }).compile();
   const app = mod.createNestApplication();
@@ -98,5 +98,20 @@ describe('GET /api/clusters', () => {
     expect(Object.keys(svc.health()[0]!)).not.toContain('investigations');
     expect(svc.knownIds()).toEqual(['local', 'remote-b']);
     expect(svc.hasRemote()).toBe(true);
+  });
+
+  test('a rejected clusters config shows on the local entry as the fixed sentence, and nowhere else', async () => {
+    const source = vi.fn();
+    const app = await boot([], source, 'The remote clusters configuration is invalid; no remote cluster is observed until it is fixed. See the server log.');
+    const res = await request(app.getHttpServer()).get('/api/clusters');
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveLength(1);
+    expect(res.body[0]).toMatchObject({ id: 'local', state: 'local', configError: 'The remote clusters configuration is invalid; no remote cluster is observed until it is fixed. See the server log.' });
+    expect(source).not.toHaveBeenCalled();
+  });
+
+  test('a valid or absent config adds no configError key at all', async () => {
+    const res = await request((await boot([], vi.fn())).getHttpServer()).get('/api/clusters');
+    expect('configError' in res.body[0]).toBe(false);
   });
 });

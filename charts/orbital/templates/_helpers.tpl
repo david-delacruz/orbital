@@ -477,7 +477,9 @@ Both 1 and 2 set fails. Reads are made with dig so values from older releases re
 Remote clusters (ADR 0013). Renders nothing; fails with the fix. The schema already rejected unknown keys (so no
 token, kubeconfig or skipTLSVerify can be set), https-only servers, 1-5 explicit namespaces and a required cap.
 This adds what a schema cannot express:
-  - name "local" is reserved, names are unique;
+  - name "local" is reserved, names are unique, each watch.namespaces entry is listed once. These mirror
+    packages/core clusters/cluster-config.ts (which rejects the WHOLE file for a violation, dropping every remote
+    cluster silently); scripts/check-chart-render.sh feeds the accepted edge cases to that schema (R-core-parity);
   - networkPolicy.cidr is ONE host (/32 or /128), never loopback, link-local/metadata or unspecified (the same
     risk check as network.apiServer.cidrs). A Tailscale address inside 100.64.0.0/10 is a valid /32 here: the SaaS
     rule's except list keeps 100.64.0.0/10, and this separate rule allows exactly one tailnet host on one port;
@@ -493,6 +495,7 @@ This adds what a schema cannot express:
 {{- if eq $c.name "local" }}{{ fail "clusters[].name \"local\" is reserved for the cluster Orbital runs in" }}{{ end }}
 {{- if hasKey $seen $c.name }}{{ fail (printf "duplicate clusters[].name %q" $c.name) }}{{ end }}
 {{- $_ := set $seen $c.name true }}
+{{- if ne (len ($c.watch.namespaces | uniq)) (len $c.watch.namespaces) }}{{ fail (printf "clusters[%s].watch.namespaces has a duplicate entry; packages/core rejects the whole clusters.json for it, which would silently drop every remote cluster. List each namespace once." $c.name) }}{{ end }}
 {{- $cidr := $c.networkPolicy.cidr }}
 {{- if not (or (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}/32$" $cidr) (regexMatch "^[0-9a-fA-F:]+/128$" $cidr)) }}
 {{- fail (printf "clusters[%s].networkPolicy.cidr must be a single host (/32 or /128), got %q" $c.name $cidr) }}

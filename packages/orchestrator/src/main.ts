@@ -303,7 +303,7 @@ async function main(): Promise<void> {
 
   // Remote clusters (ADR 0013). Unset ORBITAL_CLUSTERS_PATH, an empty list or a bad file: none, local-only.
   const { clusters: remoteClusters, error: clustersError } = loadRemoteClusters(process.env);
-  if (clustersError) console.error(`[orchestrator] remote clusters disabled: ${clustersError}`);
+  if (clustersError) console.error(`[orchestrator] ERROR remote clusters disabled: ${clustersError}`);
   const staggerMs = optionalNumericEnv('ORBITAL_ORBIT_STAGGER_MS', 30_000);
   const remoteEntries: RemoteLoopEntry[] = [];
   for (const cfg of remoteClusters) {

@@ -165,4 +165,15 @@ describe('HealthController clusters (ADR 0013 D18)', () => {
     expect(res.body.status).toBe('ok');
     expect(res.body.clusters).toEqual(health);
   });
+
+  test('a rejected clusters config is data on /health (clusterConfigError), still 200, and absent otherwise', async () => {
+    const msg = 'The remote clusters configuration is invalid; no remote cluster is observed until it is fixed. See the server log.';
+    const res = await request((await boot({ hasRemote: () => false, health: () => [], configError: () => msg })).getHttpServer()).get('/health');
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('ok');
+    expect(res.body.clusterConfigError).toBe(msg);
+    expect('clusters' in res.body).toBe(false);
+    const healthy = await request((await boot({ hasRemote: () => false, health: () => [], configError: () => undefined })).getHttpServer()).get('/health');
+    expect('clusterConfigError' in healthy.body).toBe(false);
+  });
 });

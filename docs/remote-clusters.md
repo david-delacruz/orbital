@@ -83,6 +83,7 @@ clusters:
 ```
 
 - `networkPolicy.cidr` is exactly one host (`/32`), it must be the host in `server`, and `port` must be the port in `server`. Anything wider fails the render. It adds one egress rule for that host and port; the SaaS model rule's except list still excludes the whole 100.64.0.0/10 range, so no other tailnet host becomes reachable.
+- Each `watch.namespaces` entry may be listed once; a duplicate fails the render (the runtime schema would reject the whole file and drop every remote cluster).
 - No token, kubeconfig or `skipTLSVerify` can be put in values: the schema rejects any other key.
 - The CA is pinned from `ca.crt`; TLS verification cannot be switched off, and Orbital refuses to start remote clusters when `NODE_TLS_REJECT_UNAUTHORIZED=0` is set.
 - Remote spend is capped per cluster and the sum of the remote caps must be lower than the global `orchestrator.maxUsdPerDay`, so the local cluster always keeps a reserve. The render and the startup both fail otherwise.
@@ -103,6 +104,8 @@ clusters:
 | `forbidden` | The token is valid but cannot read the watched namespace; apply the RoleBinding. | The RoleBinding in each watched namespace. |
 | `credential-missing` | No token or ca.crt is mounted; create the Secret named in existingSecret. | H5; the Secret name and its two keys. |
 | `credential-invalid` | The mounted token is not a valid token; recreate the Secret. | Recreate the files with `tr -d '\n'` (H4). |
+
+If the rendered `clusters.json` is rejected at startup (the chart's render guards mirror the same rules, so this means a hand-edited ConfigMap or a version mismatch), no remote cluster is observed. That is loud: the server and the orchestrator each log one `ERROR remote clusters disabled: ...` line with the schema paths, `GET /health` carries `clusterConfigError`, and the local entry of `GET /api/clusters` carries `configError`, both the fixed sentence "The remote clusters configuration is invalid; no remote cluster is observed until it is fixed. See the server log."
 
 A failing cluster is probed with backoff (30 s, 60 s, ... up to one hour), writes one Inconclusive record when it enters a failing state, makes no model call and spends nothing. The local cluster is never affected.
 

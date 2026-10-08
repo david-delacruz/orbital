@@ -12,6 +12,8 @@ export type ClusterHealthSource = () => Promise<unknown>;
 export interface ClusterSummary extends ClusterHealth {
   investigations: InvestigationHealth;
   setup: SetupStatus;
+  /** Only on the local entry, only when the clusters file was rejected: why no remote cluster is listed. */
+  configError?: string;
 }
 
 const REMOTE_STATES: ReadonlySet<string> = new Set(CLUSTER_HEALTH_STATES.filter((s) => s !== 'local'));
@@ -58,6 +60,11 @@ export class ClustersService {
 
   hasRemote(): boolean {
     return this.clusters.remote.length > 0;
+  }
+
+  /** The fixed sentence for a rejected clusters file, else undefined. */
+  configError(): string | undefined {
+    return this.clusters.configError;
   }
 
   knownIds(): string[] {
@@ -109,6 +116,7 @@ export class ClustersService {
       ...h,
       investigations: this.store.investigationHealthFor(h.id),
       setup: this.store.setupFor(h.id, { namespace: h.namespaces.length === 1 ? h.namespaces[0]! : null }),
+      ...(h.id === 'local' && this.clusters.configError ? { configError: this.clusters.configError } : {}),
     }));
   }
 }

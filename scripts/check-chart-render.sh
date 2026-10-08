@@ -816,6 +816,55 @@ fails "$(entry '{"watch":{"all":true}}')" 'all' R-no-watch-all
 fails "$(entry '{"watch":{"namespaces":[]}}')" 'namespaces' R-namespaces-min
 fails "$(entry '{"watch":{"namespaces":["a","b","c","d","e","f"]}}')" 'namespaces' R-namespaces-max
 
+# Parity with packages/core clusters/cluster-config.ts (the zod schema the orchestrator and the server load
+# clusters.json with). A render the chart accepts but core rejects installs fine and then silently drops EVERY
+# remote cluster, so each rule core enforces has a failing render here, and each accepted edge case is fed to core.
+fails "$(entry '{"watch":{"namespaces":["a","a"]}}')" 'duplicate' R-ns-duplicate
+fails "$(entry '{"watch":{"namespaces":["a","b","a"]}}')" 'duplicate' R-ns-duplicate-nonadjacent
+fails "$(entry '{"watch":{"namespaces":["Prod"]}}')" 'namespaces' R-ns-uppercase
+fails "$(entry '{"watch":{"namespaces":["a_b"]}}')" 'namespaces' R-ns-underscore
+fails "$(entry '{"watch":{"namespaces":["-a"]}}')" 'namespaces' R-ns-leading-dash
+fails "$(entry "{\"watch\":{\"namespaces\":[\"$(printf 'a%.0s' $(seq 1 64))\"]}}")" 'namespaces' R-ns-64-chars
+fails "$(entry "{\"name\":\"$(printf 'a%.0s' $(seq 1 33))\"}")" 'name' R-name-33-chars
+fails "$(entry '{"displayName":"'"$(printf 'a%.0s' $(seq 1 65))"'"}')" 'displayName' R-displayName-65
+fails "$(entry '{"tlsServerName":"'"$(printf 'a%.0s' $(seq 1 254))"'"}')" 'tlsServerName' R-tlsServerName-254
+fails "$(entry '{"probeTimeoutMs":999}')" 'probeTimeoutMs' R-probe-timeout-low
+fails "$(entry '{"probeTimeoutMs":60001}')" 'probeTimeoutMs' R-probe-timeout-high
+fails "$(entry '{"backoffMaxMs":59999}')" 'backoffMaxMs' R-backoff-low
+fails "$(entry '{"scheduleOffsetMs":-1}')" 'scheduleOffsetMs' R-offset-negative
+fails "$(entry '{"maxUsdPerDay":0}')" 'maxUsdPerDay' R-cap-zero
+fails "$(entry '{"maxUsdPerDay":-1}')" 'maxUsdPerDay' R-cap-negative
+nine=""; for i in 1 2 3 4 5 6 7 8 9; do nine="$nine${nine:+,}$(entry "{\"name\":\"c$i\",\"maxUsdPerDay\":0.1}")"; done
+fails "$nine" 'clusters' R-nine-clusters
+
+CORE=packages/core/dist/index.js
+core_accepts() { # <rendered chart output>: the clusters.json the chart wrote must parse with core's own schema
+  local cj
+  cj=$(sed -n '/clusters.json: |/{n;p;}' <<<"$1" | sed 's/^ *//')
+  [ -n "$cj" ] || { echo "FAIL: no clusters.json in the render"; exit 1; }
+  CJ="$cj" CORE="$PWD/$CORE" node --input-type=module -e "
+    const { parseClustersFile } = await import('file://' + process.env.CORE);
+    const list = parseClustersFile(JSON.parse(process.env.CJ), { globalMaxUsdPerDay: 5 });
+    if (list.length < 1) { console.error('core parsed zero clusters'); process.exit(1); }
+  " || { echo "FAIL: the chart rendered a clusters.json that packages/core rejects"; exit 1; }
+}
+if [ -f "$CORE" ]; then
+  core_accepts "$(RC)"
+  core_accepts "$(RCJ "$(entry '{"watch":{"namespaces":["a","b","c","d","e"]}}')")"
+  core_accepts "$(RCJ "$(entry "{\"name\":\"$(printf 'a%.0s' $(seq 1 32))\"}")")"
+  core_accepts "$(RCJ "$(entry "{\"watch\":{\"namespaces\":[\"$(printf 'a%.0s' $(seq 1 63))\"]}}")")"
+  core_accepts "$(RCJ "$(entry '{"probeTimeoutMs":1000,"backoffMaxMs":60000,"scheduleOffsetMs":0}')")"
+  core_accepts "$(RCJ "$(entry '{"probeTimeoutMs":60000}')")"
+  core_accepts "$(RCJ "$(entry '{"displayName":"'"$(printf 'a%.0s' $(seq 1 64))"'"}')")"
+  core_accepts "$(RCJ "$(entry '{"watch":{"namespaces":["kube-system"]}}')")"
+  core_accepts "$(RCJ "$(entry '{"server":"https://[2001:db8::1]:6443","networkPolicy":{"cidr":"2001:db8::1/128"}}')")"
+  eight=""; for i in 1 2 3 4 5 6 7 8; do eight="$eight${eight:+,}$(entry "{\"name\":\"c$i\",\"maxUsdPerDay\":0.1}")"; done
+  core_accepts "$(RCJ "$eight")"
+  echo "ok: R-core-parity (every accepted edge case parses with packages/core)"
+else
+  echo "skip: R-core-parity ($CORE not built; run pnpm -r run build)"; SKIPPED=1
+fi
+
 fails "$(entry '{"maxUsdPerDay":5}')" 'reserve' R-budget-reserve
 render --set orchestrator.maxUsdPerDay=0 --set-json "clusters=[$(entry '{"maxUsdPerDay":5}')]" >/dev/null
 echo "ok: R-budget-no-global-cap"

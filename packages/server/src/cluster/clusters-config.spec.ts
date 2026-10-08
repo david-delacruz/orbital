@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { readServerClusters } from './clusters-config.js';
+import { CLUSTER_CONFIG_ERROR_MESSAGE, readServerClusters } from './clusters-config.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbital-server-clusters-'));
 afterEach(() => vi.restoreAllMocks());
@@ -66,5 +66,38 @@ describe('readServerClusters', () => {
     const p = file({ version: 1, clusters: [entry()] });
     const r = readServerClusters({ ORBITAL_CLUSTERS_PATH: p, ORBITAL_MAX_USD_PER_DAY: '5', NODE_TLS_REJECT_UNAUTHORIZED: '0' });
     expect(r.remote).toEqual([]);
+  });
+
+  describe('a clusters file that exists but cannot be used is loud, not silent (every remote vanishing was invisible)', () => {
+    const bad: Array<[string, () => { env: Record<string, string> }]> = [
+      ['duplicate namespace', () => ({ env: { ORBITAL_CLUSTERS_PATH: file({ version: 1, clusters: [entry({ watch: { namespaces: ['a', 'a'] } })] }) } })],
+      ['unknown key', () => ({ env: { ORBITAL_CLUSTERS_PATH: file({ version: 1, clusters: [entry({ token: 'SECRET-TOKEN-VALUE' })] }) } })],
+      ['unreadable path', () => ({ env: { ORBITAL_CLUSTERS_PATH: path.join(dir, 'missing.json') } })],
+      ['malformed json', () => ({ env: { ORBITAL_CLUSTERS_PATH: file('{"version":1,') } })],
+      ['TLS verification disabled', () => ({ env: { ORBITAL_CLUSTERS_PATH: file({ version: 1, clusters: [entry()] }), ORBITAL_MAX_USD_PER_DAY: '5', NODE_TLS_REJECT_UNAUTHORIZED: '0' } })],
+    ];
+    test.each(bad)('%s: one ERROR line and a fixed configError sentence', (_n, mk) => {
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { env } = mk();
+      const r = readServerClusters(env);
+      expect(r.remote).toEqual([]);
+      expect(r.configError).toBe(CLUSTER_CONFIG_ERROR_MESSAGE);
+      expect(err).toHaveBeenCalledTimes(1);
+      const line = String(err.mock.calls[0]![0]);
+      expect(line.startsWith('[server] ERROR ')).toBe(true);
+      expect(line).not.toContain('SECRET-TOKEN-VALUE');
+      expect(line).not.toContain(env.ORBITAL_CLUSTERS_PATH!);
+    });
+
+    test('the sentence is fixed text: no address, path, namespace or value', () => {
+      expect(CLUSTER_CONFIG_ERROR_MESSAGE).toBe('The remote clusters configuration is invalid; no remote cluster is observed until it is fixed. See the server log.');
+    });
+
+    test('no configError when the path is unset or the file is valid', () => {
+      expect(readServerClusters({}).configError).toBeUndefined();
+      const p = file({ version: 1, clusters: [entry()] });
+      expect(readServerClusters({ ORBITAL_CLUSTERS_PATH: p, ORBITAL_MAX_USD_PER_DAY: '5' }).configError).toBeUndefined();
+      expect('configError' in readServerClusters({})).toBe(false);
+    });
   });
 });

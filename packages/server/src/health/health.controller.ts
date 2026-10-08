@@ -49,6 +49,8 @@ export class HealthController {
       // Only when remote clusters exist, so a single-cluster response is byte-for-byte what it was. A remote
       // outage is data here, never a reason to change the status or the HTTP code (ADR 0013 D17).
       ...(this.clusters?.hasRemote() ? { clusters: this.clusters.health() } : {}),
+      // A clusters file that was rejected: no remote cluster is observed, which must not look like "none configured".
+      ...(this.clusters?.configError?.() ? { clusterConfigError: this.clusters.configError() } : {}),
       evidenceLog: {
         skippedEntryCount: this.store.getSkippedEntryCount(),
         lastSkipAt: this.store.getLastSkipAt(),

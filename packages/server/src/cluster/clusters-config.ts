@@ -12,9 +12,17 @@ export interface LocalClusterEntry {
   namespaces: string[];
 }
 
+/** Shown on /health and /api/clusters when the clusters file exists but cannot be used. Fixed text: the detail
+ *  (schema paths) goes to the server log only, and nothing here can carry an address, a path or a value. */
+export const CLUSTER_CONFIG_ERROR_MESSAGE =
+  'The remote clusters configuration is invalid; no remote cluster is observed until it is fixed. See the server log.';
+
 export interface ServerClusters {
   local: LocalClusterEntry;
   remote: RemoteClusterConfig[];
+  /** Set only when ORBITAL_CLUSTERS_PATH names a file that was rejected (or TLS verification is off): every
+   *  remote cluster is then absent, which must not look like "none configured". */
+  configError?: string;
 }
 
 /** The clusters the control room knows (ADR 0013): the one Orbital runs in plus the remote entries of the
@@ -35,14 +43,14 @@ export function readServerClusters(env: Record<string, string | undefined> = pro
     const raw = JSON.parse(fs.readFileSync(path, 'utf8')) as unknown;
     const remote = parseClustersFile(raw, { globalMaxUsdPerDay: Number(env.ORBITAL_MAX_USD_PER_DAY) || 0 });
     if (remote.length > 0 && env.NODE_TLS_REJECT_UNAUTHORIZED?.trim() === '0') {
-      console.error('[server] remote clusters disabled: NODE_TLS_REJECT_UNAUTHORIZED=0 disables certificate verification');
-      return { local, remote: [] };
+      console.error('[server] ERROR remote clusters disabled: NODE_TLS_REJECT_UNAUTHORIZED=0 disables certificate verification');
+      return { local, remote: [], configError: CLUSTER_CONFIG_ERROR_MESSAGE };
     }
     return { local, remote };
   } catch (err) {
     // ClusterConfigError lists schema paths and fixed messages only. Anything else (fs, JSON) can carry the path
     // or a fragment of the file, so it gets a fixed sentence.
-    console.error(`[server] remote clusters disabled: ${err instanceof ClusterConfigError ? err.message : 'clusters config unreadable'}`);
-    return { local, remote: [] };
+    console.error(`[server] ERROR remote clusters disabled: ${err instanceof ClusterConfigError ? err.message : 'clusters config unreadable'}`);
+    return { local, remote: [], configError: CLUSTER_CONFIG_ERROR_MESSAGE };
   }
 }
