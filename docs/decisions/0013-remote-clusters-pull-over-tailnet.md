@@ -38,8 +38,10 @@ URL, optional `tlsServerName`, namespaces, caps and the egress CIDR are non-secr
 accepted (it can carry `exec` plugins, `auth-provider`, `insecure-skip-tls-verify`, `proxy-url`, client keys). The
 values schema rejects any other key on a cluster entry, so no value path can carry a token.
 
-**D4 Token lifetime.** TokenRequest (`kubectl create token --duration=2160h`, 90 days) bound to the ServiceAccount,
-rotated by a human before expiry. Orbital reads the JWT `exp` claim (never the signature, never logs the token) and
+**D4 Token lifetime.** TokenRequest (`kubectl create token --duration=2160h`) bound to the ServiceAccount, rotated by
+a human before expiry. The 90 days are Orbital's own `--duration` choice, not a Kubernetes limit: Kubernetes caps a
+token's lifetime only when the API server sets `--service-account-max-token-expiration`, in which case the real expiry
+is earlier and `tokenExpiresAt` shows it. Orbital reads the JWT `exp` claim (never the signature, never logs the token) and
 reports `tokenExpiresAt` in cluster health; under 14 days left it is flagged. Emergency revocation: delete and
 recreate the remote ServiceAccount (all its tokens die).
 
@@ -141,7 +143,8 @@ Kubernetes path first.
 
 - A compromised central pod (orchestrator or server container) can read the watched remote namespaces (pods,
   events, services, deployments, roles, rolebindings, networkpolicies, pod logs) and the cluster-wide
-  `clusterroles`/`clusterrolebindings` until the token expires (at most 90 days) or the ServiceAccount is recreated.
+  `clusterroles`/`clusterrolebindings` until the token expires (90 days with Orbital's own `--duration=2160h`, earlier if the remote API server sets
+  `--service-account-max-token-expiration`) or the ServiceAccount is recreated.
   It cannot write, exec, port-forward, or read Secrets or ConfigMaps. Pod logs are the most sensitive grant; they
   are needed by `read_pod_logs`. Pod specs are readable too, so plaintext `env[].value` entries in watched pod
   specs are exposed (secretKeyRef values are not); live-checked with a token-only kubeconfig, which could not read

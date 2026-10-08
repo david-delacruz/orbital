@@ -90,6 +90,6 @@ NOTE: delivery.approvalWebhookUrl is ignored while remediation.enabled=false.
 {{- range .Values.clusters }}
 Remote clusters: {{ .name }} ({{ .server }}, namespaces {{ join "," .watch.namespaces }}, cap ${{ .maxUsdPerDay }}/day)
 {{- end }}
-Remote credentials come from existing Secrets (keys token and ca.crt); a missing Secret only marks that cluster credential-missing. Observing a remote cluster is read-only, but its pod logs and pod specs (including plaintext env values) are readable by this install until the token expires (at most 90 days) or the remote ServiceAccount is recreated. See docs/remote-clusters.md and docs/decisions/0013-remote-clusters-pull-over-tailnet.md.
+Remote credentials come from existing Secrets (keys token and ca.crt); a missing Secret only marks that cluster credential-missing. Observing a remote cluster is read-only, but its pod logs and pod specs (including plaintext env values) are readable by this install until the token expires (90 days with the documented --duration, which is Orbital's choice, not a Kubernetes limit) or the remote ServiceAccount is recreated. See docs/remote-clusters.md and docs/decisions/0013-remote-clusters-pull-over-tailnet.md.
 To remove a cluster set clusters: [] in the values file (-f) or pass --set-json 'clusters=[]'. helm upgrade --reuse-values --set clusters=null is a NO-OP (exit 0, but the ConfigMap, the egress rule and the Secret mounts stay); verify with helm get values -a and helm get manifest.
 {{- end }}

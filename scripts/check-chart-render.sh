@@ -900,6 +900,20 @@ for f in charts/orbital/values.yaml charts/orbital/README.md charts/orbital/temp
 done
 echo "ok: R-REMOVE-documented (values.yaml, README, NOTES.txt, docs/remote-clusters.md)"
 
+# R-TOKEN-WORDING: 90 days is Orbital's own `--duration` choice, not a Kubernetes cap (the API server caps token
+# lifetime only through --service-account-max-token-expiration). No document may say Kubernetes limits it to 90 days.
+for f in docs/remote-clusters.md docs/decisions/0013-remote-clusters-pull-over-tailnet.md charts/orbital/templates/NOTES.txt; do
+  t=$(cat "$f")
+  mustnot 'at most 90 days' "$t"
+  mustnot 'last at most' "$t"
+done
+for f in docs/remote-clusters.md docs/decisions/0013-remote-clusters-pull-over-tailnet.md; do
+  t=$(cat "$f")
+  must 'service-account-max-token-expiration' "$t"
+  must "Orbital's own" "$t"
+done
+echo "ok: R-TOKEN-WORDING"
+
 # R-NOTES: the install notes name each remote cluster, its namespaces and cap
 if helm install --dry-run=client orbital "$CHART" -n orbital -f "$V" -f scripts/fixtures/remote-cluster-values.yaml >"$TMPDIR_/notes.txt" 2>&1; then
   must 'Remote clusters: remote-b (https://192.0.2.10:6443, namespaces orbital-evals, cap $1/day)' "$(cat "$TMPDIR_/notes.txt")"

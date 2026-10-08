@@ -37,7 +37,7 @@ A pod running Orbital (the orchestrator or the server container) holds the token
 
 Do not use `kubectl auth can-i get pods/exec` as evidence of what the token can do: it answers misleadingly. Use a real request, for example `kubectl exec ...` with the token, which is refused.
 
-The exposure lasts until the token expires (at most 90 days) or you recreate the ServiceAccount. Keep credentials out of plain `env` values in the watched namespaces (use `secretKeyRef`); pod logs are the most sensitive grant and are needed by the `read_pod_logs` tool.
+The exposure lasts until the token expires (90 days with the `--duration=2160h` below, which is Orbital's own choice and not a Kubernetes limit) or you recreate the ServiceAccount. Keep credentials out of plain `env` values in the watched namespaces (use `secretKeyRef`); pod logs are the most sensitive grant and are needed by the `read_pod_logs` tool.
 
 The central side: the credential is mounted from a Secret as files into both pod containers (orchestrator and server). Splitting the server into its own Deployment would allow mounting it in the orchestrator only; that is a recorded follow-up.
 
@@ -58,7 +58,7 @@ chmod 600 "$D/token" "$D/ca.crt"
 jq -R 'split(".")[1] | @base64d | fromjson | .exp | todate' "$D/token"   # prints only the expiry date
 ```
 
-`tr -d '\n'` matters: a trailing newline would corrupt the Authorization header (Orbital also trims it). If the printed date is much less than 90 days out, the remote API server caps token lifetime (`--service-account-max-token-expiration`); note the real date for rotation.
+`tr -d '\n'` matters: a trailing newline would corrupt the Authorization header (Orbital also trims it). The 90 days come from Orbital's own `--duration=2160h`; Kubernetes does not impose them. It caps a token's lifetime only when the remote API server sets `--service-account-max-token-expiration`, so if the printed date is much less than 90 days out, that flag is set: note the real date for rotation.
 
 ## Create the Secret on the central cluster (H5)
 
@@ -116,7 +116,7 @@ A failing cluster is probed with backoff (30 s, 60 s, ... up to one hour), write
 
 ## Rotation every 80 days, and revocation (H9)
 
-Tokens last at most 90 days. Rotate at 80 days at the latest; the control room flags a token with under 14 days left.
+The token from H4 lasts 90 days (Orbital's own `--duration`; a remote API server with `--service-account-max-token-expiration` may issue a shorter one, and `tokenExpiresAt` shows the real date). Rotate at 80 days at the latest; the control room flags a token with under 14 days left.
 
 1. Repeat the token step (H4) to write a fresh `token` file.
 2. Replace the Secret in place, without restarting anything:
