@@ -187,8 +187,10 @@ eq "$(ro -n "$EV" auth can-i get secrets 2>/dev/null || true)" no S-RBAC-no-secr
 eq "$(ro -n "$EV" get pods -o name 2>/dev/null | tr -d '\n')" "pod/debug-tools" S-RBAC-reads-pods
 for what in "get secrets -n $EV" "get configmaps -n $EV" "get namespaces" "get nodes" "get pods -A" "create token default -n $EV" "exec -n $EV debug-tools -- true"; do
   # shellcheck disable=SC2086
-  out=$(ro $what 2>&1 || true)
-  grep -qiF "forbidden" <<<"$out" || die "S-RBAC-real-requests: '$what' was not refused: $(printf '%s' "$out" | head -c 160)"
+  rc=0; out=$(ro $what 2>&1) || rc=$?
+  # The output is never printed: a request that unexpectedly succeeds (`create token`) prints a freshly minted token.
+  grep -qiF "forbidden" <<<"$out" || { out=""; die "S-RBAC-real-requests: '$what' was not refused (exit status $rc, output withheld because it may hold a token)"; }
+  out=""
 done
 ok "S-RBAC-real-requests (secrets, configmaps, namespaces, nodes, pods -A, token creation, exec all Forbidden)"
 # What the token DOES expose, stated so the docs cannot claim otherwise: plaintext env values in pod specs.
@@ -322,8 +324,10 @@ ok "S-NO-SPEND (remote-b ran and was costed; remote-c/d/e never reached a model)
 # 11. S-APPLY-409: remediation is on in this install, and still a remote verdict can never be applied
 RID=$(jq -r "[$REMOTE_Q][0].id" <<<"$V")
 LID=$(jq -r "[$LOCAL_Q][0].id" <<<"$V")
+# The API auth token goes in on STDIN and is read by node inside the pod: it is never part of any argv (host or
+# in-pod, where /proc/<pid>/cmdline would show it). Prints the HTTP status, or ERR.
 post_code() {
-  ka -n "$NS" exec -i deploy/orchestrator -c server -- sh -c "wget -S -qO- --header \"x-orbital-auth: \$(cat /dev/stdin)\" --post-data '{}' 'http://127.0.0.1:3000$1' 2>&1 | awk '\$1 ~ /^HTTP\\// {print \$2}' | tail -1" < "$AUTHF" 2>/dev/null || true
+  ka -n "$NS" exec -i deploy/orchestrator -c server -- node -e "let t='';process.stdin.on('data',d=>{t+=d}).on('end',()=>{const r=require('http').request({host:'127.0.0.1',port:3000,method:'POST',path:process.argv[1],headers:{'x-orbital-auth':t.trim()}},res=>{console.log(res.statusCode);res.resume()});r.on('error',()=>console.log('ERR'));r.end('{}')})" "$1" < "$AUTHF" 2>/dev/null || true
 }
 eq "$(post_code "/api/verdicts/$RID/apply")" 409 S-APPLY-409-remote-verdict
 [ "$(post_code "/api/verdicts/$LID/apply")" != 409 ] || die "S-APPLY-409: the LOCAL verdict was also refused with 409 (the check would be vacuous)"
