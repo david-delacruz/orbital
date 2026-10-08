@@ -5,6 +5,8 @@ calls it 0012. 0010, 0011 and 0012 were taken by the remediation toggle and firs
 API-server egress detection, so this is the next free number. Every "ADR 0012" reference in that plan means this
 file; every "ADR 0010/0011/0012" reference in this file means the landed files of that number.)
 
+Operator guide (setup, rotation, blast radius, the manual checklist for a real box): [`docs/remote-clusters.md`](../remote-clusters.md).
+
 ## Context
 
 Orbital observes exactly one cluster through the pod's own ServiceAccount: four orbit loops in one process

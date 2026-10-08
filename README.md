@@ -21,6 +21,9 @@ Full product story: [`docs/foundation-v0.1.md`](docs/foundation-v0.1.md).
   RoleBindings and ClusterRoleBindings, and only after human approval. Also NetworkPolicy,
   orchestrator+server Deployment, evidence-log volume.
 
+One install can also watch other Kubernetes clusters, read-only, from the same control room
+(`clusters:` in the chart values; off by default). See [`docs/remote-clusters.md`](docs/remote-clusters.md).
+
 Every tool call an agent makes goes through a `TrustedToolRegistry`; every verdict is appended
 to a hash-chained evidence log before it's delivered anywhere; text the agents read from the
 cluster (labels, logs, events) is treated as data, never instructions.

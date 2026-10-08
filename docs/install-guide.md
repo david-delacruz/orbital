@@ -107,6 +107,12 @@ Triage then runs on the same provider with a cheaper model, which means cluster 
 that provider. See [model-providers.md](model-providers.md) for models, the egress rule, what leaves
 the cluster, cost and troubleshooting.
 
+### Remote clusters (optional)
+
+One install can also watch other Kubernetes clusters read-only (a second k3s box over Tailscale, say). It is
+off by default and changes nothing until `clusters:` is set. See [remote-clusters.md](remote-clusters.md) for the
+setup, the token rotation, the blast radius and the manual checklist for a real box.
+
 ## 5. Open the UI
 
 ```bash

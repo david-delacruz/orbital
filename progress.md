@@ -2,6 +2,24 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## Remote cluster support P8: operator docs and the manual checklist for a real box
+
+Docs only: `docs/remote-clusters.md` (what it is and is not, remote requirements, the reader RBAC, blast radius including plaintext pod-spec env values and pod logs, what is sent to the model, token and CA, Secret, values entry, health states table with the fixed sentences, 80-day rotation and revocation, the Compose-only limitation, the manual checklist H1-H9, troubleshooting); links from `README.md`, `docs/install-guide.md`, the ADR and the chart README; the chart NOTES line names the pod-spec exposure. Local commit.
+
+```
+CHECK grep -c 'CHECKPOINT H' docs/remote-clusters.md                      9
+CHECK grep -nE 'echo .*token|cat .*token' docs/remote-clusters.md          (no lines)
+CHECK every credential-creating command uses umask 077 and tr -d '\n'      yes (H4); the H9 rotation applies the Secret from files
+GATE  chart-render / rbac / package / release-version / remote-reader-rbac / ovh-render-identical = 0 ; audit(high)=0
+KIND  (after P7, all with the final chart/server/orchestrator) check-scope-kind.sh (kindnet) exit 0, 47 ok, SKIPPED-ENFORCEMENT: N2 ; check-saas-kind.sh exit 0 ; check-firstrun-kind.sh exit 0, 51 ok, SKIPPED-ENFORCEMENT: F7 ; check-remediation-toggle-kind.sh exit 0 ; every one printed "current-context after: kind-thaamiru-local (unchanged; kubeconfig checksum unchanged)" and deleted its cluster
+```
+The final P7 run adds two controls to the network-policy lane (the allowed host answers before the move; after it the still-allowed port is refused by the node, which proves pod networking works, while :6443 times out): exit 0, `S-NP-enforced`. The older scripts report SKIPPED-ENFORCEMENT on the same kindnet because their probes differ; this one enforces.
+The plan's doc path `docs/remote-clusters.md` is kept (the RBAC artifact lives in the sibling directory `docs/remote-clusters/`). P9 (real Thaamiru box) is the user's and was not done or simulated.
+
+## Review remediation for P0-P3 (Fable review of 9148387..dc9b021), separate commits
+
+MUST 1 `stampCluster` on an already-stamped verdict keeps no remediationAction and the scoped store re-scopes the fingerprint (5a6221a). MUST 2 `TokenFileAuthenticator` sets `rejectUnauthorized = true` on every request, so CA pinning ignores `NODE_TLS_REJECT_UNAUTHORIZED` flipped at runtime; spec against a throwaway openssl TLS server (6146f45; one stale expectation changed: `remote-kubeconfig.spec` asserted `rejectUnauthorized` undefined). MUST 3 orbit rings, SSE `orbit-status` and local health read local verdicts only (aea1c02). SHOULD 6 `credentialsDir` must be `/etc/orbital-clusters/creds/<name>` (e357be2). SHOULD 4 `check-remote-reader-rbac.sh` parses with yq, compares the exact rule set and self-tests 11 mutations including the three the review found (368007a). MUST 5 docs: ADR, artifact comment, NOTES, docs/remote-clusters.md (fb8ee61). SHOULD: remote single-namespace `maxUsdPerRun` clamped to the cluster cap (605aa9a); remote scans check the cluster cap, and a scan of one cluster no longer holds another cluster's slot or cooldown (6d4e03a; the P3 test "one scan at a time across clusters" was changed on purpose). NOT DONE: aborting the underlying probe request on timeout (client-node 2.0's per-call options need an rxjs Observable middleware; rxjs is not an orchestrator dependency and a new dependency is out of scope); the gate already bounds the wait and swallows the late rejection.
+
 ## Remote cluster support P7: two throwaway kind clusters prove a remote verdict through a read-only credential
 
 `scripts/check-remote-kind.sh` (the plan's `check-remote-cluster-kind.sh`). Cluster A (`orbital-remote-a`: Orbital, stub models, one local incident) observes cluster B (`orbital-remote-b`: the privileged-pod incident, the remote reader RBAC artifact, one RoleBinding). Isolated `--kubeconfig` per cluster, explicit flags on every call, refuses pre-existing clusters, EXIT trap deletes both and asserts the user's context and kubeconfig checksum. The token (TokenRequest, 1 h, generated per run) only travels through mode-600 files; no `set -x`, never on a command line, grepped for in 8 places by count. kindnet only (no Calico lane). Network path in this proof is pod to node IP over the docker network, NOT Tailscale: the Tailscale route, node masquerade, ACL and remote firewall are H1/H2/H6 on the real boxes. Local commit.
