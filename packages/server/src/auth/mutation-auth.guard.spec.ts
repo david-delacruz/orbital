@@ -18,6 +18,7 @@ describe('MutationAuthGuard', () => {
   beforeEach(async () => {
     process.env.ORBITAL_API_AUTH_TOKEN = SECRET;
     process.env.ORBITAL_REMEDIATION_BASE_URL = 'http://remediation-executor.internal';
+    process.env.ORBITAL_REMEDIATION_ENABLED = 'true';
     fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }));
     const moduleRef = await Test.createTestingModule({
       controllers: [ApplyController, ApprovalsController],
@@ -34,6 +35,7 @@ describe('MutationAuthGuard', () => {
     await app.close();
     fetchSpy.mockRestore();
     delete process.env.ORBITAL_API_AUTH_TOKEN;
+    delete process.env.ORBITAL_REMEDIATION_ENABLED;
   });
 
   const mutations = [

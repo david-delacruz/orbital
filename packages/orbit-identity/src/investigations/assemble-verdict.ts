@@ -42,6 +42,11 @@ export async function assembleAndAppendVerdict(
   const verdictText = verdictResp.content.find((c) => c.type === 'text')?.text ?? '{}';
   const narrative = VerdictNarrativeSchema.parse(parseModelJson(verdictText));
 
+  // The namespace is the one the code investigated (ctx.namespace), never the model's claim: with
+  // several watched namespaces a wrong claim would file the finding (and its fingerprint) under another
+  // namespace (ADR 0011 D5).
+  const asset = { ...affectedAsset, namespace: ctx.namespace };
+
   const verdict: Verdict = {
     id: generateVerdictId(now),
     severity: narrative.severity,
@@ -55,14 +60,14 @@ export async function assembleAndAppendVerdict(
     evidence,
     checked: narrative.checked ?? [],
     recommendation: narrative.recommendation,
-    affectedAsset,
+    affectedAsset: asset,
     investigationTrace: { durationSeconds: 0, costEur: 0, steps: [{ tier: 'SLM', description: 'triage' }, { tier: 'LLM', description: 'verdict authoring' }] },
     relatedVerdicts: [],
     fingerprint: computeFingerprint({
       orbit: 'Identity',
       kind: ctx.investigationKind,
-      namespace: typeof affectedAsset.namespace === 'string' ? affectedAsset.namespace : undefined,
-      asset: affectedAsset as FingerprintAsset,
+      namespace: ctx.namespace,
+      asset: asset as FingerprintAsset,
     }),
   };
 

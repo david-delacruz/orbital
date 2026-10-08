@@ -1,6 +1,7 @@
-import { pruneExpiredSegments } from '@orbital/core';
+import { DEFAULT_INVESTIGATION_TIMEOUT_MS, pruneExpiredSegments } from '@orbital/core';
 import { RunSession } from '@ai-craft/agent-observer';
 import { triggerRun, type RunConfig } from './run.js';
+import { WORKLOADS_ORBIT } from './orbit-registry.js';
 import { touchHeartbeat, DEFAULT_HEARTBEAT_PATH } from './heartbeat.js';
 
 export interface SchedulerHandle { stop: () => void; }
@@ -58,6 +59,18 @@ async function runRetentionSweep(
   }
 }
 
+const RUN_DEADLINE_MARGIN_MS = 60_000;
+
+/** How long one scheduled run may take before the scheduler gives up on it: the per-run wall-clock budget
+ *  (multi-namespace only; the last namespace it starts may still need every kind's full timeout) plus the
+ *  investigation timeout for each kind, plus a margin for discovery, delivery and the evidence appends. A run
+ *  that is merely slow is nowhere near this; one that never settles is. */
+export function runDeadlineMs(config: RunConfig): number {
+  const kinds = (config.orbit?.investigationKinds ?? WORKLOADS_ORBIT.investigationKinds).length;
+  const perKind = config.investigationTimeoutMs ?? DEFAULT_INVESTIGATION_TIMEOUT_MS;
+  return (config.scope?.maxRunMs ?? 0) + kinds * perKind + RUN_DEADLINE_MARGIN_MS;
+}
+
 /** Thin wrapper — the exported triggerRun() itself is what's actually unit-tested end to end
  *  (P3.5); this wrapper only proves the interval fires and errors don't escape it, matching
  *  Phase 2's own "thin wrapper, proven by direct invocation" precedent for schedule.ts.
@@ -83,14 +96,53 @@ export function startScheduler(
   sweepState: { lastSweepAt: number } = { lastSweepAt: 0 },
 ): SchedulerHandle {
   touchHeartbeat(heartbeatPath);
+  // One run at a time per orbit: a multi-namespace run can outlast the interval, and overlapping runs would
+  // multiply API load and spend. The skipped tick is logged; the heartbeat still proves the loop is iterating.
+  let inFlight = false;
+  // A run that outlives its deadline is abandoned (aborted, and the schedule released so later ticks run again).
+  // It may never settle, so the liveness heartbeat stops while ANY abandoned run is unsettled: a process with a
+  // leaked, stuck run is then restarted by the liveness probe instead of looking healthy forever.
+  let generation = 0;
+  let abandonedUnsettled = 0;
+  const orbitKind = config.orbit?.kind ?? 'workloads';
+  const deadlineMs = runDeadlineMs(config);
+  const beat = (): void => { if (abandonedUnsettled === 0) touchHeartbeat(heartbeatPath); };
   const timer = setInterval(() => {
-    touchHeartbeat(heartbeatPath);
+    beat();
     void runRetentionSweep(config, retention, sweepState).catch((err) => {
       console.error('[orchestrator] retention sweep failed:', err);
     });
-    triggerRun(config).catch((err) => {
-      console.error('[orchestrator] scheduled run failed:', err);
-    });
+    if (inFlight) {
+      console.log(`[orchestrator] ${orbitKind} run still in progress; skipping this tick`);
+      return;
+    }
+    inFlight = true;
+    const mine = ++generation;
+    const ac = new AbortController();
+    let abandoned = false;
+    const deadline = setTimeout(() => {
+      if (mine !== generation || !inFlight) return;
+      abandoned = true;
+      abandonedUnsettled++;
+      ac.abort();
+      inFlight = false;
+      console.error(`[orchestrator] ${orbitKind} run exceeded its deadline; abandoned it and released the schedule`);
+    }, deadlineMs);
+    deadline.unref?.();
+    const runConfig: RunConfig = {
+      ...config,
+      signal: ac.signal,
+      heartbeat: config.heartbeat && (() => { if (abandonedUnsettled === 0) config.heartbeat?.(); }),
+    };
+    triggerRun(runConfig)
+      .catch((err) => {
+        if (!abandoned) console.error('[orchestrator] scheduled run failed:', err);
+      })
+      .finally(() => {
+        clearTimeout(deadline);
+        if (abandoned) abandonedUnsettled--;
+        else if (mine === generation) inFlight = false;
+      });
   }, intervalMs);
   return { stop: () => clearInterval(timer) };
 }

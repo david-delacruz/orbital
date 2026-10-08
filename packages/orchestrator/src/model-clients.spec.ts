@@ -1,0 +1,133 @@
+import { describe, test, expect, vi } from 'vitest';
+import type { LLMClient, ChatRequest, ChatResponse, LLMProvider } from '@ai-craft/agent-llm';
+import { LocalModelUnavailableError } from '@orbital/core';
+import { readModelConfig } from './model-config.js';
+import { buildModelClients, ModelNotConfiguredError, type ModelClientFactories } from './model-clients.js';
+import { classifyFailure } from './failure-cause.js';
+import * as orchestrator from './index.js';
+
+interface Opts { apiKey?: string; baseUrl?: string; model: string; tier: 'routine' | 'architect'; credentialsPath?: string }
+interface Call { model: string; baseUrl?: string; req: ChatRequest }
+
+/** Fake factory: records constructor opts, records every chat() request, and can be told to throw
+ *  for a given base URL (to simulate a down local endpoint). */
+function makeFactories(downBaseUrl?: string) {
+  const anthropic = vi.fn<(o: Opts) => LLMClient>();
+  const openai = vi.fn<(o: Opts) => LLMClient>();
+  const calls: Call[] = [];
+  const build = (provider: LLMProvider, factory: typeof anthropic) => (opts: Opts): LLMClient => {
+    factory(opts);
+    const client: LLMClient = {
+      provider, auth: 'api-key', model: { id: opts.model, tier: opts.tier },
+      with(o) { return build(provider, factory)({ ...opts, model: o.model ?? opts.model, tier: o.tier ?? opts.tier }); },
+      async chat(req: ChatRequest): Promise<ChatResponse> {
+        calls.push({ model: opts.model, baseUrl: opts.baseUrl, req });
+        if (downBaseUrl !== undefined && opts.baseUrl === downBaseUrl) throw new Error('ECONNREFUSED');
+        return { content: [{ type: 'text', text: `from ${opts.model}` }], usage: { inputTokens: 1, outputTokens: 1 }, stopReason: 'end_turn' };
+      },
+      async *stream() { yield { type: 'stop', stopReason: 'end_turn' }; },
+      cacheControl(block) { return block; },
+    };
+    return client;
+  };
+  const factories = {
+    anthropic: build('anthropic', anthropic),
+    openai: build('openai', openai),
+  } as unknown as ModelClientFactories;
+  return { factories, anthropic, openai, calls };
+}
+
+const msg = [{ role: 'user' as const, content: 'x' }];
+
+describe('buildModelClients', () => {
+  test('anthropic + key set builds anthropic clients only, with default verdict/triage models and no credentials file', () => {
+    const f = makeFactories();
+    const { verdictClient, triageClient } = buildModelClients(
+      readModelConfig({ ORBITAL_MODEL_BYO_PROVIDER: 'anthropic', ORBITAL_MODEL_BYO_API_KEY: 'sk' }), f.factories);
+    expect(f.anthropic).toHaveBeenCalledWith({ apiKey: 'sk', model: 'claude-sonnet-5-5', tier: 'routine' });
+    expect(f.anthropic.mock.calls.every(([o]) => o.credentialsPath === undefined && (o.apiKey ?? '').trim().length > 0)).toBe(true);
+    expect(verdictClient.model.id).toBe('claude-sonnet-5-5');
+    expect(triageClient.model.id).toBe('claude-haiku-4-5-20251001');
+    expect(f.openai).not.toHaveBeenCalled();
+  });
+
+  test('anthropic clients send at least 16000 max tokens, and keep a larger caller value', async () => {
+    const f = makeFactories();
+    const { verdictClient, triageClient } = buildModelClients(
+      readModelConfig({ ORBITAL_MODEL_BYO_PROVIDER: 'anthropic', ORBITAL_MODEL_BYO_API_KEY: 'sk' }), f.factories);
+    await verdictClient.chat({ messages: msg, maxTokens: 4096 });
+    await triageClient.chat({ messages: msg });
+    await verdictClient.chat({ messages: msg, maxTokens: 20000 });
+    expect(f.calls.map((c) => c.req.maxTokens)).toEqual([16000, 16000, 20000]);
+  });
+
+  describe.each([
+    ['anthropic', {}],
+    ['openai', { ORBITAL_MODEL_BYO_MODEL: 'gpt-x' }],
+  ])('PP1: provider %s never calls out without a real key', (provider, extra) => {
+    test.each(['', ' ', 'stub', '\n'])('key %j -> ModelNotConfiguredError, factories untouched', async (key) => {
+      const f = makeFactories();
+      const { verdictClient, triageClient } = buildModelClients(
+        readModelConfig({ ORBITAL_MODEL_BYO_PROVIDER: provider, ORBITAL_MODEL_BYO_API_KEY: key, ...extra }), f.factories);
+      for (const client of [verdictClient, triageClient, verdictClient.with({ model: 'other' })]) {
+        const err = await client.chat({ messages: msg }).then(() => undefined, (e: unknown) => e);
+        expect(err).toBeInstanceOf(ModelNotConfiguredError);
+        expect((err as Error).name).toBe('ModelNotConfiguredError');
+        expect(classifyFailure(err)).toBe('no model API key is configured (set models.byo.existingSecret or models.byo.apiKey)');
+      }
+      expect(f.anthropic).not.toHaveBeenCalled();
+      expect(f.openai).not.toHaveBeenCalled();
+    });
+  });
+
+  test('openai-compatible passes baseUrl, allows an empty key and applies no max-tokens floor', async () => {
+    const f = makeFactories();
+    const { verdictClient } = buildModelClients(
+      readModelConfig({ ORBITAL_MODEL_BYO_BASE_URL: 'http://litellm:4000/v1', ORBITAL_MODEL_BYO_API_KEY: '' }), f.factories);
+    expect(f.openai).toHaveBeenCalledWith({ apiKey: '', baseUrl: 'http://litellm:4000/v1', model: 'byo-verdict', tier: 'routine' });
+    await verdictClient.chat({ messages: msg });
+    await verdictClient.chat({ messages: msg, maxTokens: 4096 });
+    expect(f.calls.map((c) => c.req.maxTokens)).toEqual([undefined, 4096]);
+  });
+
+  test('openai is built without a baseUrl key at all', () => {
+    const f = makeFactories();
+    buildModelClients(
+      readModelConfig({ ORBITAL_MODEL_BYO_PROVIDER: 'openai', ORBITAL_MODEL_BYO_MODEL: 'gpt-x', ORBITAL_MODEL_BYO_API_KEY: 'sk' }), f.factories);
+    expect(f.openai).toHaveBeenCalled();
+    for (const [opts] of f.openai.mock.calls) expect('baseUrl' in opts).toBe(false);
+  });
+
+  test('local present: a down local endpoint fails closed and never reaches byo; fallback byo does reach it', async () => {
+    const env = {
+      ORBITAL_MODEL_BYO_BASE_URL: 'http://litellm:4000/v1', ORBITAL_MODEL_BYO_API_KEY: 'sk',
+      ORBITAL_MODEL_LOCAL_BASE_URL: 'http://vllm:8080/v1', ORBITAL_MODEL_LOCAL_MODEL: 'qwen',
+    };
+    const closed = makeFactories('http://vllm:8080/v1');
+    const a = buildModelClients(readModelConfig(env), closed.factories);
+    await expect(a.triageClient.chat({ messages: msg })).rejects.toThrow(LocalModelUnavailableError);
+    expect(closed.calls.filter((c) => c.baseUrl === 'http://litellm:4000/v1')).toEqual([]);
+
+    const open = makeFactories('http://vllm:8080/v1');
+    const b = buildModelClients(readModelConfig({ ...env, ORBITAL_MODEL_FALLBACK: 'byo' }), open.factories);
+    const res = await b.triageClient.chat({ messages: msg });
+    expect(res.content).toEqual([{ type: 'text', text: 'from byo-verdict' }]);
+  });
+
+  test('fallback=byo without a local tier is reported as having no effect', () => {
+    const f = makeFactories();
+    const { notes } = buildModelClients(
+      readModelConfig({ ORBITAL_MODEL_BYO_PROVIDER: 'anthropic', ORBITAL_MODEL_BYO_API_KEY: 'sk', ORBITAL_MODEL_FALLBACK: 'byo' }), f.factories);
+    expect(notes).toEqual([expect.stringContaining('fallback has no effect without models.local.baseUrl')]);
+  });
+});
+
+describe('orchestrator barrel', () => {
+  test('exports the model config/clients API', () => {
+    expect(typeof orchestrator.buildModelClients).toBe('function');
+    expect(typeof orchestrator.readModelConfig).toBe('function');
+    expect(typeof orchestrator.startModelWireStub).toBe('function');
+    // scripts/smoke-real-provider.mjs prints only this fixed-sentence classifier, never provider text
+    expect(typeof orchestrator.classifyFailure).toBe('function');
+  });
+});

@@ -152,11 +152,127 @@ describe('fetchMeta', () => {
     expect(await fetchMeta()).toEqual({ clusterName: 'c', nodes: 2 });
   });
 
+  test('passes the remediation flag through only as a strict boolean', async () => {
+    const { fetchMeta } = await import('./api-client.js');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ remediation: { enabled: true } }), { status: 200 })));
+    expect(await fetchMeta()).toEqual({ remediation: { enabled: true } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ remediation: { enabled: 'true' } }), { status: 200 })));
+    expect(await fetchMeta()).toEqual({ remediation: { enabled: false } });
+  });
+
   test('returns an empty object on HTTP error or network failure instead of throwing', async () => {
     const { fetchMeta } = await import('./api-client.js');
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('no', { status: 500 })));
     expect(await fetchMeta()).toEqual({});
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')));
     expect(await fetchMeta()).toEqual({});
+  });
+});
+
+describe('fetchScope and fetchInventory(namespace)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  test('fetchScope returns the mode and string namespaces, undefined on a malformed or failed answer', async () => {
+    const { fetchScope } = await import('./api-client.js');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ mode: 'all', namespaces: ['a', 3, 'b'] }), { status: 200 })));
+    expect(await fetchScope()).toEqual({ mode: 'all', namespaces: ['a', 'b'] });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ mode: 'all' }), { status: 200 })));
+    expect(await fetchScope()).toBeUndefined();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('no', { status: 502 })));
+    expect(await fetchScope()).toBeUndefined();
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')));
+    expect(await fetchScope()).toBeUndefined();
+  });
+
+  test('fetchScope passes the truncation flag and total through only when the server sent them', async () => {
+    const { fetchScope } = await import('./api-client.js');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ mode: 'all', namespaces: ['a'], truncated: true, total: 700 }), { status: 200 })));
+    expect(await fetchScope()).toEqual({ mode: 'all', namespaces: ['a'], truncated: true, total: 700 });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ mode: 'all', namespaces: ['a'], truncated: 'yes', total: 'x' }), { status: 200 })));
+    expect(await fetchScope()).toEqual({ mode: 'all', namespaces: ['a'] });
+  });
+
+  test('fetchInventory asks for the given namespace, URL-encoded, and for the default when none is given', async () => {
+    const { fetchInventory } = await import('./api-client.js');
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ namespace: 'team-b' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await fetchInventory('team-b');
+    await fetchInventory();
+    await fetchInventory('a&b');
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(['/api/resources?namespace=team-b', '/api/resources', '/api/resources?namespace=a%26b']);
+  });
+});
+
+describe('fetchHealth', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  test('returns the apiServer field, undefined on a malformed answer, an HTTP error or a network failure', async () => {
+    const { fetchHealth } = await import('./api-client.js');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: 'ok', apiServer: { state: 'unreachable', checkedAt: null, hint: 'h' } }), { status: 200 })));
+    expect(await fetchHealth()).toEqual({ apiServer: { state: 'unreachable', checkedAt: null, hint: 'h' } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: 'ok' }), { status: 200 })));
+    expect(await fetchHealth()).toEqual({});
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ apiServer: { state: 'weird' } }), { status: 200 })));
+    expect(await fetchHealth()).toEqual({});
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('no', { status: 500 })));
+    expect(await fetchHealth()).toBeUndefined();
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')));
+    expect(await fetchHealth()).toBeUndefined();
+  });
+});
+
+describe('cluster-aware calls (ADR 0013)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+  const summary = (over: Record<string, unknown> = {}) => ({
+    id: 'remote-b', displayName: 'Remote B', kind: 'remote', state: 'unreachable', namespaces: ['orbital-evals'],
+    message: 'No answer from the API server (network path, firewall, or Tailscale ACL).', lastCheckedAt: null, lastOkAt: null,
+    consecutiveFailures: 2, nextAttemptAt: null, tokenExpiresAt: '2027-01-06T10:00:00.000Z', ...over,
+  });
+
+  test('fetchClusters keeps well-formed entries, drops garbage and never throws', async () => {
+    const { fetchClusters } = await import('./api-client.js');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify([
+      summary(), { id: 5 }, null, summary({ id: 'Bad Id' }), summary({ id: 'x', state: 'weird' }),
+    ]), { status: 200 })));
+    expect((await fetchClusters()).map((c) => c.id)).toEqual(['remote-b']);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 200 })));
+    expect(await fetchClusters()).toEqual([]);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('no', { status: 500 })));
+    expect(await fetchClusters()).toEqual([]);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')));
+    expect(await fetchClusters()).toEqual([]);
+  });
+
+  test('fetchInventory(namespace, cluster) adds the cluster only when given; the no-arg call is unchanged', async () => {
+    const { fetchInventory } = await import('./api-client.js');
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ namespace: 'b' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await fetchInventory();
+    await fetchInventory('b', 'remote-b');
+    await fetchInventory(undefined, 'remote-b');
+    await fetchInventory('b', 'local');
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([
+      '/api/resources', '/api/resources?namespace=b&cluster=remote-b', '/api/resources?cluster=remote-b', '/api/resources?namespace=b',
+    ]);
+  });
+
+  test('fetchScope(cluster) and requestScan(orbits, cluster) pass the cluster only for a remote one', async () => {
+    const { fetchScope, requestScan } = await import('./api-client.js');
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ mode: 'list', namespaces: ['b'], orbits: [] }), { status: 202 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await fetchScope('remote-b');
+    await fetchScope();
+    await requestScan(['network'], 'remote-b');
+    await requestScan(undefined, 'local');
+    expect(fetchMock.mock.calls[0]![0]).toBe('/api/scope?cluster=remote-b');
+    expect(fetchMock.mock.calls[1]![0]).toBe('/api/scope');
+    expect(JSON.parse((fetchMock.mock.calls[2]![1] as RequestInit).body as string)).toEqual({ orbits: ['network'], cluster: 'remote-b' });
+    expect(JSON.parse((fetchMock.mock.calls[3]![1] as RequestInit).body as string)).toEqual({});
   });
 });

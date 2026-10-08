@@ -3,6 +3,10 @@ import { render, screen, waitFor, act, fireEvent } from '@testing-library/react'
 import type { Verdict, VerdictStatus } from '@orbital/core';
 import { OrbitalView } from './OrbitalView.js';
 import * as apiClient from '../api-client.js';
+import { SETUP_STATES } from '../setup-status.js';
+import { HEADLINE, setupFixture } from '../setup-status.fixtures.js';
+
+const HEALTH_OK = { degraded: false, lastEntryAt: '2026-10-08T09:00:00.000Z', msSinceLastEntry: 1000, scheduleIntervalMs: 900_000 };
 
 function makeVerdict(overrides: Partial<Verdict> & { id: string; status: VerdictStatus }): Verdict {
   return {
@@ -278,6 +282,9 @@ describe('OrbitalView', () => {
 
     const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
 
+    // The headline is no longer unconditional: it shows only once the server says nothing_found.
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture('nothing_found') }));
     await waitFor(() => expect(screen.getByText('Nothing needs your attention')).toBeDefined());
     expect(container.querySelectorAll('.ov-orbit-node--unbuilt')).toHaveLength(0);
   });
@@ -534,7 +541,7 @@ describe('OrbitalView', () => {
     await waitFor(() => {
       expect(screen.queryByText(longSummary)).toBeNull();
     });
-    const rendered = screen.getByText((content) => content.endsWith('…') && content.length < longSummary.length);
+    const rendered = screen.getByText((content) => content.endsWith('…') && content.length < longSummary.length, { selector: 'text' });
     expect(rendered.textContent).not.toBeNull();
     expect(rendered.textContent!.length).toBeLessThanOrEqual(30);
     expect(longSummary.startsWith(rendered.textContent!.slice(0, -1))).toBe(true);
@@ -563,7 +570,7 @@ describe('OrbitalView', () => {
     await waitFor(() => {
       expect(screen.queryByText(longSummary)).toBeNull();
     });
-    const rendered = screen.getByText((content) => content.endsWith('…') && content.length < longSummary.length);
+    const rendered = screen.getByText((content) => content.endsWith('…') && content.length < longSummary.length, { selector: 'text' });
     expect(rendered.textContent).not.toBeNull();
     expect(rendered.textContent!.length).toBeLessThanOrEqual(25);
     expect(longSummary.startsWith(rendered.textContent!.slice(0, -1))).toBe(true);
@@ -585,7 +592,8 @@ describe('OrbitalView', () => {
     await waitFor(() => {
       expect(screen.getByText(shortSummary)).toBeDefined();
     });
-    expect(screen.queryByText(/…/)).toBeNull();
+    // Scoped to the orbit nodes' SVG text: the rail's "Checking Orbital status…" placeholder also has an ellipsis.
+    expect(screen.queryByText(/…/, { selector: 'text' })).toBeNull();
   });
 
   test('Variant: the retry button on the server-unreachable state re-triggers the verdict fetch', async () => {
@@ -799,5 +807,332 @@ describe('OrbitalView cluster header, grouping and filters', () => {
     vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
     render(<OrbitalView onSelectVerdict={() => {}} />);
     expect(await screen.findByRole('button', { name: 'Scan all' })).toBeDefined();
+  });
+  describe('setup status (first-run honesty)', () => {
+    test('with no health event the rail says it is checking, never "Nothing needs your attention"', async () => {
+      vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+      vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+      render(<OrbitalView onSelectVerdict={() => {}} />);
+      await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+      await screen.findByText('Checking Orbital status…');
+      expect(screen.queryByText('Nothing needs your attention')).toBeNull();
+    });
+
+    test.each(SETUP_STATES)('PP6: with 0 verdicts and state %s, the all-clear headline shows iff the state is nothing_found', async (state) => {
+      vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+      vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+      const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+      await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+      act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture(state) }));
+      await waitFor(() => expect(container.querySelector(`[data-setup-state="${state}"]`)).not.toBeNull());
+      expect(screen.queryByText('Nothing needs your attention') !== null).toBe(state === 'nothing_found');
+    });
+
+    test('the topbar says the first scan is in progress while waiting', async () => {
+      vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+      vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+      render(<OrbitalView onSelectVerdict={() => {}} />);
+      await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+      act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture('waiting_for_first_scan') }));
+      await screen.findByText('Starting · first scan in progress');
+      expect(screen.queryByText(/Shield active/)).toBeNull();
+    });
+
+    test('the topbar says the spend cap paused Orbital', async () => {
+      vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+      vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+      render(<OrbitalView onSelectVerdict={() => {}} />);
+      await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+      act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture('daily_cap_reached') }));
+      await screen.findByText('Paused · spend cap reached until 00:00 UTC');
+      expect(screen.queryByText(/Shield active/)).toBeNull();
+    });
+
+    test('open verdicts plus a reached spend cap show a banner saying the findings may be out of date', async () => {
+      vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([makeVerdict({ id: 'VRD-OLD', status: 'Open', title: 'an old finding' })]);
+      vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+      const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+      await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+      act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture('daily_cap_reached') }));
+      const banner = await waitFor(() => {
+        const el = container.querySelector('.orbital-view__spend-cap-banner');
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      expect(banner.getAttribute('role')).toBe('alert');
+      expect(banner.textContent).toBe('Spend cap reached. Investigations are paused until 00:00 UTC; the findings below may be out of date.');
+    });
+
+    test.each(['rbac_denied', 'model_rejected', 'stale', 'partially_degraded'] as const)(
+      'an old open verdict does not hide state %s: a role=alert banner shows its headline',
+      async (state) => {
+        vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([makeVerdict({ id: 'VRD-OLD', status: 'Open', title: 'an old finding' })]);
+        vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+        const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+        await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+        act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture(state) }));
+        const banner = await waitFor(() => {
+          const el = container.querySelector('.orbital-view__setup-banner');
+          expect(el).not.toBeNull();
+          return el!;
+        });
+        expect(banner.getAttribute('role')).toBe('alert');
+        expect(banner.textContent).toContain(HEADLINE[state]);
+        expect(banner.getAttribute('data-setup-state')).toBe(state);
+      },
+    );
+
+    test.each(['nothing_found', 'healthy', 'waiting_for_first_scan', 'daily_cap_reached'] as const)(
+      'no generic setup banner for state %s with an open verdict',
+      async (state) => {
+        vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([makeVerdict({ id: 'VRD-OLD', status: 'Open', title: 'an old finding' })]);
+        vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+        const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+        await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+        act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture(state) }));
+        await screen.findByText(/an old finding/);
+        expect(container.querySelector('.orbital-view__setup-banner')).toBeNull();
+      },
+    );
+
+    test('with 0 verdicts the panel carries the state and the generic banner does not duplicate it', async () => {
+      vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+      vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+      const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+      await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+      act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture('rbac_denied') }));
+      await screen.findByText(HEADLINE.rbac_denied);
+      expect(container.querySelector('.orbital-view__setup-banner')).toBeNull();
+    });
+
+    test('no spend-cap banner without open verdicts or without the cap state', async () => {
+      vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+      vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+      const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+      await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+      act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture('daily_cap_reached') }));
+      await screen.findByText('Paused · spend cap reached until 00:00 UTC');
+      expect(container.querySelector('.orbital-view__spend-cap-banner')).toBeNull();
+    });
+  });
+});
+
+describe('OrbitalView namespace filter and summary (ADR 0011)', () => {
+  const inNs = (id: string, namespace: string | undefined, title: string) =>
+    makeVerdict({ id, status: 'Open', title, affectedAsset: namespace ? { namespace } : {} });
+
+  beforeEach(() => {
+    MockEventSource.instances = [];
+    vi.stubGlobal('EventSource', MockEventSource);
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  test('with several namespaces in scope, a Namespace select filters the open findings', async () => {
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue({ mode: 'all', namespaces: ['team-a', 'team-b'] });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([
+      inNs('VRD-A', 'team-a', 'finding in alpha'), inNs('VRD-B', 'team-b', 'finding in bravo'),
+    ]);
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    await screen.findByText(/finding in alpha/);
+    expect(screen.getByText(/finding in bravo/)).toBeDefined();
+
+    fireEvent.change(await screen.findByLabelText('Namespace'), { target: { value: 'team-b' } });
+    await waitFor(() => expect(screen.queryByText(/finding in alpha/)).toBeNull());
+    expect(screen.getByText(/finding in bravo/)).toBeDefined();
+  });
+
+  test('the per-namespace summary lists counts and clicking a row sets the filter', async () => {
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue({ mode: 'all', namespaces: ['team-a', 'team-b', 'team-c'] });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([
+      inNs('VRD-A', 'team-a', 'finding in alpha'), inNs('VRD-B', 'team-b', 'finding in bravo'), inNs('VRD-B2', 'team-b', 'second in bravo'),
+    ]);
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    const list = await screen.findByRole('list', { name: 'Open findings by namespace' });
+    const buttons = Array.from(list.querySelectorAll('button')).map((b) => b.textContent);
+    expect(buttons[0]).toContain('team-b');
+    expect(buttons[0]).toContain('2 open');
+    expect(buttons[2]).toContain('team-c');
+    expect(buttons[2]).toContain('0 open');
+
+    fireEvent.click(list.querySelectorAll('button')[1]!);
+    await waitFor(() => expect(screen.queryByText(/finding in bravo/)).toBeNull());
+    expect(screen.getByText(/finding in alpha/)).toBeDefined();
+  });
+
+  test('a namespace without open findings says so instead of showing the setup panel', async () => {
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue({ mode: 'all', namespaces: ['team-a', 'team-b'] });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([inNs('VRD-A', 'team-a', 'finding in alpha')]);
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    fireEvent.change(await screen.findByLabelText('Namespace'), { target: { value: 'team-b' } });
+    await screen.findByText('No open findings in namespace team-b.');
+  });
+
+  test('with a single namespace in scope, neither control renders', async () => {
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue({ mode: 'single', namespaces: ['apps'] });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([inNs('VRD-A', 'apps', 'finding in apps')]);
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    await screen.findByText(/finding in apps/);
+    expect(screen.queryByLabelText('Namespace')).toBeNull();
+    expect(screen.queryByRole('list', { name: 'Open findings by namespace' })).toBeNull();
+  });
+
+  test('an unavailable scope renders no controls and the findings as before', async () => {
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue(undefined);
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([inNs('VRD-A', undefined, 'finding without namespace')]);
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    await screen.findByText(/finding without namespace/);
+    expect(screen.queryByLabelText('Namespace')).toBeNull();
+  });
+});
+
+describe('OrbitalView API-server banner (ADR 0012 D3)', () => {
+  beforeEach(() => {
+    MockEventSource.instances = [];
+    vi.stubGlobal('EventSource', MockEventSource);
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue(undefined);
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  const HEADLINES = {
+    unreachable: 'Orbital cannot reach the Kubernetes API server.',
+    unauthorized: "The Kubernetes API server rejected Orbital's credentials.",
+    tls: 'Orbital cannot establish a trusted TLS connection to the Kubernetes API server.',
+    error: 'The Kubernetes API server check failed.',
+  } as const;
+
+  test.each(['unreachable', 'unauthorized', 'tls', 'error'] as const)('state %s shows an alert with its own accurate headline and the hint', async (state) => {
+    vi.spyOn(apiClient, 'fetchHealth').mockResolvedValue({ apiServer: { state, checkedAt: null, hint: 'HINT-TEXT' } });
+    const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+    const alert = await screen.findByText(new RegExp(`^${HEADLINES[state].replace(/[.']/g, '\\$&')} HINT-TEXT`));
+    expect(alert.getAttribute('role')).toBe('alert');
+    // only the unreachable state may claim the server cannot be reached
+    const claimsUnreachable = /cannot reach the Kubernetes API server/.test(container.textContent ?? '');
+    expect(claimsUnreachable).toBe(state === 'unreachable');
+  });
+
+  test('the investigations-failing banner does not stack on the API banner when the cause is the Kubernetes API', async () => {
+    vi.spyOn(apiClient, 'fetchHealth').mockResolvedValue({ apiServer: { state: 'unreachable', checkedAt: null, hint: 'H' } });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+    const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const failing = (cause: string) => ({
+      ...HEALTH_OK,
+      investigations: { failing: true, failedInWindow: 4, lastFailureAt: '2026-10-06T08:38:50.000Z', cause, lastFindingAt: null },
+    });
+    act(() => MockEventSource.instances[0].emit('orchestrator-health', failing('the Kubernetes API server is unreachable (check network.kubernetesServiceCIDR)')));
+    await screen.findByText(/Orbital cannot reach the Kubernetes API server/);
+    expect(container.querySelector('.orbital-view__investigations-failing-banner')).toBeNull();
+    act(() => MockEventSource.instances[0].emit('orchestrator-health', failing("the Kubernetes API rejected Orbital's service account token")));
+    await waitFor(() => expect(container.querySelector('.orbital-view__investigations-failing-banner')).toBeNull());
+    // an unrelated cause still shows its own banner next to the API alert
+    act(() => MockEventSource.instances[0].emit('orchestrator-health', failing('the model provider account is out of credit (billing)')));
+    await waitFor(() => expect(container.querySelector('.orbital-view__investigations-failing-banner')).not.toBeNull());
+  });
+
+  test.each(['ok', 'pending', 'not-in-cluster'] as const)('state %s shows no alert', async (state) => {
+    const spy = vi.spyOn(apiClient, 'fetchHealth').mockResolvedValue({ apiServer: { state, checkedAt: null, hint: null } });
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    await waitFor(() => expect(spy).toHaveBeenCalled());
+    expect(screen.queryByText(/Orbital cannot reach the Kubernetes API server/)).toBeNull();
+  });
+
+  test('an unavailable /health (undefined) shows no alert', async () => {
+    const spy = vi.spyOn(apiClient, 'fetchHealth').mockResolvedValue(undefined);
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    await waitFor(() => expect(spy).toHaveBeenCalled());
+    expect(screen.queryByText(/Orbital cannot reach the Kubernetes API server/)).toBeNull();
+  });
+
+  test('polls /health again every 60 s and clears the alert once the API is reachable', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const spy = vi.spyOn(apiClient, 'fetchHealth')
+      .mockResolvedValueOnce({ apiServer: { state: 'unreachable', checkedAt: null, hint: 'H' } })
+      .mockResolvedValue({ apiServer: { state: 'ok', checkedAt: null, hint: null } });
+    render(<OrbitalView onSelectVerdict={() => {}} />);
+    await screen.findByText(/Orbital cannot reach the Kubernetes API server/);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await waitFor(() => expect(screen.queryByText(/Orbital cannot reach the Kubernetes API server/)).toBeNull());
+    expect(spy.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test('the generic kube_api_unreachable banner does not duplicate the alert when verdicts exist', async () => {
+    vi.spyOn(apiClient, 'fetchHealth').mockResolvedValue({ apiServer: { state: 'unreachable', checkedAt: null, hint: 'H' } });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([makeVerdict({ id: 'VRD-1', status: 'Open', title: 'a finding' })]);
+    const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture('kube_api_unreachable') }));
+    await screen.findByText(/Orbital cannot reach the Kubernetes API server/);
+    expect(container.querySelector('.orbital-view__setup-banner')).toBeNull();
+  });
+});
+
+describe('OrbitalView across clusters (ADR 0013)', () => {
+  const base = { namespaces: [], lastCheckedAt: null, lastOkAt: null, consecutiveFailures: 0, nextAttemptAt: null, tokenExpiresAt: null };
+  const localC: apiClient.ClusterSummary = { ...base, id: 'local', displayName: 'ovh-k3s', kind: 'in-cluster', state: 'local', message: null };
+  const remoteC: apiClient.ClusterSummary = { ...base, id: 'thaamiru', displayName: 'Thaamiru box', kind: 'remote', state: 'reachable', message: null };
+  const localV = makeVerdict({ id: 'VRD-L', status: 'Open', title: 'local finding', fingerprint: 'fp-local000001' });
+  const remoteV = makeVerdict({ id: 'VRD-R', status: 'Open', title: 'remote finding', cluster: 'thaamiru', fingerprint: 'fp-remote00001' });
+
+  beforeEach(() => {
+    MockEventSource.instances = [];
+    vi.stubGlobal('EventSource', MockEventSource);
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({ clusterName: 'ovh-k3s', flavour: 'k3s', nodes: 1 });
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([localV, remoteV]);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  test('E27: with one cluster the topbar keeps the static chip and its tooltip, and there is no switcher or cluster badge', async () => {
+    const { container } = render(<OrbitalView onSelectVerdict={() => {}} clusters={[localC]} selection="*" onSelectCluster={() => {}} />);
+    await waitFor(() => expect(container.querySelector('.ov-topbar__cluster-name')?.textContent).toBe('ovh-k3s'));
+    expect(container.querySelector('.ov-topbar__cluster')?.getAttribute('title')).toBe('v1 watches a single cluster');
+    expect(screen.queryByRole('button', { name: 'Cluster' })).toBeNull();
+    expect(container.querySelector('.verdict-card__chip--cluster')).toBeNull();
+  });
+
+  test('the same markup without any cluster props (the pre-feature call) renders the chip', async () => {
+    const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+    await waitFor(() => expect(container.querySelector('.ov-topbar__cluster-name')?.textContent).toBe('ovh-k3s'));
+    expect(container.querySelector('.ov-topbar__cluster')?.getAttribute('title')).toBe('v1 watches a single cluster');
+  });
+
+  test('with several clusters the chip is replaced by the switcher and each card carries its cluster badge', async () => {
+    const { container } = render(<OrbitalView onSelectVerdict={() => {}} clusters={[localC, remoteC]} selection="*" onSelectCluster={() => {}} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cluster' })).toBeDefined());
+    expect(container.querySelector('.ov-topbar__cluster')).toBeNull();
+    await waitFor(() => expect(container.textContent).toContain('remote finding'));
+    expect(container.textContent).toContain('local finding');
+    const badges = [...container.querySelectorAll('.verdict-card__chip--cluster')].map((b) => b.textContent);
+    expect(badges).toContain('Thaamiru box');
+  });
+
+  test('selecting a cluster filters the verdict list: remote only, local only', async () => {
+    const remote = render(<OrbitalView onSelectVerdict={() => {}} clusters={[localC, remoteC]} selection="thaamiru" onSelectCluster={() => {}} />);
+    await waitFor(() => expect(remote.container.textContent).toContain('remote finding'));
+    expect(remote.container.textContent).not.toContain('local finding');
+    remote.unmount();
+    const local = render(<OrbitalView onSelectVerdict={() => {}} clusters={[localC, remoteC]} selection="local" onSelectCluster={() => {}} />);
+    await waitFor(() => expect(local.container.textContent).toContain('local finding'));
+    expect(local.container.textContent).not.toContain('remote finding');
+  });
+
+  test('picking an option in the switcher reports the choice', async () => {
+    const onSelectCluster = vi.fn();
+    render(<OrbitalView onSelectVerdict={() => {}} clusters={[localC, remoteC]} selection="*" onSelectCluster={onSelectCluster} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Cluster' }));
+    fireEvent.click(screen.getByRole('option', { name: /Thaamiru box/ }));
+    expect(onSelectCluster).toHaveBeenCalledWith('thaamiru');
   });
 });

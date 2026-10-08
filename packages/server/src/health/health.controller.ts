@@ -1,5 +1,7 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Optional } from '@nestjs/common';
+import { ClustersService } from '../cluster/clusters.service.js';
 import { VerdictStoreService } from '../verdict-store.service.js';
+import { ApiServerCheckService } from './api-server-check.service.js';
 
 /** Liveness/readiness target for the Deployment's httpGet probes (P4.9 REM-FIX) — always 200
  *  once Nest's router is serving (`server` itself has no dependency-availability question:
@@ -19,7 +21,11 @@ import { VerdictStoreService } from '../verdict-store.service.js';
  *  this) were never wired to anything. */
 @Controller('health')
 export class HealthController {
-  constructor(private readonly store: VerdictStoreService) {}
+  constructor(
+    private readonly store: VerdictStoreService,
+    private readonly apiServer: ApiServerCheckService,
+    @Optional() private readonly clusters?: ClustersService,
+  ) {}
 
   @Get()
   check() {
@@ -37,6 +43,14 @@ export class HealthController {
         msSinceLastEntry: orchestratorHealth.msSinceLastEntry,
         investigations: orchestratorHealth.investigations,
       },
+      setup: orchestratorHealth.setup ?? null,
+      // In-pod reachability of the Kubernetes API (ADR 0012 D3). Never changes the HTTP status of /health.
+      apiServer: this.apiServer.status(),
+      // Only when remote clusters exist, so a single-cluster response is byte-for-byte what it was. A remote
+      // outage is data here, never a reason to change the status or the HTTP code (ADR 0013 D17).
+      ...(this.clusters?.hasRemote() ? { clusters: this.clusters.health() } : {}),
+      // A clusters file that was rejected: no remote cluster is observed, which must not look like "none configured".
+      ...(this.clusters?.configError?.() ? { clusterConfigError: this.clusters.configError() } : {}),
       evidenceLog: {
         skippedEntryCount: this.store.getSkippedEntryCount(),
         lastSkipAt: this.store.getLastSkipAt(),

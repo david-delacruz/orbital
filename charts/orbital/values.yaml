@@ -1,10 +1,31 @@
 namespace:
-  watch: ""  # namespace the workloads orbit reads from; "" = .Release.Namespace
+  # Legacy single-namespace scope. When set, Orbital watches only this namespace, with the exact
+  # pre-0011 RBAC (one Role). Cannot be combined with watch.*. Prefer watch.namespaces: [ns].
+  watch: ""
+# What Orbital watches (docs/decisions/0011-watch-scope-and-namespace-rbac.md). Nothing set = every
+# namespace except kube-system, kube-public, kube-node-lease and this release's namespace, read with a
+# get/list/watch ClusterRole.
+watch:
+  mode: ""                 # "" (auto) | all | list | selector
+  namespaces: []           # list mode: namespaced Roles only (least privilege); each must exist
+  namespaceSelector: {}    # selector mode: matchLabels; filtering is not an RBAC boundary
+  # Extra namespaces to skip in all/selector mode. Exclusion is applied by Orbital, not by RBAC: the ClusterRole
+  # can still read them (kube-system included). Use watch.namespaces for a real boundary.
+  exclude: []
+  includeSystemNamespaces: false
+  includeReleaseNamespace: false
 
 image:
-  repository: orbital-orchestrator-server
-  tag: "0.1.0"
+  # Published multi-arch image. Override repository for a mirror/fork; production k3s overrides
+  # repository+tag with a locally imported image (k8s-apps/orbital/values-ovh.yaml).
+  repository: ghcr.io/volkz/orbital
+  tag: ""        # "" = the chart's appVersion
+  digest: ""     # optional "sha256:<64 hex>"; when set, the image is pulled by digest and tag is ignored
   pullPolicy: IfNotPresent
+
+# Needed only while the GHCR packages are private, e.g. [{ name: ghcr-pull }]
+# (kubectl create secret docker-registry ghcr-pull --docker-server=ghcr.io ...).
+imagePullSecrets: []
 
 orchestrator:
   scheduleIntervalMs: 3600000  # hourly; each tick calls the model, and unchanged input is skipped anyway
@@ -16,6 +37,16 @@ orchestrator:
   # Skip an investigation's model call when what it just read is unchanged since its last successful
   # run, but never for longer than this many hours (so findings are refreshed). 0 = always call.
   inputGateMaxAgeHours: 6
+  # Multi-namespace scopes only (ADR 0011). At most this many namespaces per orbit per tick may make
+  # model calls; the rest wait for the next tick (least recently visited first). 0 = no limit.
+  maxNamespacesPerRun: 10
+  # Multi-namespace scopes only: one tick (all 4 orbits) may spend at most maxUsdPerDay / this.
+  dailyCapMinTicks: 4
+  # Multi-namespace scopes only: wall-clock budget for one orbit run, in seconds. When spent, no new
+  # namespace is started and the rest wait for the next tick (least recently visited first). Unset =
+  # 80% of scheduleIntervalMs, at least 60 s. 0 = no limit. An orbit never starts a run while its previous
+  # one is still going.
+  # maxRunSeconds: 600
   prometheusPort: 9090
   # Internal-only port the orchestrator container listens on for the audit-append callback
   # from remediation-executor (charts/orbital/templates/orchestrator-internal-service.yaml).
@@ -25,6 +56,15 @@ orchestrator:
     limits: { cpu: 500m, memory: 512Mi }
 
 remediation:
+  # Off by default: a default install has no workload that can change the cluster. When true, a
+  # separate remediation-executor Pod (ServiceAccount orbital-remediation) can `get` and `delete`
+  # RoleBindings in the watched namespace and, unless rbac.clusterRoleBindings=false, any
+  # ClusterRoleBinding in the cluster (system bindings included), only after a human approves a
+  # verdict-specific action. See docs/decisions/0010-remediation-opt-in-and-first-run-status.md.
+  enabled: false
+  rbac:
+    clusterRoleBindings: true   # false = no cluster-wide delete (RoleBindings in the watch namespace only)
+    resourceNames: []           # non-empty = delete only bindings with these names
   # Internal-only port remediation-executor listens on (charts/orbital/templates/
   # remediation-service.yaml, reached only from the orchestrator/server Pod per
   # remediation-networkpolicy.yaml's ingress rule).
@@ -32,6 +72,28 @@ remediation:
   resources:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { cpu: 500m, memory: 512Mi }
+
+# Remote clusters this install also observes, read-only (docs/remote-clusters.md, ADR 0013).
+# Empty (default) = only the cluster Orbital runs in; nothing below is rendered.
+# Entry fields (any other key is rejected, so a token can never be put in values):
+#   name: thaamiru                          # DNS-1123 label, unique, not "local"; stamped on its verdicts
+#   displayName: ""                         # header label ("" = name)
+#   server: https://100.101.102.103:6443    # https only, IP literal[:port], no path (a DNS name fails the render)
+#   tlsServerName: ""                       # name to verify when server is an IP not in the certificate
+#   existingSecret: orbital-remote-thaamiru # EXISTING Secret with exactly the keys `token` and `ca.crt`
+#   watch: { namespaces: [thaamiru] }       # 1-5 namespaces; each needs the remote RoleBinding
+#   scheduleOffsetMs: 300000                # start offset vs the local orbits
+#   maxUsdPerDay: 1                         # required; the sum must stay below orchestrator.maxUsdPerDay
+#   probeTimeoutMs: 5000
+#   backoffMaxMs: 3600000
+#   networkPolicy: { cidr: 100.101.102.103/32, port: 6443 }  # ONE host only, and it must be the host in `server`.
+#     # Separate from the SaaS 443 rule: its except list keeps 100.64.0.0/10, so tailnet hosts stay
+#     # unreachable there. A Tailscale address (100.64.0.0/10) is allowed here as a /32.
+# Removing clusters: set `clusters: []` in the values FILE you install with (-f), or pass
+# `--set-json 'clusters=[]'`. `helm upgrade --reuse-values --set clusters=null` is a NO-OP under Helm 3.16: it
+# exits 0 and `helm get values` shows the cluster gone, but the ConfigMap, the egress rule and the Secret mounts
+# stay. Verify with `helm get values -a` and `helm get manifest`.
+clusters: []
 
 evidenceLog:
   # false = emptyDir (the hash-chained log is lost whenever the pod is replaced).
@@ -77,10 +139,20 @@ server:
     limits: { cpu: 500m, memory: 512Mi }
 
 models:
+  # Optional. Leave local.baseUrl empty to run triage on the BYO model (cluster data then goes to
+  # that provider; see docs/model-providers.md). When set, behaviour is unchanged: triage runs on
+  # this in-cluster OpenAI-compatible endpoint and fails closed if it is down.
   local:
     baseUrl: ""
     model: "local-triage"
-    apiKey: "stub"
+    # Leave empty to keep whatever key the chart-managed Secret already holds (helm upgrade never
+    # blanks it). First install with nothing set stores "stub". A value set here is stored in the
+    # Helm release record; prefer existingSecret. `helm template`/--dry-run always show "stub".
+    apiKey: ""
+    # Name of an EXISTING Secret holding this model's API key (same pattern as server.auth.existingSecret).
+    # When set, apiKey is ignored and the chart-managed Secret omits this key.
+    existingSecret: ""
+    existingSecretKey: "api-key"
     # Required coupling, enforced at template-render time (charts/orbital/templates/networkpolicy.yaml):
     # if baseUrl is set, podSelector must also be set, or egress to this model is silently
     # blocked by the NetworkPolicy. And if podSelector is set, namespaceSelector must also be
@@ -91,19 +163,56 @@ models:
       namespaceSelector: {}
       port: 8080
   byo:
+    # openai-compatible (default; in-cluster LiteLLM/vLLM/Ollama or any OpenAI-compatible URL, needs
+    # baseUrl) | anthropic | openai (SaaS APIs, need only a key and no baseUrl).
+    # See docs/model-providers.md.
+    provider: "openai-compatible"
+    # OpenAI-compatible base URL (provider openai-compatible), or an optional gateway root WITHOUT
+    # /v1 (provider anthropic). Empty for anthropic/openai = the provider public API.
     baseUrl: ""
-    model: "byo-verdict"
-    apiKey: "stub"
+    # Verdict model. Empty = default for the provider: anthropic claude-sonnet-5-5,
+    # openai-compatible byo-verdict, openai required. Other Anthropic IDs: claude-opus-5-5,
+    # claude-haiku-4-5-20251001, claude-fable-5-1 (any other string is passed through unchanged).
+    model: ""
+    # Triage model, used only when models.local.baseUrl is empty. Empty = anthropic
+    # claude-haiku-4-5-20251001, otherwise the same as model.
+    triageModel: ""
+    # Optional price override (USD per million tokens) for the byo model, used for cost estimates.
+    pricing:
+      inputUsdPerMtok: null
+      outputUsdPerMtok: null
+    # Leave empty to keep whatever key the chart-managed Secret already holds (helm upgrade never
+    # blanks it). First install with nothing set stores "stub". A value set here is stored in the
+    # Helm release record; prefer existingSecret. `helm template`/--dry-run always show "stub".
+    apiKey: ""
+    # Name of an EXISTING Secret holding this model's API key (same pattern as server.auth.existingSecret).
+    # When set, apiKey is ignored and the chart-managed Secret omits this key.
+    existingSecret: ""
+    existingSecretKey: "api-key"
     fallback: "fail"
-    # Required coupling, enforced at template-render time (charts/orbital/templates/networkpolicy.yaml):
-    # if baseUrl is set, podSelector must also be set, or egress to this model is silently
-    # blocked by the NetworkPolicy. And if podSelector is set, namespaceSelector must also be
-    # set explicitly — an empty namespaceSelector ({}) matches ALL namespaces cluster-wide in
+    # Egress path to the byo model, enforced at template-render time (templates/networkpolicy.yaml):
+    # you need podSelector (in-cluster endpoint) OR external egress (SaaS endpoint), or egress to the
+    # model is silently blocked by the NetworkPolicy. If podSelector is set, namespaceSelector must
+    # also be set explicitly: an empty namespaceSelector ({}) matches ALL namespaces cluster-wide in
     # Kubernetes, not "none"/"this namespace only". Both must target the model's real Service.
     networkPolicy:
       podSelector: {}
       namespaceSelector: {}
       port: 8080
+      # Egress to a SaaS/external model API. mode: auto (default) = on for provider anthropic/openai
+      # with no baseUrl, off otherwise; on / off force it. A string enum (not a null tri-state) so it
+      # can be set and reverted with `--set` under `helm upgrade --reuse-values`. The old boolean
+      # `enabled` is removed: setting it fails the render. If on, cidrs and additionalCIDRs must not
+      # both be empty (an empty list would allow ALL destinations; render fails). Core NetworkPolicy cannot match hostnames, so this
+      # allows `port` to public IPv4 only (cidrs minus except, plus the IPv4 API-server CIDR). For
+      # FQDN pinning use Cilium toFQDNs or Calico domains (docs/model-providers.md); to allow a
+      # private egress proxy use additionalCIDRs (rendered without except).
+      external:
+        mode: auto
+        port: 443
+        cidrs: ["0.0.0.0/0"]
+        except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8]
+        additionalCIDRs: []
 
 policy: {}
 
@@ -123,7 +232,18 @@ delivery:
   approvalWebhookUrl: ""
 
 network:
-  kubernetesServiceCIDR: "10.96.0.1/32"
+  # Egress to the Kubernetes API server (ADR 0012). Empty = detected at helm install/upgrade from the
+  # default/kubernetes Service (ClusterIP) and its EndpointSlice (the real API endpoints, which is what
+  # Calico and k3s kube-router see after DNAT). Offline renders (helm template, --dry-run=client, Argo CD)
+  # cannot detect it and fail (helm lint prints the same message as [INFO] and still exits 0): set the list
+  # explicitly, e.g.
+  #   kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}'
+  #   kubectl get endpointslice kubernetes -n default -o jsonpath='{.endpoints[*].addresses[*]}'
+  # each + /32 (IPv6: /128). Re-run helm upgrade if your control plane IPs change (for example EKS).
+  apiServer:
+    cidrs: []
+  # Deprecated single-value form; when set it is used as-is, alone (and apiServer.cidrs must be empty).
+  kubernetesServiceCIDR: ""
   dns:
     namespaceSelector:
       kubernetes.io/metadata.name: kube-system

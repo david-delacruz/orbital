@@ -1,0 +1,557 @@
+---
+# Source: orbital/templates/networkpolicy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: orbital-orchestrator-egress
+  namespace: orbital
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+spec:
+  podSelector:
+    matchLabels:
+      app: orchestrator
+  policyTypes: ["Egress", "Ingress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: 
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels: 
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - ipBlock: { cidr: "203.0.113.10/32" }
+      ports:
+        - { protocol: TCP, port: 443 }
+        - { protocol: TCP, port: 6443 }
+    - to:
+        - podSelector:
+            matchLabels: { app: remediation-executor }
+      ports:
+        - { protocol: TCP, port: 8090 }
+    - to:
+        - namespaceSelector:
+            matchLabels: 
+              kubernetes.io/metadata.name: orbital
+          podSelector:
+            matchLabels: 
+              app: litellm
+      ports:
+        - { protocol: TCP, port: 4000 }
+    - to:
+        - namespaceSelector:
+            matchLabels: 
+              kubernetes.io/metadata.name: orbital
+          podSelector:
+            matchLabels: 
+              app: litellm
+      ports:
+        - { protocol: TCP, port: 4000 }
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app: remediation-executor }
+      ports:
+        - { protocol: TCP, port: 9091 }
+---
+# Source: orbital/templates/remediation-networkpolicy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: orbital-remediation-network
+  namespace: orbital
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+spec:
+  podSelector:
+    matchLabels:
+      app: remediation-executor
+  policyTypes: ["Egress", "Ingress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: 
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels: 
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - ipBlock: { cidr: "203.0.113.10/32" }
+      ports:
+        - { protocol: TCP, port: 443 }
+        - { protocol: TCP, port: 6443 }
+    - to:
+        - podSelector:
+            matchLabels: { app: orchestrator }
+      ports:
+        - { protocol: TCP, port: 9091 }
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app: orchestrator }
+      ports:
+        - { protocol: TCP, port: 8090 }
+---
+# Source: orbital/templates/remediation-serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orbital-remediation
+  namespace: orbital
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+---
+# Source: orbital/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orbit-workloads
+  namespace: orbital
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+---
+# Source: orbital/templates/secret.yaml
+# REM-FIX (deferred item): models.local.apiKey / models.byo.apiKey were previously wired as
+# plaintext `value:` env vars directly in deployment.yaml — visible in plain text via
+# `kubectl get deployment -o yaml` / `helm get manifest`, and to anyone with Deployment-read RBAC
+# regardless of whether they should be able to read the key material itself. Standard Helm
+# pattern: the operator-facing value still lives in values.yaml (same field names/structure,
+# not a breaking config-shape change) but now flows through a Secret object, referenced from
+# deployment.yaml via `valueFrom.secretKeyRef` instead of a literal `value:`. This does not
+# provide encryption at rest by itself (Kubernetes Secrets are base64-encoded, not encrypted,
+# unless the cluster has EncryptionConfiguration/an external secrets store enabled) — it does
+# move the key material out of the Deployment manifest itself and into an object whose read
+# access can be scoped independently via RBAC.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: orbital-model-keys
+  namespace: orbital
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+type: Opaque
+data:
+  local-api-key: ""
+  byo-api-key: ""
+---
+# Source: orbital/templates/configmap-policy.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orbital-policy
+  namespace: orbital
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+data:
+  policy.json: "{}"
+---
+# Source: orbital/templates/evidence-log-pvc.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: orbital-evidence-log
+  namespace: orbital
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+# Source: orbital/templates/clusterrole.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: orbital-orbit-workloads-cluster
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterrolebindings"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    verbs: ["get", "list", "watch"]
+---
+# Source: orbital/templates/remediation-clusterrole.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: orbital-orbital-remediation-cluster
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterrolebindings"]
+    verbs: ["get", "delete"]
+---
+# Source: orbital/templates/clusterrolebinding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: orbital-orbit-workloads-cluster
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: orbital-orbit-workloads-cluster
+subjects:
+  - kind: ServiceAccount
+    name: orbit-workloads
+    namespace: orbital
+---
+# Source: orbital/templates/remediation-clusterrolebinding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: orbital-orbital-remediation-cluster
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: orbital-orbital-remediation-cluster
+subjects:
+  - kind: ServiceAccount
+    name: orbital-remediation
+    namespace: orbital
+---
+# Source: orbital/templates/remediation-role.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: orbital-remediation
+  namespace: orbital
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["get", "delete"]
+---
+# Source: orbital/templates/role.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: orbit-workloads
+  namespace: orbital
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles"]
+    verbs: ["get", "list", "watch"]
+---
+# Source: orbital/templates/remediation-rolebinding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: orbital-remediation
+  namespace: orbital
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: orbital-remediation
+subjects:
+  - kind: ServiceAccount
+    name: orbital-remediation
+    namespace: orbital
+---
+# Source: orbital/templates/rolebinding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: orbit-workloads
+  namespace: orbital
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: orbit-workloads
+subjects:
+  - kind: ServiceAccount
+    name: orbit-workloads
+    namespace: orbital
+---
+# Source: orbital/templates/orchestrator-internal-service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: orbital-orchestrator-internal
+  namespace: orbital
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+spec:
+  selector: { app: orchestrator }
+  ports:
+    - { port: 9091 }
+---
+# Source: orbital/templates/remediation-service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: orbital-remediation-internal
+  namespace: orbital
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+spec:
+  selector: { app: remediation-executor }
+  ports:
+    - { port: 8090 }
+---
+# Source: orbital/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: orbital-server
+  namespace: orbital
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+spec:
+  selector: { app: orchestrator }
+  ports:
+    - { port: 80, targetPort: 3000 }
+---
+# Source: orbital/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orchestrator
+  namespace: orbital
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+spec:
+  replicas: 1
+  # One writer at a time on the persistent evidence log: never overlap old and new pods.
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: orchestrator }
+  template:
+    metadata:
+      labels: { app: orchestrator }
+    spec:
+      serviceAccountName: orbit-workloads
+      # Both containers now run as node:22-alpine's built-in non-root `node` user (uid 1000,
+      # gid 1000 — see Dockerfile, P4.10 REM-FIX finding #3). fsGroup chowns the evidence-log
+      # volume
+      # to gid 1000 and sets the setgid bit at pod creation, and Kubernetes adds gid 1000 as
+      # a supplementary group to every container in the pod — the only way a non-root
+      # orchestrator container can write to /data (JsonlAuditStore's append) while the
+      # server container's read-only mount of the same volume is unaffected. Verified via a
+      # local docker-run simulation (create a shared volume owned by root:1000 with the
+      # setgid bit, then write to it as uid 1000/gid 1000) since no kind cluster is
+      # available in this environment — see progress.md verification notes.
+      securityContext:
+        fsGroup: 1000
+      volumes:
+        - { name: evidence-log, persistentVolumeClaim: { claimName: "orbital-evidence-log" } }
+        - { name: policy-config, configMap: { name: "orbital-policy" } }
+      containers:
+        - name: orchestrator
+          image: "orbital-orchestrator-server:0.1.0"
+          imagePullPolicy: IfNotPresent
+          command: ["node", "packages/orchestrator/dist/main.js"]
+          env:
+            - { name: ORBITAL_WATCH_NAMESPACE, value: "orbital" }
+            - { name: ORBITAL_MODEL_LOCAL_BASE_URL, value: "http://litellm.orbital.svc.cluster.local:4000/v1" }
+            - { name: ORBITAL_MODEL_LOCAL_MODEL, value: "claude-haiku-4-5" }
+            - name: ORBITAL_MODEL_LOCAL_API_KEY
+              valueFrom:
+                secretKeyRef: { name: "orbital-model-keys", key: local-api-key }
+            - { name: ORBITAL_MODEL_BYO_BASE_URL, value: "http://litellm.orbital.svc.cluster.local:4000/v1" }
+            - { name: ORBITAL_MODEL_BYO_MODEL, value: "claude-sonnet-5" }
+            - name: ORBITAL_MODEL_BYO_API_KEY
+              valueFrom:
+                secretKeyRef: { name: "orbital-model-keys", key: byo-api-key }
+            - { name: ORBITAL_MODEL_FALLBACK, value: "fail" }
+            - { name: ORBITAL_SCHEDULE_INTERVAL_MS, value: "3.6e+06" }
+            - { name: ORBITAL_MAX_USD_PER_RUN, value: "5" }
+            - { name: ORBITAL_MAX_USD_PER_DAY, value: "5" }
+            - { name: ORBITAL_INPUT_GATE_MAX_AGE_HOURS, value: "6" }
+            - { name: ORBITAL_PROMETHEUS_PORT, value: "9090" }
+            - { name: ORBITAL_AUDIT_LOG_PATH, value: "/data/evidence.jsonl" }
+            - { name: ORBITAL_RETENTION_MAX_AGE_DAYS, value: "90" }
+            - { name: ORBITAL_RETENTION_MIN_SWEEP_INTERVAL_MS, value: "3600000" }
+            - { name: ORBITAL_POLICY_PATH, value: "/etc/orbital/policy.json" }
+            - { name: ORBITAL_INTERNAL_AUDIT_PORT, value: "9091" }
+          volumeMounts:
+            - { name: evidence-log, mountPath: /data }
+            - { name: policy-config, mountPath: /etc/orbital }
+          resources:
+            limits:
+              cpu: 500m
+              memory: 512Mi
+            requests:
+              cpu: 100m
+              memory: 128Mi
+          # No HTTP surface to probe (P4.9 REM-FIX HIGH) — the scheduler loop (scheduler.ts)
+          # touches this file's mtime once on start and once per tick; a hung-but-not-crashed
+          # process (e.g. blocked forever on a cluster API call) stops refreshing it and the
+          # probe goes stale. REM-FIX MEDIUM (recheck of 44fcdb5): the threshold now scales with
+          # .Values.orchestrator.scheduleIntervalMs (orbital.heartbeatStaleMinutes, ~3x that
+          # interval in whole minutes) instead of a literal -3, which would false-positive on an
+          # operator-raised interval well above the 60s default.
+          livenessProbe:
+            exec:
+              command: ['sh', '-c', 'find /tmp/orbital-heartbeat -mmin -180 | grep -q .']
+            initialDelaySeconds: 90
+            periodSeconds: 30
+            failureThreshold: 3
+          # REM-FIX CRITICAL (post-close holistic recheck, finding 2): this container previously
+          # had ONLY a livenessProbe -- Kubernetes computes pod-level Ready by ANDing across
+          # containers that HAVE a readinessProbe, so a container with none is treated as
+          # always-ready, and a crash-looping orchestrator never affected pod readiness. Mirrors
+          # the liveness probe's own heartbeat-freshness check (same file, same threshold).
+          readinessProbe:
+            exec:
+              command: ['sh', '-c', 'find /tmp/orbital-heartbeat -mmin -180 | grep -q .']
+            initialDelaySeconds: 90
+            periodSeconds: 30
+            failureThreshold: 3
+        - name: server
+          image: "orbital-orchestrator-server:0.1.0"
+          imagePullPolicy: IfNotPresent
+          command: ["node", "packages/server/dist/main.js"]
+          env:
+            - { name: PORT, value: "3000" }
+            # Namespace the read-only cluster reader (resources view, verdict re-check) may read.
+            - { name: ORBITAL_WATCH_NAMESPACE, value: "orbital" }
+            - { name: ORBITAL_AUDIT_LOG_PATH, value: "/data/evidence.jsonl" }
+            - { name: ORBITAL_UI_DIST_PATH, value: "/repo/packages/ui/dist" }
+            # REM-FIX CRITICAL (post-close holistic recheck, finding 2): server needs the same
+            # scheduling interval the orchestrator uses so HealthController/VerdictStoreService
+            # can compute staleness (>2.5x this interval since the evidence log's last entry)
+            # without guessing at a hardcoded default that might not match the real deployment.
+            - { name: ORBITAL_SCHEDULE_INTERVAL_MS, value: "3.6e+06" }
+            - { name: ORBITAL_REMEDIATION_BASE_URL, value: "http://orbital-remediation-internal:8090" }
+          ports:
+            - { containerPort: 3000 }
+          volumeMounts:
+            - { name: evidence-log, mountPath: /data, readOnly: true }
+          resources:
+            limits:
+              cpu: 500m
+              memory: 512Mi
+            requests:
+              cpu: 100m
+              memory: 128Mi
+          readinessProbe:
+            httpGet: { path: /health, port: 3000 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /health, port: 3000 }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            failureThreshold: 3
+---
+# Source: orbital/templates/remediation-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: remediation-executor
+  namespace: orbital
+  labels:
+    app.kubernetes.io/name: orbital
+    app.kubernetes.io/instance: orbital
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: remediation-executor }
+  template:
+    metadata:
+      labels: { app: remediation-executor }
+    spec:
+      serviceAccountName: orbital-remediation
+      # Mirrors the orchestrator/server Deployment's securityContext (see deployment.yaml) — this
+      # is the highest-privileged workload in the chart (the only one with delete verbs), so it
+      # runs as node:22-alpine's built-in non-root `node` user (uid/gid 1000) at least as hardened
+      # as the existing pods, not less. No shared volume here (unlike the orchestrator's evidence-log
+      # emptyDir), so fsGroup only needs to cover the container's own default filesystem ownership.
+      securityContext:
+        fsGroup: 1000
+      containers:
+        - name: remediation-executor
+          image: "orbital-orchestrator-server:0.1.0"
+          imagePullPolicy: IfNotPresent
+          command: ["node", "packages/orchestrator/dist/remediation/main.js"]
+          env:
+            - { name: ORBITAL_REMEDIATION_PORT, value: "8090" }
+            - { name: ORBITAL_ORCHESTRATOR_INTERNAL_BASE_URL, value: "http://orbital-orchestrator-internal:9091" }
+          ports:
+            - { containerPort: 8090 }
+          resources:
+            limits:
+              cpu: 500m
+              memory: 512Mi
+            requests:
+              cpu: 100m
+              memory: 128Mi
+          # No /health endpoint exists on this process (http-server.ts only routes /apply and
+          # /apply/:approvalId/resolve) — adding one would be new application code, out of scope
+          # for this Helm-only REM-FIX. A TCP socket check on the listen port is the minimal,
+          # no-new-code probe: it fails until createRemediationHttpServer(...).listen() has
+          # actually bound the port, closing the startup/restart window where Endpoints would
+          # otherwise include a not-yet-listening pod.
+          readinessProbe:
+            tcpSocket: { port: 8090 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket: { port: 8090 }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            failureThreshold: 3

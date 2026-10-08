@@ -1,0 +1,40 @@
+# Mirrors ../k8s-apps/orbital/values-ovh.yaml (read-only reference) as of 2026-10-07; keep in sync
+# if that file's models/network shape changes. Sanitized: documentation IP, no secrets, and no
+# `models.byo.provider` key (so it exercises the back-compat default `openai-compatible`).
+# apiKey is "" for both tiers, as in the real values-ovh.yaml. Used by scripts/check-chart-render.sh
+# to diff the render against ovh-shape-baseline.yaml, which was rendered from git HEAD's (pre-SaaS)
+# chart for this exact file; only the two new env lines may differ in the pod spec.
+# Production overrides the image too (values-ovh.yaml); pinned to the baseline's image so the diff
+# stays about the model wiring only.
+# Explicit since the chart default became "all namespaces" (ADR 0011). The baseline was rendered with
+# the then-default (release namespace = orbital), so this keeps check 24 identical.
+namespace:
+  watch: orbital
+image:
+  repository: orbital-orchestrator-server
+  tag: "0.1.0"
+evidenceLog:
+  persistence: { enabled: true }
+models:
+  local:
+    baseUrl: http://litellm.orbital.svc.cluster.local:4000/v1
+    model: "claude-haiku-4-5"
+    apiKey: ""
+    networkPolicy:
+      podSelector: { app: litellm }
+      namespaceSelector: { kubernetes.io/metadata.name: orbital }
+      port: 4000
+  byo:
+    baseUrl: http://litellm.orbital.svc.cluster.local:4000/v1
+    model: "claude-sonnet-5"
+    apiKey: ""
+    fallback: "fail"
+    networkPolicy:
+      podSelector: { app: litellm }
+      namespaceSelector: { kubernetes.io/metadata.name: orbital }
+      port: 4000
+network:
+  kubernetesServiceCIDR: "203.0.113.10/32"
+
+# remediation.enabled: true mirrors the explicit OVH opt-in (ADR 0010 D4)
+remediation: { enabled: true }

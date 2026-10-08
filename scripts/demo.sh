@@ -120,6 +120,7 @@ models:
       namespaceSelector: { kubernetes.io/metadata.name: ${EVAL_NAMESPACE} }
 EOF
 helm --kube-context "${KUBECTX}" upgrade --install orbital charts/orbital -n "${NAMESPACE}" -f /tmp/orbital-demo-values.yaml \
+  --set image.repository=orbital-orchestrator-server --set-string image.tag=0.1.0 \
   || die "helm install failed. Inspect with: kubectl --context ${KUBECTX} describe pods -n ${NAMESPACE}
     If a prior interrupted run left the release stuck in pending-install/pending-upgrade, also try:
       helm status orbital -n ${NAMESPACE}

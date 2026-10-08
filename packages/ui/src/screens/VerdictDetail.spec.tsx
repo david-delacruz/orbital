@@ -50,6 +50,9 @@ describe('VerdictDetail', () => {
   beforeEach(() => {
     MockEventSource.instances = [];
     vi.stubGlobal('EventSource', MockEventSource);
+    // Remediation is opt-in (ADR 0010); the Apply-flow tests below run against an install that
+    // opted in. The disabled cases override this per test.
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({ remediation: { enabled: true } });
   });
 
   afterEach(() => {
@@ -468,6 +471,88 @@ describe('VerdictDetail', () => {
       screen.getByText('Orbital is read-only and does not act on its own. Nothing below is applied until you apply it.'),
     ).toBeInTheDocument();
     expect(screen.queryByLabelText('apply')).toBeNull();
+  });
+
+  test('ADR 0013: a verdict from another cluster shows a Cluster row and never an Apply block, even with remediation on and an action present', async () => {
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({ remediation: { enabled: true } });
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue({ ...withRemediation, cluster: 'thaamiru' });
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} clusters={[{ id: 'thaamiru', displayName: 'Thaamiru box' } as apiClient.ClusterSummary]} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+    const asset = await screen.findByRole('region', { name: 'affected-asset' });
+    expect(within(asset).getByText('cluster')).toBeInTheDocument();
+    expect(within(asset).getByText('Thaamiru box')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'apply' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
+    expect(screen.getByText(/Remediation is only available for the cluster Orbital runs in/)).toBeInTheDocument();
+  });
+
+  test('a local verdict has no Cluster row, and still gets its Apply block when remediation is on', async () => {
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({ remediation: { enabled: true } });
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withRemediation);
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    const asset = await screen.findByRole('region', { name: 'affected-asset' });
+    expect(within(asset).queryByText('cluster')).toBeNull();
+    expect(await screen.findByRole('region', { name: 'apply' })).toBeInTheDocument();
+  });
+
+  const READ_ONLY_INSTALL_NOTE =
+    'Orbital is installed read-only and does not change your cluster. The suggested manifests below are text for you to review and apply yourself.';
+
+  test('remediation disabled: no Apply section or button, the read-only note shows, suggested manifests still render', async () => {
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({ remediation: { enabled: false } });
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue({
+      ...withRemediation,
+      recommendation: {
+        ...withRemediation.recommendation,
+        suggestedManifests: [{ name: 'sa-admin-binding.yaml', content: 'kind: RoleBinding' }],
+      },
+    });
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(READ_ONLY_INSTALL_NOTE)).toBeInTheDocument());
+
+    expect(screen.queryByRole('region', { name: 'apply' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
+    expect(screen.getByText(/SUGGESTED MANIFESTS/)).toBeInTheDocument();
+  });
+
+  const NO_MANIFESTS_NOTE =
+    'Orbital is installed read-only and does not change your cluster. This verdict has no suggested manifests.';
+  const withManifest: Verdict = {
+    ...withRemediation,
+    recommendation: {
+      ...withRemediation.recommendation,
+      suggestedManifests: [{ name: 'sa-admin-binding.yaml', content: 'kind: RoleBinding' }],
+    },
+  };
+
+  test('remediation disabled and no suggested manifests: the note does not point at manifests that are not there', async () => {
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({ remediation: { enabled: false } });
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withRemediation);
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(NO_MANIFESTS_NOTE)).toBeInTheDocument());
+    expect(screen.queryByText(READ_ONLY_INSTALL_NOTE)).toBeNull();
+    expect(screen.queryByText(/SUGGESTED MANIFESTS/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
+  });
+
+  test('fetchMeta omitting remediation is treated as disabled (fail closed)', async () => {
+    vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withManifest);
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(READ_ONLY_INSTALL_NOTE)).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
+  });
+
+  test('fetchMeta rejecting is treated as disabled (fail closed)', async () => {
+    vi.spyOn(apiClient, 'fetchMeta').mockRejectedValue(new Error('meta down'));
+    vi.spyOn(apiClient, 'fetchVerdictById').mockResolvedValue(withManifest);
+    render(<VerdictDetail id="VRD-0142" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/VRD-0142/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(READ_ONLY_INSTALL_NOTE)).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
   });
 
   test('renders the Apply section with the action summary and an Apply button when remediationAction is present', async () => {

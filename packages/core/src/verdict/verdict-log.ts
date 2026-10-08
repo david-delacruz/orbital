@@ -9,7 +9,7 @@ import { VerdictSchema, type Verdict } from './verdict.js';
  * itself is never modified (see docs/plans/2026-09-09-plan-phase-1-...
  * -plan.md, "Plan-vs-Code Gaps").
  */
-const VERDICT_TOOL = 'verdict.append';
+export const VERDICT_TOOL = 'verdict.append';
 const VERDICT_ACTOR = 'orbital-orchestrator';
 const VERDICT_COMPLIANCE_MAPPING: ComplianceControl[] = ['SOC 2'];
 

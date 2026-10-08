@@ -6,6 +6,236 @@
 {{ .Values.namespace.watch | default .Release.Namespace }}
 {{- end -}}
 
+{{/*
+Watch scope (docs/decisions/0011-watch-scope-and-namespace-rbac.md). Every watch.* value is read with
+dig so a values file from an older release still renders.
+
+orbital.watchAnyInput: "true" when any watch.* value is set (so "nothing configured" is "").
+*/}}
+{{- define "orbital.watchAnyInput" -}}
+{{- $w := .Values.watch | default dict -}}
+{{- if or (dig "mode" "" $w) (dig "namespaces" (list) $w) (dig "namespaceSelector" (dict) $w) (dig "exclude" (list) $w) (dig "includeSystemNamespaces" false $w) (dig "includeReleaseNamespace" false $w) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+orbital.watchMode -> legacy | list | selector | all. legacy = namespace.watch set (the pre-0011 render,
+byte for byte); it cannot be combined with watch.*. An explicit watch.mode must agree with the other inputs.
+*/}}
+{{- define "orbital.watchMode" -}}
+{{- $legacy := dig "watch" "" (.Values.namespace | default dict) -}}
+{{- $w := .Values.watch | default dict -}}
+{{- $mode := dig "mode" "" $w -}}
+{{- $nss := dig "namespaces" (list) $w | default (list) -}}
+{{- $sel := dig "namespaceSelector" (dict) $w | default dict -}}
+{{- if $legacy -}}
+{{- if include "orbital.watchAnyInput" . -}}
+{{- fail "namespace.watch (legacy single namespace) cannot be combined with watch.*; use one of them (ADR 0011)." -}}
+{{- end -}}
+legacy
+{{- else if eq $mode "list" -}}
+{{- if not $nss -}}{{- fail "watch.mode=list needs watch.namespaces." -}}{{- end -}}
+{{- if $sel -}}{{- fail "watch.mode=list cannot be combined with watch.namespaceSelector." -}}{{- end -}}
+{{- include "orbital.watchListNoFilters" . -}}
+list
+{{- else if eq $mode "selector" -}}
+{{- if not $sel -}}{{- fail "watch.mode=selector needs watch.namespaceSelector." -}}{{- end -}}
+{{- if $nss -}}{{- fail "watch.mode=selector cannot be combined with watch.namespaces." -}}{{- end -}}
+selector
+{{- else if eq $mode "all" -}}
+{{- if or $nss $sel -}}{{- fail "watch.mode=all cannot be combined with watch.namespaces or watch.namespaceSelector." -}}{{- end -}}
+all
+{{- else if $mode -}}
+{{- fail (printf "watch.mode must be one of all, list or selector (got %q)." $mode) -}}
+{{- else if and $nss $sel -}}
+{{- fail "watch.namespaces and watch.namespaceSelector are mutually exclusive; set only one (or watch.mode)." -}}
+{{- else if $nss -}}
+{{- include "orbital.watchListNoFilters" . -}}
+list
+{{- else if $sel -}}
+selector
+{{- else -}}
+all
+{{- end -}}
+{{- end -}}
+
+{{/* watch.exclude and the include* switches only apply to all and selector; in list mode they would be silently ignored. */}}
+{{- define "orbital.watchListNoFilters" -}}
+{{- $w := .Values.watch | default dict -}}
+{{- if or (dig "exclude" (list) $w) (dig "includeSystemNamespaces" false $w) (dig "includeReleaseNamespace" false $w) -}}
+{{- fail "watch.exclude, watch.includeSystemNamespaces and watch.includeReleaseNamespace only apply to all and selector scopes; with watch.namespaces the listed namespaces are exactly what is watched. Remove them, or drop watch.namespaces." -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "orbital.watchNamespacesCSV" -}}
+{{- dig "namespaces" (list) (.Values.watch | default dict) | default (list) | uniq | sortAlpha | join "," -}}
+{{- end -}}
+
+{{- define "orbital.watchSelectorCSV" -}}
+{{- $sel := dig "namespaceSelector" (dict) (.Values.watch | default dict) | default dict -}}
+{{- $pairs := list -}}
+{{- range $k := (keys $sel | sortAlpha) -}}
+{{- $pairs = append $pairs (printf "%s=%s" $k (index $sel $k)) -}}
+{{- end -}}
+{{- join "," $pairs -}}
+{{- end -}}
+
+{{/*
+Namespaces never watched in all/selector mode: the three system namespaces and the release namespace,
+unless opted in, plus watch.exclude. Sorted and unique.
+*/}}
+{{- define "orbital.watchExcludeCSV" -}}
+{{- $w := .Values.watch | default dict -}}
+{{- $ex := list -}}
+{{- if not (dig "includeSystemNamespaces" false $w) -}}
+{{- $ex = concat $ex (list "kube-system" "kube-public" "kube-node-lease") -}}
+{{- end -}}
+{{- if not (dig "includeReleaseNamespace" false $w) -}}
+{{- $ex = append $ex .Release.Namespace -}}
+{{- end -}}
+{{- $ex = concat $ex (dig "exclude" (list) $w | default (list)) -}}
+{{- $ex | uniq | sortAlpha | join "," -}}
+{{- end -}}
+
+{{/* Scope env for the orchestrator and server containers in every non-legacy mode. Render with nindent. */}}
+{{- define "orbital.watchEnv" -}}
+{{- $mode := include "orbital.watchMode" . -}}
+- { name: ORBITAL_WATCH_MODE, value: {{ $mode | quote }} }
+{{- if eq $mode "list" }}
+- { name: ORBITAL_WATCH_NAMESPACES, value: {{ include "orbital.watchNamespacesCSV" . | quote }} }
+{{- end }}
+{{- if eq $mode "selector" }}
+- { name: ORBITAL_WATCH_SELECTOR, value: {{ include "orbital.watchSelectorCSV" . | quote }} }
+{{- end }}
+{{- if or (eq $mode "all") (eq $mode "selector") }}
+- { name: ORBITAL_WATCH_EXCLUDE, value: {{ include "orbital.watchExcludeCSV" . | quote }} }
+{{- end }}
+{{- end -}}
+
+{{/*
+No silent privilege widening on upgrade (ADR 0011 D3). When nothing is configured the scope is "all", but a
+live release that still has the old default Role orbit-workloads in the release namespace and no scope
+ClusterRoleBinding has been watching only that namespace: make the operator choose. lookup is empty under
+helm template, --dry-run=client and Argo CD, so those never trip it (helm lint only informs; see ADR 0012). Include once from
+clusterrole-scope.yaml.
+*/}}
+{{- define "orbital.watchScopeValidate" -}}
+{{- if and .Release.IsUpgrade (eq (include "orbital.watchMode" .) "all") (not (include "orbital.watchAnyInput" .)) -}}
+{{- $roles := lookup "rbac.authorization.k8s.io/v1" "Role" "" "" -}}
+{{- $scope := lookup "rbac.authorization.k8s.io/v1" "ClusterRoleBinding" "" (printf "%s-orbit-workloads-scope" .Release.Name) -}}
+{{- $old := include "orbital.legacyRoleNamespaces" (dict "roles" $roles "release" .Release.Name) | fromJsonArray -}}
+{{- if and $old (not $scope) -}}
+{{- $ns := first $old -}}
+{{- fail (printf "This release watches only namespace %s (the pre-0011 default or a legacy namespace.watch). The chart default is now every non-system namespace, read through a get/list/watch ClusterRole. Choose explicitly: --set namespace.watch=%s keeps today's scope; --set watch.mode=all widens it (ADR 0011). With --reuse-values, clear a stored namespace.watch with --set-string namespace.watch= (--set namespace.watch=null does not clear it)." $ns $ns) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Namespaces holding this release's namespaced Role orbit-workloads (the legacy single-namespace shape), as a JSON
+array, from the result of `lookup Role "" ""` (any namespace, so a namespace.watch other than the release namespace
+is found too). Pure; call with (dict "roles" $roles "release" "<name>").
+*/}}
+{{- define "orbital.legacyRoleNamespaces" -}}
+{{- $release := .release -}}
+{{- $out := list -}}
+{{- range ((.roles | default dict).items | default list) }}
+{{- if and (eq .metadata.name "orbit-workloads") (eq (dig "metadata" "labels" "app.kubernetes.io/instance" "" .) $release) }}
+{{- $out = append $out .metadata.namespace -}}
+{{- end -}}
+{{- end -}}
+{{- $out | uniq | sortAlpha | toJson -}}
+{{- end -}}
+
+{{/*
+The orbit-workloads read rules, shared by the namespaced Role (legacy, list) and the scope ClusterRole
+(all, selector). Get/list/watch only; no secrets, configmaps or wildcards (ADR 0011 D10). Render with nindent.
+*/}}
+{{- define "orbital.workloadsRules" -}}
+- apiGroups: [""]
+  resources: ["pods", "events"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["pods/log"]
+  verbs: ["get"]
+- apiGroups: ["apps"]
+  resources: ["deployments"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["rolebindings"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["networking.k8s.io"]
+  resources: ["networkpolicies"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["services"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["roles"]
+  verbs: ["get", "list", "watch"]
+{{- end -}}
+
+{{/* Namespaced Role/RoleBinding bodies. Call with (dict "root" $ "ns" "<namespace>"); no trailing newline. */}}
+{{- define "orbital.workloadsRole" -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: orbit-workloads
+  namespace: {{ .ns }}
+  labels: {{- include "orbital.labels" .root | nindent 4 }}
+rules:
+{{- include "orbital.workloadsRules" .root | nindent 2 }}
+{{- end -}}
+
+{{- define "orbital.workloadsRoleBinding" -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: orbit-workloads
+  namespace: {{ .ns }}
+  labels: {{- include "orbital.labels" .root | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: orbit-workloads
+subjects:
+  - kind: ServiceAccount
+    name: orbit-workloads
+    namespace: {{ .root.Release.Namespace }}
+{{- end -}}
+
+{{- define "orbital.remediationRole" -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: orbital-remediation
+  namespace: {{ .ns }}
+  labels: {{- include "orbital.labels" .root | nindent 4 }}
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["get", "delete"]
+    {{- with (dig "rbac" "resourceNames" (list) .root.Values.remediation) }}
+    resourceNames: {{ toJson . }}
+    {{- end }}
+{{- end -}}
+
+{{- define "orbital.remediationRoleBinding" -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: orbital-remediation
+  namespace: {{ .ns }}
+  labels: {{- include "orbital.labels" .root | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: orbital-remediation
+subjects:
+  - kind: ServiceAccount
+    name: orbital-remediation
+    namespace: {{ .root.Release.Namespace }}
+{{- end -}}
+
 {{- define "orbital.labels" -}}
 app.kubernetes.io/name: orbital
 app.kubernetes.io/instance: {{ .Release.Name }}
@@ -24,4 +254,292 @@ busybox find (node:22-alpine) only accepts whole-minute -mmin values.
 {{- define "orbital.heartbeatStaleMinutes" -}}
 {{- $minutes := divf (.Values.orchestrator.scheduleIntervalMs | float64) 60000.0 | mulf 3.0 | ceil | int -}}
 {{- if lt $minutes 1 -}}1{{- else -}}{{ $minutes }}{{- end -}}
+{{- end -}}
+
+{{/*
+Model API-key wiring (models.<tier>, tier = "local" | "byo"). Call with (dict "root" $ "tier" "byo").
+Mirrors server.auth.existingSecret: an operator-owned Secret wins over the chart-managed one.
+*/}}
+{{- define "orbital.modelKeySecretName" -}}
+{{- $m := index .root.Values.models .tier -}}
+{{- if $m.existingSecret -}}{{ $m.existingSecret }}{{- else -}}{{ .root.Release.Name }}-model-keys{{- end -}}
+{{- end -}}
+
+{{- define "orbital.modelKeySecretKey" -}}
+{{- $m := index .root.Values.models .tier -}}
+{{- if $m.existingSecret -}}{{ $m.existingSecretKey | default "api-key" }}{{- else -}}{{ .tier }}-api-key{{- end -}}
+{{- end -}}
+
+{{/*
+Base64 value for a chart-managed key: a supplied apiKey wins; otherwise keep what the live
+Secret already holds (so `helm upgrade` without the key never overwrites it); otherwise "stub".
+lookup returns nothing under `helm template` and client-side --dry-run, so those show "stub".
+lookup's .data values are already base64 — returned as-is, never re-encoded.
+*/}}
+{{- define "orbital.modelKeyB64" -}}
+{{- $m := index .root.Values.models .tier -}}
+{{- $key := printf "%s-api-key" .tier -}}
+{{- if $m.apiKey -}}
+{{- $m.apiKey | b64enc -}}
+{{- else -}}
+{{- $live := lookup "v1" "Secret" .root.Release.Namespace (printf "%s-model-keys" .root.Release.Name) -}}
+{{- if and $live $live.data (hasKey $live.data $key) -}}
+{{- index $live.data $key -}}
+{{- else -}}
+{{- "stub" | b64enc -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+SaaS model provider wiring. byoProvider is the stored enum (default openai-compatible, so values
+files without the key, such as the OVH LiteLLM install, keep their behaviour).
+*/}}
+{{- define "orbital.byoProvider" -}}
+{{ .Values.models.byo.provider | default "openai-compatible" }}
+{{- end -}}
+
+{{/*
+"true" or "". models.byo.networkPolicy.external.mode is a string enum (a string, not a null
+tri-state, because Helm 3.16 drops null values before the --reuse-values merge and so cannot revert
+them on upgrade): on | off | auto (default). auto = on for provider anthropic/openai with no
+baseUrl, off otherwise. dig keeps older values files without the external block rendering. The old
+boolean external.enabled is removed; setting it fails (see orbital.byoExternalValidate).
+*/}}
+{{- define "orbital.byoExternalEgress" -}}
+{{- $mode := dig "external" "mode" "auto" .Values.models.byo.networkPolicy | default "auto" -}}
+{{- if not (has $mode (list "auto" "on" "off")) -}}
+{{- fail (printf "models.byo.networkPolicy.external.mode must be auto, on or off (got %q)." $mode) -}}
+{{- end -}}
+{{- if eq $mode "on" -}}true
+{{- else if eq $mode "auto" -}}
+{{- $provider := include "orbital.byoProvider" . -}}
+{{- if and (or (eq $provider "anthropic") (eq $provider "openai")) (not .Values.models.byo.baseUrl) -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Render-time guards for the external egress rule. Include once from networkpolicy.yaml.
+*/}}
+{{- define "orbital.byoExternalValidate" -}}
+{{- $ext := dig "external" (dict) .Values.models.byo.networkPolicy -}}
+{{- if hasKey $ext "enabled" -}}
+{{- if not (kindIs "invalid" $ext.enabled) -}}
+{{- fail "models.byo.networkPolicy.external.enabled was replaced by models.byo.networkPolicy.external.mode (auto|on|off); enabled=true is mode=on, enabled=false is mode=off, and the old null is mode=auto." -}}
+{{- end -}}
+{{- end -}}
+{{- if include "orbital.byoExternalEgress" . -}}
+{{- if and (not $ext.cidrs) (not $ext.additionalCIDRs) -}}
+{{- fail "models.byo.networkPolicy.external is on but both cidrs and additionalCIDRs are empty: an ipBlock-less rule would allow ALL destinations (private ranges and cloud metadata included). Set external.cidrs (default [0.0.0.0/0], which is rendered with the except list) or external.additionalCIDRs, or set external.mode=off." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+except entries for every 0.0.0.0/0 ipBlock: the configured list plus the API-server CIDR when it is
+IPv4 (an IPv6 except under an IPv4 cidr is rejected by the API server). Render with trim | nindent.
+*/}}
+{{- define "orbital.byoExternalExcept" -}}
+{{- range .Values.models.byo.networkPolicy.external.except }}
+{{- /* an except equal to its parent cidr would make the policy self-contradicting (rejected by the API server) */}}
+{{- if ne . "0.0.0.0/0" }}
+- {{ . }}
+{{- end }}
+{{- end }}
+{{- $api := include "orbital.apiServer" . | fromJson -}}
+{{- range $api.cidrs }}
+{{- if and (contains "." .) (not (contains ":" .)) }}
+- {{ . }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+API-server egress detection (ADR 0012), the pure half: from the objects `kubectl get svc,endpointslice,endpoints
+kubernetes -n default` returns (any may be empty), the ClusterIP(s) and the real endpoint IPs, each as /32 (IPv4) or
+/128 (IPv6), deduplicated and sorted, plus the ports: 443 and 6443 first, then any other endpoint port. Anything that
+is not an IP literal is dropped. The Endpoints object is only read when the EndpointSlice had no endpoints. Returns
+JSON {"cidrs": [...], "ports": [...]}. Call with (dict "svc" $svc "slice" $slice "eps" $eps).
+*/}}
+{{- define "orbital.apiServerFromObjects" -}}
+{{- $ips := list -}}
+{{- $ports := list -}}
+{{- $spec := (.svc | default dict).spec | default dict -}}
+{{- range ($spec.clusterIPs | default list) }}{{- $ips = append $ips (toString .) -}}{{- end -}}
+{{- if and (not $ips) $spec.clusterIP -}}{{- $ips = append $ips (toString $spec.clusterIP) -}}{{- end -}}
+{{- $slice := .slice | default dict -}}
+{{- range ($slice.endpoints | default list) }}
+{{- range (.addresses | default list) }}{{- $ips = append $ips (toString .) -}}{{- end -}}
+{{- end -}}
+{{- range ($slice.ports | default list) }}{{- if .port }}{{- $ports = append $ports (toString (int .port)) -}}{{- end -}}{{- end -}}
+{{- if not $slice.endpoints -}}
+{{- range (((.eps | default dict).subsets) | default list) }}
+{{- range (.addresses | default list) }}{{- $ips = append $ips (toString .ip) -}}{{- end -}}
+{{- range (.ports | default list) }}{{- if .port }}{{- $ports = append $ports (toString (int .port)) -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $cidrs := list -}}
+{{- range ($ips | uniq | sortAlpha) }}
+{{- if regexMatch "^[0-9a-fA-F:.]+$" . }}
+{{- if contains ":" . }}{{- $cidrs = append $cidrs (printf "%s/128" .) -}}{{- else }}{{- $cidrs = append $cidrs (printf "%s/32" .) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $out := list 443 6443 -}}
+{{- range ($ports | uniq | sortAlpha) }}{{- if not (has . (list "443" "6443")) }}{{- $out = append $out (int .) -}}{{- end -}}{{- end -}}
+{{- dict "cidrs" $cidrs "ports" $out | toJson -}}
+{{- end -}}
+
+{{/* The impure half: the same three reads, made with `lookup` at render time. Empty under helm template, lint,
+--dry-run=client and Argo CD. Helm 3.16 returns empty only for NotFound: a forbidden read surfaces as a raw
+"error calling lookup" from helm install/upgrade (the user needs read access to default/kubernetes). */}}
+{{- define "orbital.apiServerDetect" -}}
+{{- $svc := lookup "v1" "Service" "default" "kubernetes" -}}
+{{- $slice := lookup "discovery.k8s.io/v1" "EndpointSlice" "default" "kubernetes" -}}
+{{- $eps := lookup "v1" "Endpoints" "default" "kubernetes" -}}
+{{- include "orbital.apiServerFromObjects" (dict "svc" $svc "slice" $slice "eps" $eps) -}}
+{{- end -}}
+
+{{/*
+Explicit API-server CIDRs are for the control-plane addresses, not for ranges (ADR 0012 D5). The schema already
+enforces the per-family prefix range; this rejects what is valid CIDR syntax but not a control-plane address:
+anything broader than /24 (IPv4) or /64 (IPv6) including 0.0.0.0/0 and ::/0, loopback, link-local and cloud
+metadata (169.254.0.0/16, fe80::/10), and the unspecified address. Call with (dict "name" "<value path>" "cidr" "<cidr>").
+Renders nothing; fails with the fix.
+*/}}
+{{- define "orbital.cidrRisk" -}}
+{{- $parts := splitList "/" .cidr -}}
+{{- $addr := lower (first $parts) -}}
+{{- $len := int (last $parts) -}}
+{{- $v6 := contains ":" $addr -}}
+{{- $why := "" -}}
+{{- if and $v6 (lt $len 64) }}{{ $why = "an IPv6 range broader than /64" }}
+{{- else if and (not $v6) (lt $len 24) }}{{ $why = "an IPv4 range broader than /24 (0.0.0.0/0 and private supernets such as 10.0.0.0/8 included)" }}
+{{- else if or (hasPrefix "169.254." $addr) (hasPrefix "fe80:" $addr) (hasPrefix "::ffff:169.254." $addr) }}{{ $why = "a link-local or cloud-metadata address (169.254.0.0/16, fe80::/10)" }}
+{{- else if or (hasPrefix "127." $addr) (eq $addr "::1") (hasPrefix "::ffff:127." $addr) }}{{ $why = "a loopback address" }}
+{{- else if or (hasPrefix "0." $addr) (eq $addr "::") }}{{ $why = "the unspecified address" }}
+{{- end -}}
+{{- $why -}}
+{{- end -}}
+
+{{- define "orbital.apiServerCIDRGuard" -}}
+{{- $why := include "orbital.cidrRisk" . -}}
+{{- if $why -}}
+{{- fail (printf "%s contains %q, which is %s. The API server rule must list the control-plane /32 (IPv4) or /128 (IPv6) addresses, not a range. List them with: kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes -o jsonpath='{.items[*].endpoints[*].addresses[*]}' (plus the ClusterIP from kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}'). ADR 0012 D5." .name .cidr $why) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Where the NetworkPolicy lets the pods reach the API server (ADR 0012), as JSON
+{"source": "legacy|explicit|auto", "cidrs": [...], "ports": [...]}. Precedence:
+  1. network.kubernetesServiceCIDR (deprecated single value): used verbatim and alone, exactly as before.
+  2. network.apiServer.cidrs: used verbatim.
+  3. Detected from the live default/kubernetes Service and EndpointSlice (the ClusterIP and the endpoint IPs, which
+     is what Calico and k3s kube-router match after DNAT).
+  4. Nothing detectable (helm template, --dry-run=client, Argo CD, or an object that does not exist): fail with the fix.
+     helm template/install/upgrade fail; helm lint prints the message as [INFO] Fail and exits 0.
+Both 1 and 2 set fails. Reads are made with dig so values from older releases render.
+*/}}
+{{- define "orbital.apiServer" -}}
+{{- $net := .Values.network | default dict -}}
+{{- $legacy := ($net.kubernetesServiceCIDR | default "") | toString -}}
+{{- $explicit := dig "apiServer" "cidrs" (list) $net | default (list) -}}
+{{- if and $legacy $explicit -}}
+{{- fail "network.kubernetesServiceCIDR (deprecated) and network.apiServer.cidrs are both set; keep only network.apiServer.cidrs." -}}
+{{- end -}}
+{{- if $legacy -}}
+{{- include "orbital.apiServerCIDRGuard" (dict "name" "network.kubernetesServiceCIDR" "cidr" $legacy) -}}
+{{- dict "source" "legacy" "cidrs" (list $legacy) "ports" (list 443 6443) | toJson -}}
+{{- else if $explicit -}}
+{{- range $explicit }}{{- include "orbital.apiServerCIDRGuard" (dict "name" "network.apiServer.cidrs" "cidr" .) -}}{{- end -}}
+{{- dict "source" "explicit" "cidrs" $explicit "ports" (list 443 6443) | toJson -}}
+{{- else -}}
+{{- $found := include "orbital.apiServerDetect" . | fromJson -}}
+{{- if not $found.cidrs -}}
+{{- fail "Cannot detect the Kubernetes API server address: helm template, helm lint, --dry-run=client and Argo CD cannot read the cluster, and nothing was found for Service default/kubernetes. Set network.apiServer.cidrs to the ClusterIP and the endpoint IPs, each + /32 (IPv6 /128): kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}' ; kubectl get endpointslice kubernetes -n default -o jsonpath='{.endpoints[*].addresses[*]}'. Or run helm install/upgrade against the cluster so they are detected (ADR 0012)." -}}
+{{- end -}}
+{{- dict "source" "auto" "cidrs" $found.cidrs "ports" $found.ports | toJson -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "orbital.apiServerCIDRsCSV" -}}
+{{- (include "orbital.apiServer" . | fromJson).cidrs | join "," -}}
+{{- end -}}
+
+{{- define "orbital.image" -}}
+{{- if .Values.image.digest -}}
+{{ printf "%s@%s" .Values.image.repository .Values.image.digest }}
+{{- else -}}
+{{ printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion | toString) }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Remote clusters (ADR 0013). Renders nothing; fails with the fix. The schema already rejected unknown keys (so no
+token, kubeconfig or skipTLSVerify can be set), https-only servers, 1-5 explicit namespaces and a required cap.
+This adds what a schema cannot express:
+  - name "local" is reserved, names are unique, each watch.namespaces entry is listed once. These mirror
+    packages/core clusters/cluster-config.ts (which rejects the WHOLE file for a violation, dropping every remote
+    cluster silently); scripts/check-chart-render.sh feeds the accepted edge cases to that schema (R-core-parity);
+  - networkPolicy.cidr is ONE host (/32 or /128), never loopback, link-local/metadata or unspecified (the same
+    risk check as network.apiServer.cidrs). A Tailscale address inside 100.64.0.0/10 is a valid /32 here: the SaaS
+    rule's except list keeps 100.64.0.0/10, and this separate rule allows exactly one tailnet host on one port;
+  - `server` must be an IP literal (a DNS name would be matched against a /32 it need not resolve to, and the
+    policy would silently block the connection); that IP is the rule's CIDR and its port is the server's port;
+  - the remote caps sum to less than orchestrator.maxUsdPerDay when that cap is set, so the local cluster keeps a
+    reserve.
+*/}}
+{{- define "orbital.clustersValidate" -}}
+{{- $seen := dict -}}
+{{- $sum := 0.0 -}}
+{{- range $i, $c := .Values.clusters }}
+{{- if eq $c.name "local" }}{{ fail "clusters[].name \"local\" is reserved for the cluster Orbital runs in" }}{{ end }}
+{{- if hasKey $seen $c.name }}{{ fail (printf "duplicate clusters[].name %q" $c.name) }}{{ end }}
+{{- $_ := set $seen $c.name true }}
+{{- if ne (len ($c.watch.namespaces | uniq)) (len $c.watch.namespaces) }}{{ fail (printf "clusters[%s].watch.namespaces has a duplicate entry; packages/core rejects the whole clusters.json for it, which would silently drop every remote cluster. List each namespace once." $c.name) }}{{ end }}
+{{- $cidr := $c.networkPolicy.cidr }}
+{{- if not (or (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}/32$" $cidr) (regexMatch "^[0-9a-fA-F:]+/128$" $cidr)) }}
+{{- fail (printf "clusters[%s].networkPolicy.cidr must be a single host (/32 or /128), got %q" $c.name $cidr) }}
+{{- end }}
+{{- $why := include "orbital.cidrRisk" (dict "cidr" $cidr) }}
+{{- if $why }}{{ fail (printf "clusters[%s].networkPolicy.cidr %q is %s; it must be the remote API server host." $c.name $cidr $why) }}{{ end }}
+{{- $host := regexReplaceAll "^https://(\\[[^\\]]+\\]|[^:/]+)(:[0-9]+)?$" $c.server "${1}" | trimAll "[]" | lower }}
+{{- $port := "443" }}
+{{- if regexMatch ":[0-9]+$" $c.server }}{{ $port = regexFind "[0-9]+$" $c.server }}{{ end }}
+{{- $isIP := or (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}$" $host) (contains ":" $host) }}
+{{- if not $isIP }}
+{{- fail (printf "clusters[%s].server host %q is a DNS name; use the IP literal of the server (a Tailscale 100.x address is fine, add tlsServerName if the certificate names something else). The egress rule can only allow an IP, so a name that does not resolve to networkPolicy.cidr would be blocked silently." $c.name $host) }}
+{{- end }}
+{{- if and $isIP (ne (printf "%s/%s" $host (ternary "128" "32" (contains ":" $host))) (lower $cidr)) }}
+{{- fail (printf "clusters[%s].server host %q does not match networkPolicy.cidr %q; the egress rule would block the connection. Use that host's /32 (/128 for IPv6)." $c.name $host $cidr) }}
+{{- end }}
+{{- $policyPort := toString (int (dig "networkPolicy" "port" 6443 $c)) }}
+{{- if ne $policyPort $port }}
+{{- fail (printf "clusters[%s].networkPolicy.port (%s) must equal the port in server (%s; https defaults to 443). Set both to the API server port." $c.name $policyPort $port) }}
+{{- end }}
+{{- $sum = addf $sum (float64 $c.maxUsdPerDay) }}
+{{- end }}
+{{- $global := float64 (.Values.orchestrator.maxUsdPerDay | default 0) }}
+{{- if and (gt $global 0.0) (ge $sum $global) }}
+{{- fail (printf "the remote clusters' maxUsdPerDay (sum %v) leaves the local cluster no reserve under orchestrator.maxUsdPerDay %v; lower them or raise the global cap" $sum $global) }}
+{{- end }}
+{{- end -}}
+
+{{/* The non-secret clusters.json the orchestrator and the server read (packages/core clusters/cluster-config.ts).
+Exactly the keys that schema accepts; credentials are two files in credentialsDir, never a value. */}}
+{{- define "orbital.clustersJson" -}}
+{{- $list := list -}}
+{{- range .Values.clusters }}
+{{- $d := dict "name" .name "displayName" (.displayName | default .name) "server" .server "credentialsDir" (printf "/etc/orbital-clusters/creds/%s" .name) "watch" (dict "namespaces" .watch.namespaces) "scheduleOffsetMs" (.scheduleOffsetMs | default 0) "maxUsdPerDay" .maxUsdPerDay "probeTimeoutMs" (.probeTimeoutMs | default 5000) "backoffMaxMs" (.backoffMaxMs | default 3600000) }}
+{{- if .tlsServerName }}{{ $_ := set $d "tlsServerName" .tlsServerName }}{{ end }}
+{{- $list = append $list $d }}
+{{- end }}
+{{- dict "version" 1 "clusters" $list | toJson -}}
+{{- end -}}
+
+{{- define "orbital.containerSecurityContext" -}}
+runAsNonRoot: true
+runAsUser: 1000
+runAsGroup: 1000
+allowPrivilegeEscalation: false
+capabilities: { drop: ["ALL"] }
 {{- end -}}

@@ -1,0 +1,5 @@
+# Production-shaped image override (mirrors ../k8s-apps/orbital/values-ovh.yaml image block). No keys.
+image:
+  repository: orbital-orchestrator-server
+  tag: "572f3e090a6a"
+  pullPolicy: IfNotPresent

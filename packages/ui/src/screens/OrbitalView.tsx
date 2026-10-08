@@ -1,10 +1,18 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Verdict, Severity } from '@orbital/core';
-import { fetchVerdicts, fetchMeta, type ClusterMeta } from '../api-client.js';
+import { fetchVerdicts, fetchMeta, fetchScope, fetchHealth, type ApiServerHealth, type ClusterMeta, type ClusterSummary, type WatchScopeInfo } from '../api-client.js';
+import { ClusterSwitcher } from '../components/ClusterSwitcher.js';
+import { ALL_CLUSTERS, filterByCluster } from '../cluster-filter.js';
+import {
+  ALL_NAMESPACES, OPEN_VERDICT_STATUSES, matchesNamespaceFilter, summariseByNamespace,
+} from '../namespace-summary.js';
+import { NamespaceSummary } from '../components/NamespaceSummary.js';
 import { formatRelativeTime } from '../format-relative-time.js';
 import { groupVerdicts, type VerdictGroup } from '../verdict-groups.js';
 import { VerifyBlock } from '../components/VerifyBlock.js';
 import { ScanButton } from '../components/ScanButton.js';
+import { SetupStatusPanel } from '../components/SetupStatusPanel.js';
+import type { SetupStatus } from '../setup-status.js';
 import { SideNav, NavTabs, type View } from '../components/SideNav.js';
 import './orbital-view.css';
 
@@ -32,6 +40,8 @@ interface OrchestratorHealth {
     cause: string | null;
     lastFindingAt: string | null;
   };
+  /** What Orbital is doing right now; absent from an older server (the rail then says it is checking). */
+  setup?: SetupStatus | null;
 }
 
 /** This session's resolved scope decision: Workloads, Network, Identity, and Posture are the
@@ -54,9 +64,21 @@ const FLOW_TARGETS: Record<(typeof LIVE_ORBIT_NAMES)[number], { x: number; y: nu
   Posture: { x: 608, y: 505, glowX: 424, glowY: 374 },
 };
 
-/** "current findings" for this panel means unresolved verdicts only -- Resolved/Dismissed/
- *  Inconclusive verdicts are real data but not an open finding requiring attention here. */
-const OPEN_VERDICT_STATUSES = new Set(['Open', 'Investigating']);
+/** States that need no banner above the verdict list: all-clear and in-progress states, and the spend
+ *  cap (which has its own banner). Every other state is shown whenever verdicts exist, because the
+ *  empty-rail panel is not rendered then. */
+/** One fixed, accurate headline per failing API-server check state; the server's fixed hint follows it. */
+const API_ALERT_HEADLINE: Record<'unreachable' | 'unauthorized' | 'tls' | 'error', string> = {
+  unreachable: 'Orbital cannot reach the Kubernetes API server.',
+  unauthorized: "The Kubernetes API server rejected Orbital's credentials.",
+  tls: 'Orbital cannot establish a trusted TLS connection to the Kubernetes API server.',
+  error: 'The Kubernetes API server check failed.',
+};
+
+/** Investigation failure causes (packages/core failure-causes.ts) that the API banner already explains. */
+const API_SERVER_FAILURE_CAUSE = /^the Kubernetes API (server is unreachable|rejected)/;
+
+const NO_BANNER_SETUP_STATES = new Set<string>(['nothing_found', 'healthy', 'waiting_for_first_scan', 'daily_cap_reached']);
 
 /** `orbitStatus.findingSummary` is server-derived from the top open verdict's title
  *  (`deriveOrbitStatus()` in packages/server's verdict-store.service.ts) and is unbounded --
@@ -156,10 +178,11 @@ function SeverityBadge({ severity }: { severity: Severity }) {
  *  dropped when reports were folded by text similarity (the representative's pod would read as if
  *  the whole group were about it) but kept for fingerprinted groups, where every member is about
  *  the same workload by construction. */
-function AssetChips({ group }: { group: VerdictGroup }) {
+function AssetChips({ group, clusterLabel }: { group: VerdictGroup; clusterLabel?: string }) {
   const asset = group.latest.affectedAsset;
   return (
     <span className="verdict-card__chips">
+      {clusterLabel ? <span className="verdict-card__chip verdict-card__chip--cluster mono">{clusterLabel}</span> : null}
       <span className="verdict-card__chip mono">{group.orbit}</span>
       {asset.namespace ? <span className="verdict-card__chip mono">ns/{asset.namespace}</span> : null}
       {asset.pod && (group.count === 1 || group.fingerprinted) ? <span className="verdict-card__chip mono">{asset.pod}</span> : null}
@@ -229,9 +252,16 @@ function ReportList({ group, onSelect }: { group: VerdictGroup; onSelect: (id: s
 export function OrbitalView({
   onSelectVerdict,
   onNavigate,
+  clusters = [],
+  selection = ALL_CLUSTERS,
+  onSelectCluster,
 }: {
   onSelectVerdict: (id: string) => void;
   onNavigate?: (view: View) => void;
+  /** Every cluster the server lists. With one (or none) the screen is exactly the single-cluster one. */
+  clusters?: ClusterSummary[];
+  selection?: string;
+  onSelectCluster?: (selection: string) => void;
 }) {
   const [verdicts, setVerdicts] = useState<Verdict[]>([]);
   const [orbitStatuses, setOrbitStatuses] = useState<Record<string, OrbitStatus>>(INITIAL_ORBIT_STATUSES);
@@ -243,12 +273,25 @@ export function OrbitalView({
   const [meta, setMeta] = useState<ClusterMeta>({});
   const [orbitMapOpen, setOrbitMapOpen] = useState(false);
   const [visibleGroups, setVisibleGroups] = useState(GROUPS_PAGE_SIZE);
+  const [scope, setScope] = useState<WatchScopeInfo | undefined>();
+  const [nsFilter, setNsFilter] = useState(ALL_NAMESPACES);
+  const [apiServer, setApiServer] = useState<ApiServerHealth | undefined>();
 
   useEffect(() => {
     let cancelled = false;
     fetchMeta().then((m) => {
       if (!cancelled) setMeta(m);
     });
+    fetchScope().then((s) => {
+      if (!cancelled) setScope(s);
+    });
+    // In-pod reachability of the Kubernetes API (ADR 0012 D3): once on load, then every 60 s.
+    const loadApiServer = () =>
+      fetchHealth().then((h) => {
+        if (!cancelled) setApiServer(h?.apiServer);
+      });
+    void loadApiServer();
+    const apiTimer = setInterval(() => void loadApiServer(), 60_000);
 
     const loadVerdicts = () =>
       fetchVerdicts()
@@ -304,6 +347,7 @@ export function OrbitalView({
 
     return () => {
       cancelled = true;
+      clearInterval(apiTimer);
       source.close();
     };
     // retryToken is a deliberate re-run trigger: clicking Retry closes the stale SSE
@@ -374,13 +418,34 @@ export function OrbitalView({
     );
   }
 
-  const openVerdicts = verdicts.filter((v) => OPEN_VERDICT_STATUSES.has(v.status));
+  // The namespace filter and summary only exist when the watch scope has several namespaces.
+  const multiNamespace = (scope?.namespaces.length ?? 0) > 1;
+  // The switcher only exists with several clusters; the orbit rings stay aggregated (the server computes them from
+  // the local cluster's records), the verdict list and namespace rows follow the selection.
+  const multiCluster = clusters.length > 1;
+  const clusterNames = new Map(clusters.map((c) => [c.id, c.displayName]));
+  const selectedRemote = multiCluster ? clusters.find((c) => c.id === selection && c.kind === 'remote') : undefined;
+  const shownVerdicts = multiCluster ? filterByCluster(verdicts, selection) : verdicts;
+  const clusterLabelOf = (v: Verdict): string | undefined => (multiCluster ? clusterNames.get(v.cluster ?? 'local') ?? v.cluster ?? 'local' : undefined);
+  const nsRows = multiNamespace ? summariseByNamespace(filterByCluster(verdicts, 'local'), scope!.namespaces) : [];
+  const allOpenCount = shownVerdicts.filter((v) => OPEN_VERDICT_STATUSES.has(v.status)).length;
+  const openVerdicts = shownVerdicts.filter(
+    (v) => OPEN_VERDICT_STATUSES.has(v.status) && (!multiNamespace || matchesNamespaceFilter(v, nsFilter)),
+  );
+  const namespaceControls = multiNamespace ? (
+    <NamespaceSummary rows={nsRows} selected={nsFilter} onSelect={setNsFilter} truncatedTotal={scope?.truncated ? scope.total : undefined} />
+  ) : null;
   const openGroups = groupVerdicts(openVerdicts);
   const hasFinding = Object.values(orbitStatuses).some((s) => s.status === 'has-finding');
 
   const nodeLabel = meta.nodes ? meta.nodes + (meta.nodes === 1 ? ' node' : ' nodes') : undefined;
   const clusterDetails = [meta.flavour, nodeLabel].filter(Boolean).join(' · ');
   const clusterLabel = meta.clusterName || clusterDetails;
+
+  const setupState = orchestratorHealth?.setup?.state;
+  const apiAlert = apiServer && ['unreachable', 'unauthorized', 'tls', 'error'].includes(apiServer.state) ? apiServer : undefined;
+  const investigationsCause = orchestratorHealth?.investigations?.cause;
+  const investigationsBannerRedundant = !!apiAlert && !!investigationsCause && API_SERVER_FAILURE_CAUSE.test(investigationsCause);
 
   const topBar = (
     <div className="ov-topbar">
@@ -389,7 +454,9 @@ export function OrbitalView({
         <span className="ov-topbar__wordmark">ORBITAL</span>
         <span className="ov-topbar__version mono">v1</span>
       </div>
-      {clusterLabel ? (
+      {multiCluster ? (
+        <ClusterSwitcher clusters={clusters} selection={selection} onSelect={(next) => onSelectCluster?.(next)} />
+      ) : clusterLabel ? (
         <div className="ov-topbar__cluster mono" title="v1 watches a single cluster">
           <span className="ov-topbar__cluster-name">{meta.clusterName}</span>
           <span className="ov-topbar__cluster-meta">
@@ -401,7 +468,13 @@ export function OrbitalView({
       {renderStatusIndicator()}
       <NavTabs active="overview" onNavigate={onNavigate} />
       <div className="ov-topbar__spacer" />
-      {loadStatus === 'ready' && <ScanButton label="Scan all" />}
+      {loadStatus === 'ready' && (
+        selectedRemote ? (
+          <ScanButton key={selectedRemote.id} label={`Scan ${selectedRemote.displayName}`} cluster={selectedRemote.id} />
+        ) : (
+          <ScanButton label="Scan all" />
+        )
+      )}
       {loadStatus === 'ready' && (
         <div className="ov-topbar__counters mono">
           <span className="ov-topbar__verdict-count">{openGroups.length}</span>{' '}
@@ -453,6 +526,22 @@ export function OrbitalView({
         <div className="ov-topbar__status ov-topbar__status--error">
           <span className="ov-status-dot ov-status-dot--error blink" />
           Investigations failing · no new findings
+        </div>
+      );
+    }
+    if (orchestratorHealth?.setup?.state === 'daily_cap_reached') {
+      return (
+        <div className="ov-topbar__status ov-topbar__status--stale">
+          <span className="ov-status-dot ov-status-dot--amber" />
+          Paused · spend cap reached until 00:00 UTC
+        </div>
+      );
+    }
+    if (orchestratorHealth?.setup?.state === 'waiting_for_first_scan') {
+      return (
+        <div className="ov-topbar__status ov-topbar__status--stale">
+          <span className="ov-status-dot ov-status-dot--amber blink" />
+          Starting · first scan in progress
         </div>
       );
     }
@@ -567,7 +656,7 @@ export function OrbitalView({
           Live feed degraded — reconnecting…
         </p>
       )}
-      {orchestratorHealth?.investigations?.failing && (
+      {orchestratorHealth?.investigations?.failing && !investigationsBannerRedundant && (
         <p role="alert" className="orbital-view__investigations-failing-banner ov-banner ov-banner--amber">
           <strong>Orbital is not investigating.</strong>{' '}
           {orchestratorHealth.investigations.cause
@@ -576,6 +665,21 @@ export function OrbitalView({
           {orchestratorHealth.investigations.lastFindingAt
             ? `The last real finding was ${formatRelativeTime(orchestratorHealth.investigations.lastFindingAt)}, so the issues below may be out of date.`
             : 'No real finding has been recorded yet.'}
+        </p>
+      )}
+      {openVerdicts.length > 0 && orchestratorHealth?.setup?.state === 'daily_cap_reached' && (
+        <p role="alert" className="orbital-view__spend-cap-banner ov-banner ov-banner--amber">
+          Spend cap reached. Investigations are paused until 00:00 UTC; the findings below may be out of date.
+        </p>
+      )}
+      {apiAlert && (
+        <p role="alert" className="orbital-view__api-server-banner ov-banner ov-banner--amber" data-api-server-state={apiAlert.state}>
+          {API_ALERT_HEADLINE[apiAlert.state as keyof typeof API_ALERT_HEADLINE]} {apiAlert.hint}
+        </p>
+      )}
+      {openVerdicts.length > 0 && setupState && !NO_BANNER_SETUP_STATES.has(setupState) && !(apiAlert && setupState === 'kube_api_unreachable') && orchestratorHealth?.setup && (
+        <p role="alert" className="orbital-view__setup-banner ov-banner ov-banner--amber" data-setup-state={setupState}>
+          <strong>{orchestratorHealth.setup.headline}.</strong> The findings below may be out of date.
         </p>
       )}
       {orchestratorHealth?.degraded && (
@@ -753,14 +857,12 @@ export function OrbitalView({
                 <span className="ov-rail__title">VERDICTS</span>
                 <span className="ov-pill ov-pill--green mono">0 open</span>
               </div>
-              <div className="ov-empty-state rise">
-                <svg className="drift" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#5ee3a1" strokeWidth="1.3">
-                  <path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" />
-                  <path d="M9 12l2 2 4-4" />
-                </svg>
-                <div className="ov-empty-state__headline">Nothing needs your attention</div>
-                <div className="verdicts-panel__header ov-empty-state__body">no open findings</div>
-              </div>
+              {namespaceControls}
+              {allOpenCount > 0 && nsFilter !== ALL_NAMESPACES ? (
+                <p className="ov-rail__no-filter-matches">No open findings in namespace {nsFilter}.</p>
+              ) : (
+                <SetupStatusPanel status={orchestratorHealth?.setup ?? null} />
+              )}
             </div>
           ) : (
             <div className="verdicts-panel">
@@ -772,6 +874,7 @@ export function OrbitalView({
                   </span>
                 ))}
               </div>
+              {namespaceControls}
               <div className="ov-rail__filters" role="group" aria-label="Filter verdicts by severity">
                 {filterOptions.map(({ key, label }) => (
                   <button
@@ -801,7 +904,7 @@ export function OrbitalView({
                       <div className="verdict-card__subtitle">{expandedVerdict.title}</div>
                     ) : null}
                     <div className="verdict-card__source-row">
-                      <AssetChips group={expandedGroup} />
+                      <AssetChips group={expandedGroup} clusterLabel={clusterLabelOf(expandedGroup.latest)} />
                       <CopyIdButton id={expandedVerdict.id} />
                     </div>
                     <ReportList group={expandedGroup} onSelect={onSelectVerdict} />
@@ -875,7 +978,7 @@ export function OrbitalView({
                       </span>
                       <span className="verdict-card__title">{group.headline}</span>
                       {group.hasFamily ? <span className="verdict-card__subtitle">{group.latest.title}</span> : null}
-                      <AssetChips group={group} />
+                      <AssetChips group={group} clusterLabel={clusterLabelOf(group.latest)} />
                     </button>
                     <ReportList group={group} onSelect={onSelectVerdict} />
                   </div>

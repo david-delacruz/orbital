@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
-import { VerdictSchema } from '@orbital/core';
+import { LOCAL_CLUSTER_ID, VerdictSchema } from '@orbital/core';
 import type { ApprovalBroker, AuditAppender } from '@orbital/core';
 import type { RbacAuthorizationV1Api } from '@kubernetes/client-node';
 import { handleApplyRequest } from './approval-flow.js';
@@ -70,6 +70,12 @@ export function createRemediationHttpServer(deps: HttpServerDeps): Server {
         const parsed = VerdictSchema.safeParse(body.verdict);
         if (!parsed.success) {
           sendJson(res, 400, { error: 'invalid_verdict', issues: parsed.error.issues });
+          return;
+        }
+        // Remediation acts on the cluster Orbital runs in only (ADR 0013 D14). A remote verdict never carries an
+        // action; refuse one that does, and say why, before anything else.
+        if (parsed.data.cluster !== undefined && parsed.data.cluster !== LOCAL_CLUSTER_ID) {
+          sendJson(res, 400, { error: 'remote_cluster_verdict' });
           return;
         }
         if (!parsed.data.remediationAction) {

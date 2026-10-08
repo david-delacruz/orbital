@@ -1,28 +1,13 @@
 import { fileURLToPath } from 'node:url';
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
-import { createOpenAI } from '@ai-craft/agent-llm';
-import { DailyBudget, InputGate, JsonlAuditStore, createRunObserver, type AuditAppender } from '@orbital/core';
 import {
-  createKubeClients, createTriageClient, createWorkloadsTrustedRegistry,
-  createListPodsTool, createListDeploymentsTool, createListEventsTool,
-  createReadPodLogsTool, createListRoleBindingsTool, createListClusterRoleBindingsTool,
-} from '@orbital/orbit-workloads';
-import {
-  createKubeClients as createNetworkKubeClients, createNetworkTrustedRegistry,
-  createListNetworkPoliciesTool, createListServicesTool, runNetworkInvestigation,
-} from '@orbital/orbit-network';
-import {
-  createKubeClients as createIdentityKubeClients, createIdentityTrustedRegistry,
-  createListPodsTool as createIdentityListPodsTool, createListRoleBindingsTool as createIdentityListRoleBindingsTool,
-  createListClusterRoleBindingsTool as createIdentityListClusterRoleBindingsTool,
-  createListRolesTool, createListClusterRolesTool, runIdentityInvestigation,
-} from '@orbital/orbit-identity';
-import {
-  createKubeClients as createPostureKubeClients, createPostureTrustedRegistry,
-  createListPodsTool as createPostureListPodsTool, createListRoleBindingsTool as createPostureListRoleBindingsTool,
-  createListRolesTool as createPostureListRolesTool, createListClusterRolesTool as createPostureListClusterRolesTool,
-  createListNetworkPoliciesTool as createPostureListNetworkPoliciesTool, runPostureInvestigation,
-} from '@orbital/orbit-posture';
+  ClusterIdSchema, DailyBudget, InputGate, JsonlAuditStore, createRunObserver, effectiveMaxUsdPerRun, formatScope, isMultiNamespace,
+  parseWatchScopeEnv, resolveNamespaces, type AuditAppender, type ClusterHealth, type LiveNamespace,
+} from '@orbital/core';
+import { createKubeClients } from '@orbital/orbit-workloads';
+import { runNetworkInvestigation } from '@orbital/orbit-network';
+import { runIdentityInvestigation } from '@orbital/orbit-identity';
+import { runPostureInvestigation } from '@orbital/orbit-posture';
 // Imported directly from their source modules (not via './index.js') so unit tests can
 // vi.spyOn(runModule, 'triggerRun') / vi.spyOn(schedulerModule, 'startScheduler') and have the
 // spy actually observed by the code below -- re-export bindings through a barrel file are not
@@ -30,78 +15,77 @@ import {
 import { triggerRun, type RunConfig } from './run.js';
 import { ScanService } from './scan.js';
 import { startScheduler, type SchedulerHandle } from './scheduler.js';
-import {
-  loadPolicyArtifact, loadNetworkPolicyArtifact, loadIdentityPolicyArtifact, loadPosturePolicyArtifact,
-  optionalNumericEnv,
-} from './load-config.js';
+import { optionalNumericEnv } from './load-config.js';
 import { touchHeartbeat, DEFAULT_HEARTBEAT_PATH } from './heartbeat.js';
 import { NETWORK_ORBIT, IDENTITY_ORBIT, POSTURE_ORBIT } from './orbit-registry.js';
+import { readModelConfig, describeModelConfig } from './model-config.js';
+import { buildModelClients } from './model-clients.js';
+import { registerModelPricing } from './model-pricing.js';
+import { createNamespaceLister } from './scope/namespace-lister.js';
+import { RotationStore } from './scope/rotation-store.js';
+import { createApiServerCheck, createKubeProbe } from './kube-probe.js';
+import { envNumber } from './env-number.js';
+import { buildIdentityRegistry, buildNetworkRegistry, buildPostureRegistry, buildWorkloadsRegistry } from './orbit-registries.js';
+import { loadRemoteClusters } from './clusters/load-clusters.js';
+import { assembleRemoteCluster, type RemoteLoopEntry } from './clusters/remote-loops.js';
+import type { ClusterGate } from './clusters/cluster-gate.js';
+import type { ApiServerStatus } from '@orbital/core';
 
 const DAY_MS = 1000 * 60 * 60 * 24;
 const HOUR_MS = 1000 * 60 * 60;
 
-function requiredEnv(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`missing required env var: ${name}`);
-  return value;
+const ORBIT_COUNT = 4;
+
+/** Runs the shared API-server check once and logs ONE actionable ERROR line when the API cannot be used
+ *  (ADR 0012 D3). The line starts `Kubernetes API server <state>:` and carries only the fixed hint, never a
+ *  raw error. A failing check is advisory and never throws. */
+export async function reportApiServerAtStartup(check: () => Promise<ApiServerStatus>): Promise<void> {
+  try {
+    const status = await check();
+    if (status.state === 'ok' || status.state === 'not-in-cluster' || status.state === 'pending') return;
+    console.error(`[orchestrator] ERROR: Kubernetes API server ${status.state}: ${status.hint ?? ''}`);
+  } catch {
+    // advisory only
+  }
 }
 
-function buildWorkloadsRegistry() {
-  const { core, apps, rbac } = createKubeClients();
-  const policy = loadPolicyArtifact(process.env.ORBITAL_POLICY_PATH);
-  return createWorkloadsTrustedRegistry(
-    [
-      createListPodsTool(core), createListDeploymentsTool(apps), createListEventsTool(core),
-      createReadPodLogsTool(core), createListRoleBindingsTool(rbac), createListClusterRoleBindingsTool(rbac),
-    ],
-    policy,
-  );
+export interface ScopeRunFieldsDeps {
+  createLister(selector?: string): () => Promise<LiveNamespace[]>;
+  createRotation(statePath: string): NonNullable<RunConfig['scope']>['rotation'];
 }
 
-/** Phase 3 (network orbit): mirrors buildWorkloadsRegistry() above for the network orbit's own
- *  kube clients/tools/policy. `ORBITAL_NETWORK_POLICY_PATH` falls back to
- *  @orbital/orbit-network's NETWORK_POLICY when unset, mirroring ORBITAL_POLICY_PATH's existing
- *  fallback-to-WORKLOADS_POLICY behavior exactly (see loadNetworkPolicyArtifact()). */
-function buildNetworkRegistry() {
-  const { networking, core } = createNetworkKubeClients();
-  const policy = loadNetworkPolicyArtifact(process.env.ORBITAL_NETWORK_POLICY_PATH);
-  return createNetworkTrustedRegistry(
-    [createListNetworkPoliciesTool(networking), createListServicesTool(core)],
-    policy,
-  );
-}
-
-/** Phase 3 (identity orbit): mirrors buildNetworkRegistry() above for the identity orbit's own
- *  kube clients/tools/policy. `ORBITAL_IDENTITY_POLICY_PATH` falls back to
- *  @orbital/orbit-identity's IDENTITY_POLICY when unset, mirroring ORBITAL_NETWORK_POLICY_PATH's
- *  existing fallback-to-NETWORK_POLICY behavior exactly (see loadIdentityPolicyArtifact()). */
-function buildIdentityRegistry() {
-  const { core, rbac } = createIdentityKubeClients();
-  const policy = loadIdentityPolicyArtifact(process.env.ORBITAL_IDENTITY_POLICY_PATH);
-  return createIdentityTrustedRegistry(
-    [
-      createIdentityListPodsTool(core), createIdentityListRoleBindingsTool(rbac),
-      createIdentityListClusterRoleBindingsTool(rbac), createListRolesTool(rbac), createListClusterRolesTool(rbac),
-    ],
-    policy,
-  );
-}
-
-/** Phase 3 (posture orbit): mirrors buildIdentityRegistry() above for the posture orbit's own
- *  kube clients/tools/policy. `ORBITAL_POSTURE_POLICY_PATH` falls back to
- *  @orbital/orbit-posture's POSTURE_POLICY when unset, mirroring ORBITAL_IDENTITY_POLICY_PATH's
- *  existing fallback-to-IDENTITY_POLICY behavior exactly (see loadPosturePolicyArtifact()). */
-function buildPostureRegistry() {
-  const { core, rbac, networking } = createPostureKubeClients();
-  const policy = loadPosturePolicyArtifact(process.env.ORBITAL_POSTURE_POLICY_PATH);
-  return createPostureTrustedRegistry(
-    [
-      createPostureListPodsTool(core), createPostureListRoleBindingsTool(rbac),
-      createPostureListRolesTool(rbac), createPostureListClusterRolesTool(rbac),
-      createPostureListNetworkPoliciesTool(networking),
-    ],
-    policy,
-  );
+/** The scope-dependent RunConfig fields (ADR 0011): which namespaces to visit and the per-run cap.
+ *  Legacy env (ORBITAL_WATCH_NAMESPACE only) yields no `scope` and today's cap, so the single-namespace
+ *  path is untouched. A multi-namespace scope clamps the per-run cap to its share of the daily cap. */
+export function buildScopeRunFields(
+  env: Record<string, string | undefined>,
+  deps: ScopeRunFieldsDeps,
+): { namespace: string; scope?: NonNullable<RunConfig['scope']>; maxUsdPerRun: number | undefined; description: string } {
+  const watch = parseWatchScopeEnv(env);
+  const configuredRunCap = envNumber(env, 'ORBITAL_MAX_USD_PER_RUN');
+  const description = formatScope(watch);
+  if (!isMultiNamespace(watch)) {
+    return { namespace: watch.namespaces[0]!, maxUsdPerRun: configuredRunCap, description };
+  }
+  const lister = deps.createLister(watch.mode === 'selector' ? watch.selector : undefined);
+  const rotation = deps.createRotation(env.ORBITAL_SCOPE_ROTATION_STATE_PATH || '/data/scope-rotation.json');
+  const scope: NonNullable<RunConfig['scope']> = {
+    mode: watch.mode as 'all' | 'list' | 'selector',
+    resolve: async () => resolveNamespaces(watch, watch.mode === 'list' ? undefined : await lister()),
+    rotation,
+    maxNamespacesPerRun: envNumber(env, 'ORBITAL_MAX_NAMESPACES_PER_RUN') ?? 10,
+    // Wall-clock budget per orbit run: 80% of the schedule interval (at least 60 s) unless set; 0 = unlimited.
+    maxRunMs: (envNumber(env, 'ORBITAL_MAX_RUN_SECONDS') ?? Math.max(60, 0.8 * ((envNumber(env, 'ORBITAL_SCHEDULE_INTERVAL_MS') ?? 60_000) / 1000))) * 1000,
+  };
+  const maxUsdPerRun = effectiveMaxUsdPerRun({
+    maxUsdPerRun: configuredRunCap,
+    maxUsdPerDay: envNumber(env, 'ORBITAL_MAX_USD_PER_DAY'),
+    dailyCapMinTicks: envNumber(env, 'ORBITAL_DAILY_CAP_MIN_TICKS') ?? 4,
+    orbitCount: ORBIT_COUNT,
+    multi: true,
+  });
+  // `namespace` is unused when `scope` is set (the run visits resolved namespaces); a placeholder keeps the type.
+  return { namespace: '*', scope, maxUsdPerRun, description };
 }
 
 function readJsonBody(req: IncomingMessage): Promise<unknown> {
@@ -126,9 +110,9 @@ function sendInternalListenerJson(res: ServerResponse, status: number, body: unk
   res.end(JSON.stringify(body));
 }
 
-const SCAN_REFUSAL_STATUS = { busy: 409, cooldown: 429, 'daily-cap': 429, 'unknown-orbit': 400 } as const;
+const SCAN_REFUSAL_STATUS = { busy: 409, cooldown: 429, 'daily-cap': 429, 'unknown-orbit': 400, 'unknown-cluster': 400 } as const;
 
-/** GET /internal/scan -> status; POST /internal/scan {orbits?: string[]} -> start a scan. Called by
+/** GET /internal/scan -> status; POST /internal/scan {orbits?: string[], cluster?: string} -> start a scan. Called by
  *  the server container over localhost (same pod). Validates the body shape here; the scan
  *  service owns every policy decision (busy, cooldown, daily cap, unknown orbit). */
 async function handleScanRoute(
@@ -145,8 +129,9 @@ async function handleScanRoute(
     return;
   }
   let orbits: string[] | undefined;
+  let cluster: string | undefined;
   try {
-    const body = (await readJsonBody(req)) as { orbits?: unknown };
+    const body = (await readJsonBody(req)) as { orbits?: unknown; cluster?: unknown };
     if (body.orbits !== undefined) {
       const ok = Array.isArray(body.orbits) && body.orbits.length <= 8 && body.orbits.every((o) => typeof o === 'string' && o.length <= 32);
       if (!ok) {
@@ -155,11 +140,20 @@ async function handleScanRoute(
       }
       orbits = body.orbits as string[];
     }
+    if (body.cluster !== undefined) {
+      // A cluster id is operator-configured DNS-1123; anything else never reaches the scan service.
+      const parsed = ClusterIdSchema.safeParse(body.cluster);
+      if (!parsed.success) {
+        sendInternalListenerJson(res, 400, { error: 'invalid_cluster' });
+        return;
+      }
+      cluster = parsed.data;
+    }
   } catch {
     sendInternalListenerJson(res, 400, { error: 'bad_request' });
     return;
   }
-  const result = scan.request(orbits);
+  const result = cluster === undefined ? scan.request(orbits) : scan.request(orbits, cluster);
   if (result.accepted) sendInternalListenerJson(res, 202, result);
   else sendInternalListenerJson(res, SCAN_REFUSAL_STATUS[result.reason], result);
 }
@@ -177,13 +171,25 @@ async function handleScanRoute(
 export function createInternalAuditListener(
   store: AuditAppender,
   scan?: Pick<ScanService, 'status' | 'request'>,
+  opts: { acceptAuditEvents?: boolean; clusters?: () => ClusterHealth[] } = {},
 ): Server {
   return createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    // GET /internal/clusters: the health of every REMOTE cluster (the server adds the local one). Only exists
+    // when the caller supplies a source, so a single-cluster install answers 404 exactly as before.
+    if (opts.clusters && req.url === '/internal/clusters') {
+      if (req.method !== 'GET') {
+        sendInternalListenerJson(res, 405, { error: 'method_not_allowed' });
+        return;
+      }
+      sendInternalListenerJson(res, 200, opts.clusters());
+      return;
+    }
     if (scan && req.url === '/internal/scan') {
       await handleScanRoute(scan, req, res);
       return;
     }
-    if (req.method !== 'POST' || req.url !== '/internal/audit-events') {
+    // With remediation disabled (chart remediation.enabled=false) nothing legitimate posts here.
+    if (opts.acceptAuditEvents === false || req.method !== 'POST' || req.url !== '/internal/audit-events') {
       sendInternalListenerJson(res, 404, { error: 'not_found' });
       return;
     }
@@ -203,36 +209,34 @@ export function createInternalAuditListener(
 }
 
 async function main(): Promise<void> {
-  const namespace = requiredEnv('ORBITAL_WATCH_NAMESPACE');
-  const localBaseUrl = requiredEnv('ORBITAL_MODEL_LOCAL_BASE_URL');
-  const byoBaseUrl = requiredEnv('ORBITAL_MODEL_BYO_BASE_URL');
-
-  const triageClient = createTriageClient({
-    local: createOpenAI({
-      apiKey: process.env.ORBITAL_MODEL_LOCAL_API_KEY ?? '', baseUrl: localBaseUrl,
-      model: process.env.ORBITAL_MODEL_LOCAL_MODEL ?? 'local-triage', tier: 'routine',
-    }),
-    emergencyFallback: createOpenAI({
-      apiKey: process.env.ORBITAL_MODEL_BYO_API_KEY ?? '', baseUrl: byoBaseUrl,
-      model: process.env.ORBITAL_MODEL_BYO_MODEL ?? 'byo-verdict', tier: 'routine',
-    }),
-    fallback: (process.env.ORBITAL_MODEL_FALLBACK as 'byo' | 'fail' | undefined) ?? 'fail',
-  });
-  const verdictClient = createOpenAI({
-    apiKey: process.env.ORBITAL_MODEL_BYO_API_KEY ?? '', baseUrl: byoBaseUrl,
-    model: process.env.ORBITAL_MODEL_BYO_MODEL ?? 'byo-verdict', tier: 'routine',
-  });
+  const modelConfig = readModelConfig(process.env);
+  registerModelPricing(modelConfig.byo.pricing ? { model: modelConfig.byo.model, ...modelConfig.byo.pricing } : undefined);
+  const { triageClient, verdictClient, notes } = buildModelClients(modelConfig);
+  console.log(`[orchestrator] ${describeModelConfig(modelConfig)}`);
+  for (const n of notes) console.warn(`[orchestrator] ${n}`);
+  if (modelConfig.byo.keyState !== 'set' && modelConfig.byo.provider !== 'openai-compatible') {
+    console.error(
+      '[orchestrator] ERROR: models.byo has no API key (set models.byo.existingSecret or models.byo.apiKey); ' +
+      'investigations will record "no model API key is configured" until it is set',
+    );
+  }
 
   const store = new JsonlAuditStore(process.env.ORBITAL_AUDIT_LOG_PATH ?? '/data/evidence.jsonl');
   const internalAuditPort = optionalNumericEnv('ORBITAL_INTERNAL_AUDIT_PORT', 9091);
   // The scan service needs the per-orbit run configs, which are built further down; the listener
   // starts first, so it talks to the service through this holder until it exists.
   const scanHolder: { service?: ScanService } = {};
+  // Filled once the remote clusters are assembled below; until then (and for a single-cluster install) it is empty.
+  const clusterGates: ClusterGate[] = [];
   const internalAuditListener = createInternalAuditListener(store, {
     status: () => scanHolder.service?.status() ?? { running: false, orbits: [], startedAt: null, finishedAt: null },
-    request: (orbits) =>
-      scanHolder.service?.request(orbits) ??
+    request: (orbits, cluster) =>
+      scanHolder.service?.request(orbits, cluster) ??
       { accepted: false as const, reason: 'busy' as const, message: 'Orbital is still starting up.' },
+  }, {
+    acceptAuditEvents: process.env.ORBITAL_REMEDIATION_ENABLED === 'true',
+    // Only a process that was given remote clusters exposes the route; a plain install answers 404 as before.
+    ...(process.env.ORBITAL_CLUSTERS_PATH ? { clusters: () => clusterGates.map((g) => g.health()) } : {}),
   });
   internalAuditListener.listen(internalAuditPort, () => {
     console.log(`[orchestrator] internal audit-append listener on port ${internalAuditPort}`);
@@ -266,9 +270,17 @@ async function main(): Promise<void> {
     `daily cap ${maxUsdPerDay ? `$${maxUsdPerDay}` : 'none'}`,
   );
 
+  const scopeFields = buildScopeRunFields(process.env, {
+    createLister: (selector) => createNamespaceLister(createKubeClients().core, selector),
+    createRotation: (statePath) => new RotationStore({ statePath }),
+  });
   const sharedRunConfigFields = {
-    namespace, triageClient, verdictClient, store, runObserver, inputGate, dailyBudget,
-    maxUsdPerRun: optionalNumericEnv('ORBITAL_MAX_USD_PER_RUN'),
+    namespace: scopeFields.namespace, scope: scopeFields.scope,
+    triageClient, verdictClient, store, runObserver, inputGate, dailyBudget,
+    // One fixed-vocabulary status record per orbit run, and a read-only GET /version reachability check.
+    recordTickSummary: true, kubeProbe: createKubeProbe(),
+    heartbeat: () => touchHeartbeat(process.env.ORBITAL_HEARTBEAT_PATH ?? DEFAULT_HEARTBEAT_PATH),
+    maxUsdPerRun: scopeFields.maxUsdPerRun,
     slack: slackWebhookUrl ? { webhookUrl: slackWebhookUrl, uiBaseUrl: process.env.ORBITAL_UI_BASE_URL } : undefined,
     webhook: webhookUrl ? { url: webhookUrl } : undefined,
   };
@@ -289,15 +301,35 @@ async function main(): Promise<void> {
     orbit: { ...POSTURE_ORBIT, runInvestigation: runPostureInvestigation },
   };
 
+  // Remote clusters (ADR 0013). Unset ORBITAL_CLUSTERS_PATH, an empty list or a bad file: none, local-only.
+  const { clusters: remoteClusters, error: clustersError } = loadRemoteClusters(process.env);
+  if (clustersError) console.error(`[orchestrator] ERROR remote clusters disabled: ${clustersError}`);
+  const staggerMs = optionalNumericEnv('ORBITAL_ORBIT_STAGGER_MS', 30_000);
+  const remoteEntries: RemoteLoopEntry[] = [];
+  for (const cfg of remoteClusters) {
+    const assembled = assembleRemoteCluster(cfg, {
+      env: process.env, store, dailyBudget, staggerMs, shared: sharedRunConfigFields,
+      createRotation: (statePath) => new RotationStore({ statePath }),
+    });
+    clusterGates.push(assembled.gate);
+    remoteEntries.push(...assembled.entries);
+    console.log(
+      `[orchestrator] remote cluster ${cfg.name}: ${cfg.namespaces.length} namespace(s), daily cap $${cfg.maxUsdPerDay}, ` +
+      `first loops after ${cfg.scheduleOffsetMs} ms`,
+    );
+  }
+
   scanHolder.service = new ScanService({
     targets: [
       { orbit: 'workloads', config: workloadsRunConfig },
       { orbit: 'network', config: networkRunConfig },
       { orbit: 'identity', config: identityRunConfig },
       { orbit: 'posture', config: postureRunConfig },
+      ...remoteEntries.map((e) => ({ orbit: e.orbit, cluster: e.cluster, config: e.config })),
     ],
     inputGate,
     dailyBudget,
+    dailyCapUsd: maxUsdPerDay,
     cooldownMs: optionalNumericEnv('ORBITAL_SCAN_COOLDOWN_MS', 60_000),
   });
 
@@ -320,11 +352,14 @@ async function main(): Promise<void> {
   // the real, combined exposure visible to whoever configures ORBITAL_MAX_USD_PER_RUN.
   if (sharedRunConfigFields.maxUsdPerRun !== undefined) {
     console.log(
-      `[orchestrator] cost cap: ${sharedRunConfigFields.maxUsdPerRun} USD per orbit per run, ` +
-      `${4 * sharedRunConfigFields.maxUsdPerRun} USD worst-case combined across 4 active orbits`,
+      `[orchestrator] cost cap: ${sharedRunConfigFields.maxUsdPerRun} USD per orbit per run` +
+      `${scopeFields.scope ? ' (effective: min of ORBITAL_MAX_USD_PER_RUN and the per-tick share of the daily cap)' : ''}, ` +
+      `${4 * sharedRunConfigFields.maxUsdPerRun} USD worst-case combined across 4 active orbits` +
+      (remoteEntries.length > 0 ? ` (local cluster; ${remoteEntries.length} remote orbit loops are capped by their cluster's daily cap)` : ''),
     );
   }
-  console.log(`[orchestrator] starting scheduler: namespace=${namespace} intervalMs=${intervalMs} retentionMaxAgeDays=${retentionMaxAgeDays || 'disabled'}`);
+  void reportApiServerAtStartup(createApiServerCheck());
+  console.log(`[orchestrator] starting scheduler: scope=${scopeFields.description} intervalMs=${intervalMs} retentionMaxAgeDays=${retentionMaxAgeDays || 'disabled'}`);
   // Four independent orbits, fanned out as four independent runInitialAndSchedule() loops in
   // this one process/pod (Durable Decision: OPEN-1 Option C -- same pod/process, same
   // ServiceAccount, extended Role; no new Deployment). All loops share the same
@@ -348,22 +383,26 @@ async function main(): Promise<void> {
   // LiteLLM runs with a tight memory limit and four orbits' first runs at once is its peak load
   // (it was OOM-killed within seconds of each start). Their scheduler loops start after their own
   // first run, so this offset also spreads the later ticks.
-  const staggerMs = optionalNumericEnv('ORBITAL_ORBIT_STAGGER_MS', 30_000);
   console.log('[orchestrator] starting workloads orbit initial run + scheduler loop');
   console.log('[orchestrator] starting network orbit initial run + scheduler loop');
   console.log('[orchestrator] starting identity orbit initial run + scheduler loop');
   console.log('[orchestrator] starting posture orbit initial run + scheduler loop');
-  const { workloadsHandle, networkHandle, identityHandle, postureHandle } = await startOrbits(
-    runInitialAndSchedule(intervalMs, workloadsRunConfig, undefined, retention, sharedSweepState, 0 * staggerMs),
-    runInitialAndSchedule(intervalMs, networkRunConfig, undefined, retention, sharedSweepState, 1 * staggerMs),
-    runInitialAndSchedule(intervalMs, identityRunConfig, undefined, retention, sharedSweepState, 2 * staggerMs),
-    runInitialAndSchedule(intervalMs, postureRunConfig, undefined, retention, sharedSweepState, 3 * staggerMs),
-  );
-  exitIfAllOrbitsFailed(workloadsHandle, networkHandle, identityHandle, postureHandle);
+  for (const e of remoteEntries) console.log(`[orchestrator] starting ${e.label} initial run + scheduler loop`);
+  const handles = await startLoops([
+    { label: 'workloads orbit', promise: runInitialAndSchedule(intervalMs, workloadsRunConfig, undefined, retention, sharedSweepState, 0 * staggerMs) },
+    { label: 'network orbit', promise: runInitialAndSchedule(intervalMs, networkRunConfig, undefined, retention, sharedSweepState, 1 * staggerMs) },
+    { label: 'identity orbit', promise: runInitialAndSchedule(intervalMs, identityRunConfig, undefined, retention, sharedSweepState, 2 * staggerMs) },
+    { label: 'posture orbit', promise: runInitialAndSchedule(intervalMs, postureRunConfig, undefined, retention, sharedSweepState, 3 * staggerMs) },
+    ...remoteEntries.map((e) => ({
+      label: e.label,
+      promise: runInitialAndSchedule(intervalMs, e.config, undefined, retention, sharedSweepState, e.delayMs),
+    })),
+  ]);
+  exitIfAllLoopsFailed(handles);
 
   const shutdown = (signal: string): void => {
     console.log(`[orchestrator] received ${signal}, stopping scheduler`);
-    stopSchedulers(workloadsHandle, networkHandle, identityHandle, postureHandle);
+    stopLoops(handles, ['workloads', 'network', 'identity', 'posture', ...remoteEntries.map((e) => e.label)]);
     process.exit(0);
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));
@@ -434,6 +473,45 @@ export async function runInitialAndSchedule(
  * Extracted as its own exported function so this fail-isolation property has a direct unit test
  * (main()'s own body stays untestable in isolation, per this file's existing header caveat).
  */
+export interface NamedLoop {
+  label: string;
+  promise: Promise<SchedulerHandle>;
+}
+
+/** startOrbits() for any number of loops (the four local ones plus four per remote cluster, ADR 0013): the
+ *  same fail isolation, with the failing loop named. Returns the handles in the order given; never rejects. */
+export async function startLoops(loops: NamedLoop[]): Promise<Array<SchedulerHandle | undefined>> {
+  const settled = await Promise.allSettled(loops.map((l) => l.promise));
+  return settled.map((result, i) => {
+    if (result.status === 'rejected') {
+      console.error(`[orchestrator] ${loops[i]!.label} failed to start:`, result.reason);
+      return undefined;
+    }
+    return result.value;
+  });
+}
+
+/** exitIfAllOrbitsFailed() for any number of loops: exits only when EVERY loop failed to start. */
+export function exitIfAllLoopsFailed(handles: Array<SchedulerHandle | undefined>): void {
+  if (handles.length > 0 && handles.every((h) => h === undefined)) {
+    console.error(
+      '[orchestrator] FATAL: all workloads, network, identity, and posture orbits failed to start -- no scheduler is running, exiting',
+    );
+    process.exit(1);
+  }
+}
+
+/** stopSchedulers() for any number of loops: a throwing stop() never prevents the others. */
+export function stopLoops(handles: Array<SchedulerHandle | undefined>, labels: string[] = []): void {
+  handles.forEach((handle, i) => {
+    try {
+      handle?.stop();
+    } catch (err) {
+      console.error(`[orchestrator] ${labels[i] ?? `loop ${i}`} scheduler stop() failed:`, err);
+    }
+  });
+}
+
 export async function startOrbits(
   workloadsPromise: Promise<SchedulerHandle>,
   networkPromise: Promise<SchedulerHandle>,
@@ -445,29 +523,13 @@ export async function startOrbits(
   identityHandle: SchedulerHandle | undefined;
   postureHandle: SchedulerHandle | undefined;
 }> {
-  const [workloadsResult, networkResult, identityResult, postureResult] = await Promise.allSettled([
-    workloadsPromise, networkPromise, identityPromise, posturePromise,
+  const [workloadsHandle, networkHandle, identityHandle, postureHandle] = await startLoops([
+    { label: 'workloads orbit', promise: workloadsPromise },
+    { label: 'network orbit', promise: networkPromise },
+    { label: 'identity orbit', promise: identityPromise },
+    { label: 'posture orbit', promise: posturePromise },
   ]);
-
-  if (workloadsResult.status === 'rejected') {
-    console.error('[orchestrator] workloads orbit failed to start:', workloadsResult.reason);
-  }
-  if (networkResult.status === 'rejected') {
-    console.error('[orchestrator] network orbit failed to start:', networkResult.reason);
-  }
-  if (identityResult.status === 'rejected') {
-    console.error('[orchestrator] identity orbit failed to start:', identityResult.reason);
-  }
-  if (postureResult.status === 'rejected') {
-    console.error('[orchestrator] posture orbit failed to start:', postureResult.reason);
-  }
-
-  return {
-    workloadsHandle: workloadsResult.status === 'fulfilled' ? workloadsResult.value : undefined,
-    networkHandle: networkResult.status === 'fulfilled' ? networkResult.value : undefined,
-    identityHandle: identityResult.status === 'fulfilled' ? identityResult.value : undefined,
-    postureHandle: postureResult.status === 'fulfilled' ? postureResult.value : undefined,
-  };
+  return { workloadsHandle, networkHandle, identityHandle, postureHandle };
 }
 
 /**
@@ -500,15 +562,7 @@ export function exitIfAllOrbitsFailed(
   identityHandle: SchedulerHandle | undefined,
   postureHandle: SchedulerHandle | undefined,
 ): void {
-  if (
-    workloadsHandle === undefined && networkHandle === undefined &&
-    identityHandle === undefined && postureHandle === undefined
-  ) {
-    console.error(
-      '[orchestrator] FATAL: all workloads, network, identity, and posture orbits failed to start -- no scheduler is running, exiting',
-    );
-    process.exit(1);
-  }
+  exitIfAllLoopsFailed([workloadsHandle, networkHandle, identityHandle, postureHandle]);
 }
 
 /**
@@ -529,29 +583,7 @@ export function stopSchedulers(
   identityHandle: SchedulerHandle | undefined,
   postureHandle: SchedulerHandle | undefined,
 ): void {
-  try {
-    workloadsHandle?.stop();
-  } catch (err) {
-    console.error('[orchestrator] workloads scheduler stop() failed:', err);
-  } finally {
-    try {
-      networkHandle?.stop();
-    } catch (err) {
-      console.error('[orchestrator] network scheduler stop() failed:', err);
-    } finally {
-      try {
-        identityHandle?.stop();
-      } catch (err) {
-        console.error('[orchestrator] identity scheduler stop() failed:', err);
-      } finally {
-        try {
-          postureHandle?.stop();
-        } catch (err) {
-          console.error('[orchestrator] posture scheduler stop() failed:', err);
-        }
-      }
-    }
-  }
+  stopLoops([workloadsHandle, networkHandle, identityHandle, postureHandle], ['workloads', 'network', 'identity', 'posture']);
 }
 
 // ESM equivalent of the CommonJS `require.main === module` guard: only auto-run main() when

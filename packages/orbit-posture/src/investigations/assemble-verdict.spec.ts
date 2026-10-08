@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'vitest';
-import type { Evidence } from '@orbital/core';
+import { computeFingerprint, type Evidence, type FingerprintAsset } from '@orbital/core';
 import type { TriageFinding } from '../model-tier/posture-triage-finding-schema.js';
 import { generateVerdictId, assembleAndAppendVerdict } from './assemble-verdict.js';
 import { fakeAuditStore, scriptedClient } from './test-helpers.js';
@@ -75,5 +75,43 @@ describe('assembleAndAppendVerdict (posture orbit)', () => {
     expect(verdict.id.startsWith('VRD-2026-09-11T12:00:00.000Z-')).toBe(true);
     expect(store.append).toHaveBeenCalledTimes(1);
     expect(store.append).toHaveBeenCalledWith(expect.objectContaining({ tool: 'verdict.append' }));
+  });
+});
+
+describe('assembleAndAppendVerdict namespace stamping (ADR 0011 D5, Posture orbit)', () => {
+  test('affectedAsset.namespace is the namespace the code investigated, not the one the model claimed', async () => {
+    const narrative = {
+      whatHappened: 'x', title: 't', severity: 'HIGH', confidenceRationale: 'y', checked: [],
+      recommendation: { action: 'none', suggestedManifests: [], blastRadius: 'none', reversibility: 'reversible' },
+    };
+    const store = fakeAuditStore();
+    const ctx = {
+      registry: undefined as never, namespace: 'team-a', triageClient: undefined as never,
+      verdictClient: scriptedClient({ verdict: narrative }), store,
+      now: () => '2026-09-09T12:00:00.000Z', investigationKind: 'some-kind',
+    };
+    const claimed = { namespace: 'kube-system', serviceAccount: 'sa-1' };
+    const verdict = await assembleAndAppendVerdict(ctx, makeTriage(), '2026-09-09T12:00:00.000Z', makeEvidence(), claimed);
+    expect(verdict.affectedAsset.namespace).toBe('team-a');
+    expect(verdict.affectedAsset.serviceAccount).toBe('sa-1');
+    expect(verdict.fingerprint).toBe(computeFingerprint({
+      orbit: 'Posture', kind: 'some-kind', namespace: 'team-a',
+      asset: { namespace: 'team-a', serviceAccount: 'sa-1' } as FingerprintAsset,
+    }));
+    expect(claimed.namespace).toBe('kube-system'); // the caller's object is not mutated
+  });
+
+  test('an asset the model gave no namespace for is stamped too', async () => {
+    const narrative = {
+      whatHappened: 'x', title: 't', severity: 'HIGH', confidenceRationale: 'y', checked: [],
+      recommendation: { action: 'none', suggestedManifests: [], blastRadius: 'none', reversibility: 'reversible' },
+    };
+    const ctx = {
+      registry: undefined as never, namespace: 'team-b', triageClient: undefined as never,
+      verdictClient: scriptedClient({ verdict: narrative }), store: fakeAuditStore(),
+      now: () => '2026-09-09T12:00:00.000Z',
+    };
+    const verdict = await assembleAndAppendVerdict(ctx, makeTriage(), '2026-09-09T12:00:00.000Z', makeEvidence(), {});
+    expect(verdict.affectedAsset).toEqual({ namespace: 'team-b' });
   });
 });

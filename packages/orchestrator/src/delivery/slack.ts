@@ -33,7 +33,9 @@ function renderSlackText(verdict: Verdict, uiBaseUrl?: string): string {
     : `(no UI configured) verdict id: ${verdict.id}`;
   const title = escapeSlackText(verdict.title);
   const whatHappened = escapeSlackText(verdict.whatHappened);
-  return `*[${verdict.severity}] ${title}*\n${whatHappened}\n${link}`;
+  // Remote verdicts name their cluster (ADR 0013 D15); a local verdict renders exactly as before.
+  const cluster = verdict.cluster ? `\nCluster: ${escapeSlackText(verdict.cluster)}` : '';
+  return `*[${verdict.severity}] ${title}*\n${whatHappened}${cluster}\n${link}`;
 }
 
 /**

@@ -27,11 +27,15 @@ describe('ApplyController', () => {
   let fetchSpy: ReturnType<typeof vi.spyOn>;
   const fakeStore = {
     getById: (id: string) =>
-      id === 'VRD-1' ? makeVerdict('VRD-1', { remediationAction }) : id === 'VRD-NO-ACTION' ? makeVerdict('VRD-NO-ACTION') : undefined,
+      id === 'VRD-1' ? makeVerdict('VRD-1', { remediationAction })
+        : id === 'VRD-REMOTE' ? makeVerdict('VRD-REMOTE', { remediationAction, cluster: 'remote-b' }) // even a hand-edited log line must not apply
+        : id === 'VRD-REMOTE-NOACT' ? makeVerdict('VRD-REMOTE-NOACT', { cluster: 'remote-b' })
+        : id === 'VRD-NO-ACTION' ? makeVerdict('VRD-NO-ACTION') : undefined,
   };
 
   beforeEach(async () => {
     process.env.ORBITAL_REMEDIATION_BASE_URL = 'http://remediation-executor.internal';
+    process.env.ORBITAL_REMEDIATION_ENABLED = 'true';
     const moduleRef = await Test.createTestingModule({
       controllers: [ApplyController],
       providers: [{ provide: VerdictStoreService, useValue: fakeStore }],
@@ -43,6 +47,30 @@ describe('ApplyController', () => {
   afterEach(async () => {
     await app.close();
     fetchSpy?.mockRestore();
+    delete process.env.ORBITAL_REMEDIATION_ENABLED;
+  });
+
+  describe('remote verdicts (ADR 0013 D14, second layer)', () => {
+    test.each(['VRD-REMOTE', 'VRD-REMOTE-NOACT'])('POST apply on %s is 409 remote_cluster_verdict and never reaches the executor', async (id) => {
+      fetchSpy = vi.spyOn(globalThis, 'fetch');
+      const res = await request(app.getHttpServer()).post(`/api/verdicts/${id}/apply`);
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ error: 'remote_cluster_verdict', message: 'Remediation is only available for the cluster Orbital runs in.' });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    test('POST apply/respond on a remote verdict is 409 before any body validation or proxying', async () => {
+      fetchSpy = vi.spyOn(globalThis, 'fetch');
+      const res = await request(app.getHttpServer()).post('/api/verdicts/VRD-REMOTE/apply/respond').send({ outcome: 'approve', confirmationCode: 'c' });
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('remote_cluster_verdict');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    test('a local verdict (cluster "local" or absent) still applies', async () => {
+      fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ approvalId: 'a' }), { status: 202 }));
+      expect((await request(app.getHttpServer()).post('/api/verdicts/VRD-1/apply')).status).toBe(202);
+    });
   });
 
   describe('POST /api/verdicts/:id/apply', () => {

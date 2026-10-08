@@ -16,9 +16,11 @@ kind get clusters | grep -q '^orbital$' || kind create cluster --name orbital
 # needed (that subcommand doesn't exist in modern `kind` releases).
 kubectl config use-context kind-orbital
 
-docker build -t orbital-orchestrator-server:0.1.0 -f Dockerfile .
+if [ "${ORBITAL_SKIP_IMAGE_BUILD:-0}" != 1 ]; then
+  docker build -t "${ORBITAL_IMAGE_REPO:-orbital-orchestrator-server}:${ORBITAL_IMAGE_TAG:-0.1.0}" -f Dockerfile .
+fi
 docker build -t orbital-evals-stub:0.1.0 -f evals/Dockerfile .
-kind load docker-image orbital-orchestrator-server:0.1.0 --name orbital
+kind load docker-image "${ORBITAL_IMAGE_REPO:-orbital-orchestrator-server}:${ORBITAL_IMAGE_TAG:-0.1.0}" --name orbital
 kind load docker-image orbital-evals-stub:0.1.0 --name orbital
 
 kubectl apply -f evals/src/fixtures/namespace.yaml
@@ -62,6 +64,7 @@ models:
       podSelector: { app: byo-verdict-stub }
       namespaceSelector: { kubernetes.io/metadata.name: orbital-evals }
 EOF
-helm upgrade --install orbital charts/orbital -n orbital -f /tmp/orbital-exit-gate-values.yaml
+helm upgrade --install orbital "${ORBITAL_CHART:-charts/orbital}" -n orbital -f /tmp/orbital-exit-gate-values.yaml \
+  --set image.repository="${ORBITAL_IMAGE_REPO:-orbital-orchestrator-server}" --set-string image.tag="${ORBITAL_IMAGE_TAG:-0.1.0}"
 
 kubectl wait --for=condition=Available deployment/orchestrator -n orbital --timeout=120s

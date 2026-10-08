@@ -108,4 +108,22 @@ describe('instrumentClient', () => {
       expect.objectContaining({ event_type: 'run_complete', run_id: 'run-5' }),
     );
   });
+  test('calls onModelCall once per chat() that passes the context gate, and not when the gate halts', async () => {
+    const onModelCall = vi.fn();
+    const client = instrumentClient(fakeClient({ inputTokens: 1, outputTokens: 1 }), {
+      budgetGate: new BudgetGate(), contextGate: new ContextGate(), bus: new EventBus(), runId: 'run-calls', onModelCall,
+    });
+    await client.chat({ messages: [] });
+    await client.with({ tier: 'architect' }).chat({ messages: [] });
+    expect(onModelCall).toHaveBeenCalledTimes(2);
+
+    const halted = new ContextGate({ modelContext: 100 });
+    halted.recordUsage({ inputTokens: 100, outputTokens: 0 });
+    const haltedCalls = vi.fn();
+    const blocked = instrumentClient(fakeClient({ inputTokens: 1, outputTokens: 1 }), {
+      budgetGate: new BudgetGate(), contextGate: halted, bus: new EventBus(), runId: 'run-halt', onModelCall: haltedCalls,
+    });
+    await expect(blocked.chat({ messages: [] })).rejects.toThrow(ContextGateHaltError);
+    expect(haltedCalls).not.toHaveBeenCalled();
+  });
 });

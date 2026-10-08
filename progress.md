@@ -2,6 +2,305 @@
 <!-- Newest entry on top. Each entry must include: verified commands + results, not vague summaries. -->
 <!-- A fresh agent must be able to resume from this file alone. -->
 
+## Remote cluster support P8: operator docs and the manual checklist for a real box
+
+Docs only: `docs/remote-clusters.md` (what it is and is not, remote requirements, the reader RBAC, blast radius including plaintext pod-spec env values and pod logs, what is sent to the model, token and CA, Secret, values entry, health states table with the fixed sentences, 80-day rotation and revocation, the Compose-only limitation, the manual checklist H1-H9, troubleshooting); links from `README.md`, `docs/install-guide.md`, the ADR and the chart README; the chart NOTES line names the pod-spec exposure. Local commit.
+
+```
+CHECK grep -c 'CHECKPOINT H' docs/remote-clusters.md                      9
+CHECK grep -nE 'echo .*token|cat .*token' docs/remote-clusters.md          (no lines)
+CHECK every credential-creating command uses umask 077 and tr -d '\n'      yes (H4); the H9 rotation applies the Secret from files
+GATE  chart-render / rbac / package / release-version / remote-reader-rbac / ovh-render-identical = 0 ; audit(high)=0
+KIND  (after P7, all with the final chart/server/orchestrator) check-scope-kind.sh (kindnet) exit 0, 47 ok, SKIPPED-ENFORCEMENT: N2 ; check-saas-kind.sh exit 0 ; check-firstrun-kind.sh exit 0, 51 ok, SKIPPED-ENFORCEMENT: F7 ; check-remediation-toggle-kind.sh exit 0 ; every one printed "current-context after: kind-thaamiru-local (unchanged; kubeconfig checksum unchanged)" and deleted its cluster
+```
+The final P7 run adds two controls to the network-policy lane (the allowed host answers before the move; after it the still-allowed port is refused by the node, which proves pod networking works, while :6443 times out): exit 0, `S-NP-enforced`. The older scripts report SKIPPED-ENFORCEMENT on the same kindnet because their probes differ; this one enforces.
+The plan's doc path `docs/remote-clusters.md` is kept (the RBAC artifact lives in the sibling directory `docs/remote-clusters/`). P9 (real Thaamiru box) is the user's and was not done or simulated.
+
+## Review remediation for P0-P3 (Fable review of 9148387..dc9b021), separate commits
+
+MUST 1 `stampCluster` on an already-stamped verdict keeps no remediationAction and the scoped store re-scopes the fingerprint (5a6221a). MUST 2 `TokenFileAuthenticator` sets `rejectUnauthorized = true` on every request, so CA pinning ignores `NODE_TLS_REJECT_UNAUTHORIZED` flipped at runtime; spec against a throwaway openssl TLS server (6146f45; one stale expectation changed: `remote-kubeconfig.spec` asserted `rejectUnauthorized` undefined). MUST 3 orbit rings, SSE `orbit-status` and local health read local verdicts only (aea1c02). SHOULD 6 `credentialsDir` must be `/etc/orbital-clusters/creds/<name>` (e357be2). SHOULD 4 `check-remote-reader-rbac.sh` parses with yq, compares the exact rule set and self-tests 11 mutations including the three the review found (368007a). MUST 5 docs: ADR, artifact comment, NOTES, docs/remote-clusters.md (fb8ee61). SHOULD: remote single-namespace `maxUsdPerRun` clamped to the cluster cap (605aa9a); remote scans check the cluster cap, and a scan of one cluster no longer holds another cluster's slot or cooldown (6d4e03a; the P3 test "one scan at a time across clusters" was changed on purpose). NOT DONE: aborting the underlying probe request on timeout (client-node 2.0's per-call options need an rxjs Observable middleware; rxjs is not an orchestrator dependency and a new dependency is out of scope); the gate already bounds the wait and swallows the late rejection.
+
+## Remote cluster support P7: two throwaway kind clusters prove a remote verdict through a read-only credential
+
+`scripts/check-remote-kind.sh` (the plan's `check-remote-cluster-kind.sh`). Cluster A (`orbital-remote-a`: Orbital, stub models, one local incident) observes cluster B (`orbital-remote-b`: the privileged-pod incident, the remote reader RBAC artifact, one RoleBinding). Isolated `--kubeconfig` per cluster, explicit flags on every call, refuses pre-existing clusters, EXIT trap deletes both and asserts the user's context and kubeconfig checksum. The token (TokenRequest, 1 h, generated per run) only travels through mode-600 files; no `set -x`, never on a command line, grepped for in 8 places by count. kindnet only (no Calico lane). Network path in this proof is pod to node IP over the docker network, NOT Tailscale: the Tailscale route, node masquerade, ACL and remote firewall are H1/H2/H6 on the real boxes. Local commit.
+
+```
+RUN1  first full run: all RBAC/verdict/attribution/health/no-spend lines ok, then "FAIL S-NO-SPEND: no cost line for remote-b (the control ...)"   exit 1   -> found my own regex was vacuous (the log line is `<orbit>@<cluster> run est. cost`); fixed, so the "no cost line for remote-c/d/e" check had been passing for the wrong reason
+RUN2  S-APPLY-409 ok, S-SECRET-HYGIENE ok, S-NP-accepted ok, then helm upgrade refused: "clusters[remote-b].server host 172.24.0.5 does not match networkPolicy.cidr 192.0.2.1/32"   exit 1   -> the P5 render guard working; the enforcement lane now moves the server host together with the CIDR
+RUN3  bash scripts/check-remote-kind.sh   exit 0 (output below)
+```
+Passing output (run 3, ok lines in order): S-TLS-SAN (API cert of B lists its node IP), S-RBAC-identity-is-the-token, S-RBAC-no-write-verbs (`auth can-i --list` with a token-only kubeconfig, every verb get/list/watch), S-RBAC-dry-run-delete-forbidden, S-RBAC-no-secrets, S-RBAC-reads-pods, S-RBAC-real-requests (secrets, configmaps, namespaces, nodes, pods -A, token creation, exec all Forbidden), S-MISSING (pod Ready with no Secret for remote-c), S-REMOTE-VERDICT (non-Inconclusive, cluster=remote-b, pod debug-tools), S-LOCAL-CONTINUES, S-ATTRIBUTION (no local verdict about the remote pod, no remediationAction on a remote verdict, remote fingerprint present), S-HEALTH (local=local, remote-b=reachable, remote-c=credential-missing, remote-d=tls-error, remote-e=unreachable; tokenExpiresAt read from exp; per-cluster investigations; no address in any message), S-NO-SPEND (c/d/e: only Orchestrator reachability records, exactly one each, no cost line; remote-b costed), S-APPLY-409 (remote verdict 409; the local verdict is not 409), S-SECRET-HYGIENE (helm values, manifest, ConfigMaps, both logs, evidence log, /api/verdicts, /api/clusters: 0 lines hold the token), S-NP-accepted, S-NP-enforced (kindnet in kind v0.29.0 enforces NetworkPolicy: with every :6443 rule moved to 192.0.2.1/32 a probe of B:6443 is blocked). Final lines: `kubectl current-context after: kind-thaamiru-local (unchanged; kubeconfig checksum unchanged)`, `cluster orbital-remote-a deleted`, `cluster orbital-remote-b deleted`.
+Every assertion can fail (ORBITAL_REMOTE_KIND_MUTATE, each mutated run exits 1 and still deletes both clusters): `rbac-write` (a create-pods Role bound to the reader) -> "FAIL S-RBAC-no-write-verbs"; `wrong-cluster` -> "FAIL S-REMOTE-VERDICT ... remote-zzz"; `leak` (a ConfigMap built from the token file) -> "FAIL S-SECRET-HYGIENE: the token appears in ConfigMaps (1 lines)". Plus the ones with built-in controls: the can-i list must be non-empty, remote-b must have a cost line, the local apply must not be 409, the NP probe must pass before the policy is moved.
+Deviations: the 409 is proven with `remediation.enabled=true` and a throwaway apply token (otherwise the remediation guard answers 404 first); the plan's "kubectl auth can-i pods/exec" is not used anywhere (review finding), real requests are.
+
+## Remote cluster support P6: the control room switches between clusters and shows their health
+
+UI only. With one cluster (or no answer from `/api/clusters`) nothing changes: no switcher, the static chip with its tooltip, no cluster badge, the pre-feature API calls byte for byte. Local commit.
+
+```
+RED   cluster-filter.spec        Cannot find module                         exit 1 -> GREEN 9 passed
+RED   api-client.spec (fetchClusters, cluster params)  3 failed             exit 1 -> GREEN 21 passed
+RED   components/ClusterSwitcher.spec  Cannot find module                   exit 1 -> GREEN 7 passed (listbox, arrow/Enter/Escape, fixed message as description)
+RED   OrbitalView.spec (cluster)     3 failed                               exit 1 -> GREEN 81 passed
+RED   ResourcesView.spec (cluster)   2 failed                               exit 1 -> GREEN 20 passed
+RED   VerdictDetail.spec (remote: Cluster row, no Apply)  1 failed          exit 1 -> GREEN 48 passed
+GREEN App.spec 3 passed ; ScanButton forwards the cluster
+GATE  build=0 (vite build included) typecheck=0 lint=0 test=0 (core 3359, orbits 59/91/80/118, ui 266, server 326, orchestrator 463, evals 46) chart checks / remote-reader-rbac / ovh-render-identical = 0 ; audit(high)=0
+```
+Deviations from the plan text: `fetchInventory(namespace?, cluster?)` keeps the namespace first so existing callers are unchanged (the plan had cluster first); the all-clusters choice is the sentinel `*` (not a valid cluster id, so a cluster named `all` cannot collide); the topbar scan button targets the selected remote cluster; the Resources view marks resources only with the viewed cluster's verdicts and, for a remote cluster, shows the server's fixed message in the error state; a remote verdict shows a fixed "only available for the cluster Orbital runs in" note and no Apply block whatever `remediation.enabled` says; the orbit rings stay the local cluster's (the server computes them from local records only). Verdict grouping by title similarity is unchanged; with all clusters selected, two similar titles from different clusters can still fold into one card when they lack fingerprints (fingerprints are cluster-scoped).
+One intermittent server test failure (`cluster.controller.spec` E22, body `{}`) appeared once in a full-workspace run and did not reproduce in 3 isolated runs, 3 full server runs and 1 more full workspace run.
+
+## Remote cluster support P5: the chart renders remote clusters safely, zero-config render byte-identical
+
+Chart only. New optional value `clusters: []` (default render unchanged, so no version bump: `check-release-version.sh` passes at 0.4.0). Local commit.
+
+```
+RED   bash scripts/check-chart-render.sh   (R-* checks appended)   ok: R-ZERO then "FAIL: expected: name: orbital-clusters"   exit 1
+GREEN bash scripts/check-chart-render.sh   ok: R-ZERO R-RENDER R-NP-1 R-NP-{wide,cgnat,any,loopback,metadata,server-mismatch,port-mismatch,tailscale-host,4} R-name-{reserved,duplicate,pattern} R-no-{inline-token,skip-tls,kubeconfig,watch-all} R-https-only R-namespaces-{min,max} R-budget-{reserve,no-global-cap} R-NOTES   exit 0
+PP1   bash scripts/check-ovh-render-identical.sh (base 51fcb29, real values-ovh with --set remediation.enabled=true; ../k8s-apps untouched):
+        ok: values-ovh render byte-identical vs 51fcb29 / ok: ovh-shape ... / ok: default ...  exit 0
+GATE  chart-render=0 chart-rbac=0 chart-package=0 release-version=0 remote-reader-rbac=0 helm lint (with the remote fixture) 0 failed; kubeconform -strict on the remote fixture render: Valid 11, Invalid 0; audit(high)=0
+```
+Deviations from the plan text: the ConfigMap `clusters.json` is the core file shape (`version`, `clusters[].watch.namespaces`, `credentialsDir`; no `networkPolicy`/`existingSecret`), not the plan's flat `namespaces`; the schema's `not const local` was dropped because Helm's message does not name the value, the template guard `clusters[].name "local" is reserved` fires instead; extra render guards beyond the plan: when `server` is an IP literal the rule's CIDR must be that IP and `networkPolicy.port` (default 6443) must equal the server port (otherwise the policy silently blocks); the shared CIDR risk check (`orbital.cidrRisk`) was extracted from `orbital.apiServerCIDRGuard` so loopback/link-local/metadata/unspecified are rejected for remote hosts too (the API-server messages are unchanged; zero-config render byte-identical); a 100.64.0.0/10 address is accepted only as a /32; the render-identity base ref default is now 51fcb29.
+
+## Remote cluster support P4: the server reads, filters and guards per cluster
+
+Server (plus the shared fixed health sentences moved to core). Zero-config: no `ORBITAL_CLUSTERS_PATH` means `/api/clusters` lists only `local`, `/health` has no `clusters` key, `?cluster=` other than `local` is 404/400. Local commit.
+
+```
+RED   core verdict/cluster.spec (CLUSTER_FAILURE_MESSAGE)   1 failed                          exit 1 -> GREEN 16 passed (orchestrator re-exports it; clusters specs 70 passed)
+RED   server cluster/clusters-config.spec                   Cannot find module                 exit 1 -> GREEN 7 passed
+RED   server verdict-store.clusters.spec (investigationHealthFor/setupFor, remote tick rotation)  2 failed  exit 1 -> GREEN 6 passed
+RED   server cluster/clusters.controller.spec               Cannot find module                 exit 1 -> GREEN 7 passed (PP4: hostile orchestrator reply -> fixed sentences, no address/token/namespace)
+RED   server cluster.controller.spec (cluster param, live per verdict cluster)  7 failed        exit 1 -> GREEN 81 passed (cluster dir)
+RED   verdicts/apply/scan/health specs                       16 failed                          exit 1 -> GREEN 73 passed
+RED   app.module.integration.spec (real DI: /api/clusters, /health clusters, scan cluster)  2 failed  exit 1 -> GREEN 5 passed
+CHAR  cluster-reader-registry.spec 7 passed; mutation (StaticScope.inScope -> true) -> 1 failed, restored
+GATE  build=0 typecheck=0 lint=0 test=0 (core 3351, orbits 59/91/80/118, ui 233, server 323+2, orchestrator 459, evals 46) chart-render(HEAD script)=0 chart-rbac=0 chart-package=0 release-version=0 remote-reader-rbac=0 ovh-render-identical=0 audit(high)=0
+```
+Deviations from the plan text (current tree): the reader's namespace guard already took a predicate, so `parseEvidenceRefIn` was not added; a remote reader is `KubeClusterReader` over a `StaticScope` of the configured namespaces (no `listNamespace` on the remote); a remote namespace outside the list is 400 `namespace-out-of-scope` like local (not 404); `/api/resources` gains `cluster` only for remote reads (the local body is byte-identical); the local `/api/clusters` namespaces come from the static watch env (empty when the scope is `all`/selector); `/health` reads a synchronous cached snapshot (`ClustersService.health()`) so its handler stays sync; the 409 sits in `apply`/`respond` only (the approvals routes carry an approval id, never a verdict, and an approval is only ever created for a local verdict); remote reader read failures log a fixed line with the cluster id, never the error text; `CLUSTER_FAILURE_MESSAGE` moved to core so the server re-derives messages from the state instead of trusting the orchestrator reply.
+
+## Remote cluster support P3: orchestrator gate, wiring, scoping, /internal/clusters
+
+Orchestrator (plus one local-only guard in the server store). Zero-config path unchanged: `ORBITAL_CLUSTERS_PATH` unset means no remote loops, no gate, no `/internal/clusters` route, same log lines. Local commit.
+
+```
+RED   orbit-registries.spec            Cannot find module ./orbit-registries.js                       exit 1 -> GREEN 2 passed (18 tools, none matches the write-verb denylist, local path still loadFromDefault)
+RED   clusters/load-clusters + remote-kubeconfig specs  Cannot find module                            exit 1 -> GREEN (public applyToHTTPSOptions: bearer trimmed, CA pinned, rotation without rebuild)
+RED   clusters/cluster-health.spec     Cannot find module                                             exit 1 -> GREEN 23 passed
+RED   clusters/cluster-gate.spec       Cannot find module                                             exit 1 -> GREEN 12 passed (single-flight, 30 s cache, timeout, backoff, one transition per failure run)
+RED   run.clusters.spec                9 of 12 failed                                                 exit 1 -> GREEN 12 passed (closed gate: zero tool/model/append/spend; stamped store; tracer bullet chain verifies; scoped gate keys; composite budget)
+RED   correlation/slack/http-server/scan specs  11 failed                                             exit 1 -> GREEN 48 passed
+RED   main.spec (startLoops, /internal/clusters, scan cluster)  TypeError: startLoops is not a function  exit 1 -> GREEN
+RED   clusters/remote-loops.spec       Cannot find module                                             exit 1 -> GREEN
+RED   server verdict-store.clusters.spec  3 failed                                                    exit 1 -> GREEN 4 passed (remote ticks/records never turn local status red)
+RED   load-clusters NODE_TLS_REJECT_UNAUTHORIZED=0 refusal  1 failed                                  exit 1 -> GREEN
+CHAR  clusters/remote-tls.spec 7 passed against a real localhost TLS server (fake tokens, openssl certs); mutation (addAuthenticator removed) -> 2 failed, restored
+GATE  build=0 typecheck=0 lint=0 test=0 (core 3350, orbits 91/59/80/118, ui 233, server 270, orchestrator 459, evals 46) chart-render=0 chart-rbac=0 chart-package=0 release-version=0 audit(high)=0
+PP1   bash scripts/check-ovh-render-identical.sh (base 8ceff9e, real values-ovh with --set remediation.enabled=true; ../k8s-apps untouched):
+        ok: values-ovh render byte-identical vs 8ceff9e / ok: ovh-shape ... / ok: default ...  exit 0 ; with ORBITAL_RENDER_BASE_REF=ec722fb -> FAIL (chart differs), non-zero
+```
+Deviations from the plan (all reasoned in ADR 0013): 4 loops per remote cluster, multi-namespace via ADR 0011 `list` scope (not 4 x namespaces loops); `createInternalAuditListener(store, scan, { clusters })` instead of a third positional argument; `ScanService.request(orbits, cluster)`; `ClusterGate` probe is a one-item pod list classified with the shared API-server classifier (`/version` does not exercise the token); remote ticks are stamped by `clusterScopedStore`; `check-ovh-render-identical.sh` (a P5 file) added early because the render proof was requested.
+
+## Remote cluster support P2: kubeConfig injection into the four orbits
+
+Additive `createKubeClients({ kubeConfig })` in orbit-workloads, -network, -identity, -posture; the injected config wins over `kubeconfigPath` and is used as is (never `loadFromDefault`/`loadFromFile`). Local commit.
+
+```
+RED   kube-client.spec (x4): "uses an injected KubeConfig as is" 1 failed | 2 passed in each package   exit 1
+GREEN workloads 118 passed, network 59, identity 91, posture 80   exit 0 each
+GATE  build=0 typecheck=0 lint=0 test=0 chart-render=0 chart-rbac=0 chart-package=0 release-version=0 audit(high)=0
+```
+
+## Remote cluster support P1: core cluster model, stamping, token authenticator, config schema
+
+Core only, no new dependency (`git diff packages/core/package.json` empty). Local commit.
+
+```
+RED   verdict/cluster.spec          Cannot find module ./cluster.js                                  exit 1  -> GREEN 15 passed
+RED   status/tick-summary.spec      1 failed (cluster key rejected by the strict schema)             exit 1  -> GREEN 26 passed
+RED   verdict/cluster-stamp.spec    Cannot find module ./cluster-stamp.js                            exit 1  -> GREEN 11 passed
+GREEN verdict/cluster-chain.spec    3 passed (old log + stamped verdicts + stamped tick verify; restart verifies; rollback strips cluster)
+RED   clusters/cluster-config.spec  Cannot find module ./cluster-config.js                           exit 1  -> GREEN 31 passed
+RED   clusters/remote-client-options.spec  Cannot find module                                       exit 1  -> GREEN 9 passed
+RED   clusters/token-file-auth.spec + token-expiry.spec  Cannot find module                          exit 1  -> GREEN (63 passed with the above)
+GREEN cluster-scope.spec            scoped gate never cross-skips; composite budget caps both
+GATE  pnpm -r run build=0, typecheck=0, lint=0, CI=true pnpm test=0 (core 3350 passed, ui 233, server 266, orchestrator 350, orbits 56/77/88/117, evals 46)
+GATE  check-chart-render / check-chart-rbac / check-chart-package / check-release-version = 0 (0.4.0); pnpm audit --audit-level=high = 0 (2 low)
+```
+Reconciled with the current tree: `orbital.tick` (strict schema, ADR 0010) gains an optional `cluster`; `clusterScopedStore` stamps remote ticks as well as verdicts; the cluster config file uses `watch.namespaces` (ADR 0011 D16 composition) and reuses `K8S_NAMESPACE_RE`; `InputGate` scoping forwards the `force` flag of scans. Changed test: the plan's `token-file-auth` "does not contain `tok`" assertion is wrong (the fixed message says "token"); it asserts the file content is absent instead.
+
+## Remote cluster support P0: ADR 0013 and the remote reader RBAC artifact
+
+Plan `docs/plans/2026-10-08-orbital-remote-cluster-support-plan.md`, phases P0-P3 only. The plan's "ADR 0012" is ADR **0013** (0010-0012 were taken by the remediation toggle, watch scope and API-server egress detection). Local commit, nothing pushed.
+
+```
+RED   bash scripts/check-remote-reader-rbac.sh        -> "FAIL: docs/remote-clusters/orbital-remote-reader.yaml missing"  exit 1
+GREEN bash scripts/check-remote-reader-rbac.sh        -> "ok: remote reader RBAC is read-only (2 ClusterRoles, 1 ClusterRoleBinding, 1 ServiceAccount)"  exit 0
+GREEN kubeconform -strict -summary docs/remote-clusters/orbital-remote-reader.yaml -> Valid: 5, Invalid: 0, Errors: 0  exit 0
+NEG   4 mutations (pods/log +create, +secrets, verbs "*", automount true) -> each FAIL, exit 1 (perl instead of the plan's GNU sed)
+```
+Files: `docs/decisions/0013-remote-clusters-pull-over-tailnet.md`, `docs/remote-clusters/orbital-remote-reader.yaml`, `scripts/check-remote-reader-rbac.sh`. No chart or code change. The artifact mirrors the current local Role (`orbital.workloadsRules`) and `clusterrole.yaml`.
+
+## Fable review remediation (commits 7f85e5c..4e08827)
+
+Local commits only, nothing pushed or tagged. Per-finding gate: build, typecheck, lint, test, the four chart checks, `pnpm audit --audit-level=high`.
+
+- F1 (b620edc) explicit and legacy API-server CIDRs validated (schema per-family prefix, template guard for <=/24 IPv4, <=/64 IPv6, loopback, link-local/metadata, unspecified), SaaS `except` equal to its parent skipped; ADR 0012 D5. RED: check-chart-render.sh `FAIL: api cidr 0.0.0.0/0 accepted` (exit 1); GREEN exit 0; real values-ovh parity and scope-diff unchanged.
+- F2 (ca4e071) chart and app version 0.4.0, both README pins, 0.3.x upgrade notes, ADR 0012 D6; RED `FAIL: chart-version-moved` (exit 1), GREEN exit 0. K7 keeps base ref 9b503b1 (templates identical to the 0.3.0 release commit 5fa03a3).
+- F4+F5 (27018bc) ERR_SSL_/ERR_TLS_/CERT_/UNABLE_TO_ cause codes are tls, unreachable hint no longer claims 5s, httpStatus only accepts 100-599, error name/code/status logged once per state change. RED core 5 failed, server 1 failed (exit 1); GREEN 19/19 and 9/9.
+- F6 (86ff7f3) scheduler abandons a run after maxRunMs + kinds x investigationTimeout + 60 s (AbortSignal checked in run.ts), releases inFlight, no heartbeat while an abandoned run is unsettled. RED 6 failed; GREEN 25 passed. Not covered: the initial run in runInitialAndSchedule, and an investigation already in flight can still self-append.
+- F9 (879c3a0) UI banner text per API state, investigations banner hidden when its cause is the API server. F10a (2752655) /api/scope capped at 500 with truncated and total. F10b (6a194b5) unauthenticated /health hint no longer carries the CIDRs or service host (kept in the startup log).
+- F7 (ecc81ec) docs: helm lint only informs, lookup read access and the namespaced-user workaround. F8 (31b04d0) Calico applied from commit b5d7d74c with a verified sha256 (scripts/lib/verified-download.sh, scripts/check-verified-download.test.sh, in CI).
+- Live lanes after the bump, all exit 0, throwaway kind clusters with isolated kubeconfig, deleted by trap, ~/.kube/config sha256 355dd30c...0038e unchanged, context kind-thaamiru-local: check-scope-kind.sh kindnet (N2 SKIPPED-ENFORCEMENT) and calico (N2 enforced), check-chart-upgrade-kind.sh, check-saas-kind.sh (SKIPPED-ENFORCEMENT), check-firstrun-kind.sh (F7 SKIPPED-ENFORCEMENT), check-remediation-toggle-kind.sh.
+- Deferred: the orchestrator startup ERROR line for the generic error state does not yet carry name/code/status; Cilium still unproven.
+- F3 the two OVH production node IPs (first octets 141, 227, 158; last octets 148 and 149) in `scripts/check-chart-render.sh` and `scripts/fixtures/api-detect-test.yaml.tpl` are replaced by RFC 5737 `198.51.100.148/149`. HISTORY NOTE: those two addresses still exist in earlier LOCAL commits (introduced by b984409 feat(chart): detect API-server egress, and carried by later commits on feat/plug-and-play). History was not rewritten. Decide whether to squash or rewrite before any push.
+
+## Multi-namespace budget halt is a deferral, not a record (ADR 0011 D-budget-deferral)
+
+```
+RED   core tick-summary.spec: 2 failed (Unrecognized key "budgetHalted") -> exit 1
+RED   orchestrator run.budget-deferral.spec: 6 failed (inconclusive appended + delivered; sim $0.15 appended=10, $1.00 appended=20) ; run.scope (d) failed vs old run.ts
+RED   server setup-status.spec: 4 failed (old "in the N watched namespaces" sentence while deferred)
+GREEN same specs pass; run.spec.ts and run.cost-guards.spec.ts unmodified and green
+SIM   N=20 K=10 cap=$0.3125, input always changed: cost/call -> billed on tick 1 / records / deliveries / ticks to full coverage
+      $0.01 -> 10 / 0 / 0 / 2 ; $0.04 -> 4 / 0 / 0 / 5 ; $0.08 -> 2 / 0 / 0 / 10 ; $0.15 -> 2 / 0 / 0 / 10 ; $0.30 -> 1 / 0 / 0 / 20 ; $1.00 -> 1 / 0 / 0 / 20
+```
+Behaviour: multi mode only; no Inconclusive, no delivery, one fixed log line, tick `scope.budgetHalted: true` + `deferred`; status says "covered part of the N watched namespaces". Legacy mode, daily cap and real failures unchanged.
+Replaced stale requirement: run.scope.spec (d) expected an Inconclusive 'budget' record for the cut-off kind.
+Known limit: a call costing more than the cap runs only the first kind of each namespace per tick.
+
+## Watch scope and network defaults (ADR 0011 watch scope, ADR 0012 API egress; the plan text says 0010/0011) — P0 baselines and ADRs
+
+```
+$ helm template orbital charts/orbital -n orbital -f scripts/fixtures/ovh-shape-values.yaml --set namespace.watch=apps > scripts/fixtures/ovh-scope-baseline.yaml   -> exit 0 (chart 0.3.0 at 9b503b1, remediation.enabled=true from the fixture)
+$ grep -c 'ORBITAL_WATCH_NAMESPACE, value: "apps"' baseline -> 2 ; grep -c 'namespace: apps' -> 4 ; grep -cx '  name: orbit-workloads' -> 4 ; grep -cx '  name: orbital-remediation' -> 4
+$ bash scripts/check-chart-render.sh   -> exit 0, last line: check-chart-render: all assertions passed
+$ git diff --quiet -- charts packages && echo P0-SCOPE-OK  -> P0-SCOPE-OK
+```
+Deviations: baseline rendered from 9b503b1 (not 4e360c7); ADR numbers are 0011/0012 because 0010 is taken.
+
+### P7 live proofs (kindnet, Calico), docs, review fixes
+
+All clusters were throwaway kind clusters (`orbital-scope-check`, `orbital-fix-check`, `orbital-saas-check`) in their own `--kubeconfig` temp file, deleted by an EXIT trap. Every run printed
+`kubectl current-context after: kind-thaamiru-local (unchanged; kubeconfig checksum unchanged)` and `cluster <name> deleted`; `~/.kube/config` sha256 stayed `355dd30c...0038e`. No real provider or key. `../k8s-apps` HEAD c7e0bd5 untouched.
+
+```
+$ bash scripts/check-scope-kind.sh kindnet -> exit 0, "all scenarios passed (SKIPPED-ENFORCEMENT)": K1 (can-i matrix: list pods yes, pods/log yes, secrets/configmaps/delete no), K2, K3 (400 namespace-out-of-scope),
+    K8 (workloads scope: visited=6/6 billed=6 deferred=0 cap=$0.3125), K4, K5, K6, K7c (dropping namespace.watch=team-a fails naming both fixes; --set watch.mode=all passes), K7 (0.3.0 install),
+    K7b (legacy namespace.watch=apps outside the release namespace: guard fires, Role kept, no scope CRB created; keep or widen explicitly passes), N1 (ClusterIP + endpoint IP in the NetworkPolicy, /health ok),
+    observe: kindnet clusterIP-only => ok, N1-restored; N2 SKIPPED-ENFORCEMENT (kindnet does not enforce)
+$ ORBITAL_SCOPE_STRESS=1 bash scripts/check-scope-kind.sh kindnet -> exit 0, ok: S50 (visited=10/56 billed=10 deferred=46 cap=0.3125)
+$ bash scripts/check-scope-kind.sh calico (Calico v3.29.3) -> exit 0, all scenarios passed, no SKIPPED-ENFORCEMENT: N1 auto-detect ok on Calico (ClusterIP + 172.24.0.3), N2 wrong CIDR 192.0.2.1/32 =>
+    /health state unreachable with hint naming network.apiServer.cidrs, /api/status kube_api_unreachable, orchestrator "ERROR: Kubernetes API server unreachable"; observe: calico clusterIP-only => unreachable; N1-restored
+$ bash scripts/check-chart-upgrade-kind.sh -> exit 0 ; bash scripts/check-saas-kind.sh -> exit 0 (SKIPPED-ENFORCEMENT) ; both now isolated-kubeconfig with fd restore
+$ cilium: UNPROVEN (cilium CLI not installed)
+$ PP6-OK, grep -c 'await appendVerdict(' run.ts -> 1, PP7-OK
+```
+Review fixes landed as separate commits: guard for legacy namespace.watch outside the release namespace (2b6d6ec), rotation persisted once per run + pruned, per-run wall-clock budget, per-orbit in-flight guard (4522097), resourcesRead sums (3771680), blank numeric env (0b20e3e), stale threshold (f3f1c3e), list-mode filters rejected and exclusion-is-not-RBAC wording (0091dc5).
+Deferred: Chart.yaml is still 0.3.0 although the chart changed since the published 0.3.0 (release needs a bump with the docs pins); failure-cause string kubeUnreachable still names network.kubernetesServiceCIDR (closed enum, changing it would invalidate old ticks). (Resolved: multi-mode budget halts no longer append or deliver Inconclusive 'budget' verdicts, see ADR 0011 D-budget-deferral.)
+
+### P6 API-server self-check in /health, logs and the UI (ADR 0012 D3)
+
+```
+RED   core api-server-check: 1 failed (TypeError fetch failed -> unreachable); kube-probe.spec: 3 failed (403, tls, checkApiServer); main.spec reportApiServerAtStartup 5 failed; run.scope heartbeat 1 failed;
+      server: api-server-check.service module not found, setup-status 3 failed, health apiServer field failed; ui: fetchHealth + 11 OrbitalView/api-client failed
+GREEN core 3236 | orchestrator 323 | server 250 | ui 228 + 1 skipped ; typecheck exit 0
+```
+One probe, not two: orchestrator kube-probe.ts now delegates to core runApiServerCheck (probeKubeApi maps its state; checkApiServer returns the full status for the startup ERROR line "Kubernetes API server <state>: <fixed hint>"). The server ApiServerCheckService feeds /health.apiServer (always 200) AND the existing setup state kube_api_unreachable (deriveSetupStatus input; the status text stays a fixed sentence, the CIDR-bearing hint lives only in /health.apiServer). UI: role=alert banner "Orbital cannot reach the Kubernetes API server. <hint>" polled every 60 s; it suppresses the generic setup banner for the same state.
+Deviations: core classifier gained "TypeError fetch failed / type system -> unreachable" (kube-probe previously treated any non-numeric code as unreachable); kube-probe.spec 403 changed from 'error' to 'unauthorized' (stale requirement: one shared 401/403 classification) and TLS maps to 'error'; the chart's kubeUnreachable failure-cause string still names kubernetesServiceCIDR (changing a closed-enum member would invalidate old tick entries; deferred). GAP 3: RunConfig.heartbeat touched before each namespace of a multi-namespace run (main wires touchHeartbeat).
+
+### P5 API-server egress detection in the chart (ADR 0012)
+
+```
+RED   $ bash scripts/check-chart-render.sh -> exit 1, FAIL: OVH render must gain exactly 6 lines (new api-*/check-24 assertions, chart unchanged)
+GREEN $ bash scripts/check-chart-render.sh -> exit 0, all assertions passed: api-explicit, api-legacy-verbatim, api-offline-fails, api-conflict-fails, api-except-multi, api-ipv6,
+      api-schema-bad-cidr, api-detect-objects (7 fixture shapes through the pure helper), api-notes, ovh-scope-unchanged (exactly the 2 ORBITAL_API_SERVER_CIDRS lines),
+      real-values-ovh-scope-diff (real file, exactly the 2 added lines, 0 removed), check 24/24c (+2 lines each)
+$ check-chart-rbac / check-chart-package / check-release-version -> exit 0 ; helm lint -> 0 chart(s) failed ; full build/typecheck/lint/test + audit -> exit 0
+```
+Deviations: helm 3.16 `helm lint` turns a template `fail` into an INFO line and exits 0 (message still printed), so offline lint does not fail; offline `helm template` and `helm install --dry-run=client` do. Detection is split into a pure helper (orbital.apiServerFromObjects, tested offline) and a thin lookup wrapper; the lookup itself is only provable live (P7). check 25 and check-chart-rbac.sh also gained the explicit CIDR.
+
+### P4 server and UI across namespaces
+
+```
+RED   $ pnpm -F @orbital/server exec vitest run src/cluster/scope-resolver -> exit 1 (module not found); src/cluster (reader+controller) -> 18 failed; src/status/setup-status -> 9 failed (aggregated ticks);
+      $ pnpm -F @orbital/ui exec vitest run src/namespace-summary / components/NamespaceSummary -> exit 1 (module not found); screens/ResourcesView -> 16 failed (fetchScope missing); screens/OrbitalView -> 3 failed (no Namespace select)
+GREEN $ pnpm -F @orbital/server test -> 19 files, 230 passed ; pnpm -F @orbital/ui test -> 14 files, 217 passed | 1 skipped
+$ pnpm -r run build && pnpm typecheck && pnpm lint && CI=true pnpm test -> exit 0 (core 3235, orbits 56/77/88/117, ui 217, server 230, orchestrator 296, evals 46)
+$ bash scripts/check-chart-render.sh / check-chart-rbac.sh / check-chart-package.sh / check-release-version.sh -> exit 0 each ; pnpm audit --audit-level=high -> exit 0 (2 low)
+$ grep -n "'apps'" packages/server/src/app.module.ts || echo NO-APPS-FALLBACK -> NO-APPS-FALLBACK
+```
+GAP 1 (default-mode server pointed at 'apps'): the server now builds its scope with parseWatchScopeEnv (ORBITAL_WATCH_MODE/NAMESPACES/SELECTOR/EXCLUDE or legacy ORBITAL_WATCH_NAMESPACE); no scope env falls back to single "default" with a warning.
+setup-status: aggregated ticks (no namespace, ADR 0011 D9) produce fixed multi-namespace sentences using the watched-namespace count (`checked.namespaces`, new; `checked.namespace` null), a no-namespace-matches sentence for an empty scope, and an rbac sentence without a namespace; a scope of exactly one fixed namespace keeps the single-namespace text. PP4 allowlist covers the new templates.
+Plan deviations: ClusterReader constructor takes a ScopeSource (resolver) instead of a namespace string, existing reader specs adapted mechanically; two existing specs gained `namespaces: null` in the `checked` shape (additive field); the UI banner/health parts of the plan belong to P6.
+
+### P3 chart: four scope shapes, read-only RBAC, upgrade guard
+
+```
+RED   $ bash scripts/check-chart-render.sh -> exit 1, FAIL: expected: name: orbital-orbit-workloads-scope (scope-default-all); later RED: selector charset (value with a space accepted), NOTES scope line
+GREEN $ bash scripts/check-chart-render.sh -> exit 0, last line: check-chart-render: all assertions passed
+      new ok: scope-default-all, scope-list, scope-selector, scope-legacy, scope-exclude-adjustments, scope-conflict-fails, scope-explicit-mode-mismatch-fails,
+      scope-rbac-readonly (PP1, 6 modes), scope-remediation-not-widened, ovh-scope-unchanged (0 differing bytes vs 9b503b1), real-values-ovh-scope-diff (real file + --set remediation.enabled=true, identical to 9b503b1), scope-upgrade-guard-offline-noop
+$ helm lint charts/orbital -f scripts/fixtures/chart-check-values.yaml -> 1 chart(s) linted, 0 chart(s) failed
+$ bash scripts/check-chart-rbac.sh -> exit 0 (A1 default golden regenerated, A1b legacy golden = old default, A4-A6 pinned to namespace.watch, new A9)
+$ bash scripts/check-chart-package.sh / check-release-version.sh / check-release-version.test.sh / check-workflow-safety.sh -> exit 0
+$ kubeconform -strict on default, list+remediation, selector, legacy+remediation renders -> 10/23/10/19 valid, 0 invalid
+$ scratch kind lane orbital-scope-check (not committed): G1 guard fires from a 9b503b1 install and names both fixes; G2 legacy keeps scope; G2b guard re-fires; G3 widen; K1 can-i matrix (secrets no, configmaps no, delete no); DD4 remediation not widened (all: no namespaced delete, list: only listed ns); K4 list; K5 selector; K6 legacy -> exit 0
+$ bash scripts/check-saas-kind.sh -> exit 0 ; check-firstrun-kind.sh -> exit 0 ; check-remediation-toggle-kind.sh -> exit 0 (context kind-thaamiru-local and ~/.kube/config sha256 unchanged each time)
+```
+Deviations: legacy render proved against 9b503b1 (remediation on, chart 0.3.0), plan counts re-measured (remediation objects only exist when enabled); RBAC assertions use yq (macOS awk cannot split on a regex RS), and yq's == treats * as a glob so wildcards are matched with test().
+
+### P2 orchestrator multi-namespace fan-out
+
+```
+RED   $ pnpm -F @orbital/orchestrator exec vitest run src/run.scope -> exit 1 (14 failed: result.scope undefined / ctx.namespace unused-in-multi); instrument-client onModelCall 1 failed; 4x assemble-verdict stamping 2 failed each; main buildScopeRunFields not a function (5 failed); core tick scope/failedCount 4 failed; server health/setup-status failedCount 3 failed
+GREEN $ pnpm -F @orbital/orchestrator test -> 35 files, 296 passed (incl. run.scope PP4 grid 108 runs, PP9 spy registry, rotation-store, scoped-gate, namespace-lister, main buildScopeRunFields)
+$ pnpm -r run build && pnpm typecheck && pnpm lint && CI=true pnpm test -> exit 0 (core 3235, server 196, ui 197+1 skipped, orchestrator 296, orbits 117/56/88/77, evals 46)
+$ git diff --numstat 4e360c7 -- run.spec.ts run.cost-guards.spec.ts | awk '{d+=$2} END {exit d!=0}' -> PP7-OK (0 deleted lines)
+$ grep -c 'await appendVerdict(' packages/orchestrator/src/run.ts -> 1 (the plan's literal 'appendVerdict(' grep counts comments: 4 before and after)
+```
+Tick representation (ADR 0011 D9): one aggregated orbital.tick per orbit run, optional namespace/failedCount/scope, strict schema kept.
+
+### P1 core scope model (pure)
+
+```
+RED   $ pnpm -F @orbital/core exec vitest run scope/watch-scope  -> exit 1 (Cannot find module ./watch-scope.js); same for namespace-rotation, run-cap, api-server-check
+GREEN $ pnpm -F @orbital/core exec vitest run src/scope/  -> 3 files, 29 tests passed (PP3: 512 subset/flag combos; PP5: N 1..60 x K 1..12; PP4 cap grid)
+$ pnpm -F @orbital/core test -> 40 files, 3230 passed | 18 expected fail
+$ pnpm typecheck -> exit 0 ; pnpm lint -> exit 0
+$ git diff --quiet 4e360c7 -- packages/core/src/audit-log packages/core/src/verdict/verdict.ts packages/core/src/cost-guards.ts && echo PP6-OK -> PP6-OK
+```
+
+## Remediation toggle and first run (ADR 0010; the plan text says 0011) — P7 throwaway-kind proofs
+
+All clusters were throwaway kind clusters in their own `--kubeconfig` temp file (`orbital-remediation-check`,
+`orbital-firstrun-check`, and a scratch `orbital-calico-check`), each deleted by an EXIT trap. Every run printed
+`kubectl current-context after: kind-thaamiru-local (unchanged; kubeconfig checksum unchanged)` and
+`cluster <name> deleted`; `~/.kube/config` sha256 stayed `355dd30c…0038e`. No real provider, no real key.
+
+```
+$ bash scripts/check-remediation-toggle-kind.sh        -> exit 0, last line: check-remediation-toggle-kind: all scenarios passed
+    R2 upgrade from 4e360c7: NOTES "remediation-executor was removed", executor Deployment/SA/ClusterRole/Binding gone,
+       can-i delete rolebindings/clusterrolebindings as orbital-remediation = no, no RoleBinding names it (R5)
+    R1 orbit-workloads has no write verb (34 can-i rows, 3 self-review resources allowlisted)
+    R3 remediation.enabled=true restores executor + cluster delete; clusterRoleBindings=false removes only the cluster delete
+$ bash scripts/check-firstrun-kind.sh                  -> exit 0, last line: check-firstrun-kind: all scenarios passed (SKIPPED-ENFORCEMENT)
+    F2-pre orbit SA can GET /version = yes; F1 waiting_for_first_scan; F2 nothing_found (10 checks, 4 orbits, 1 network policy,
+    namespace firstrun-apps); F3 model_rejected; F4 model_unreachable; F5 model_not_configured (+ hint); F6 rbac_denied;
+    F8 daily_cap_reached + POST /api/scan 429 (401 without token); F9 canary/key/token absent from 7 payloads + /health + live status;
+    F9b no executor, apply 404 (401 without token); F10 jsdom renders all 7 payloads. F7 SKIPPED-ENFORCEMENT under kindnet.
+$ scratch Calico run (F7 only, not committed)           -> exit 0: kube_api_unreachable provoked on an enforcing CNI, cleared after restoring the API endpoint /32
+$ pnpm -F @orbital/orchestrator exec vitest run src/model-wire-stub.spec.ts  -> exit 0 (10 tests, incl. delayMs on 200 and 401)
+$ pnpm -r run build && pnpm typecheck && pnpm lint && CI=true pnpm test       -> exit 0 (core 3188, server 193, ui 197 + 1 skipped live-fixture, orchestrator 260, evals 46)
+$ bash scripts/check-chart-render.sh / check-chart-rbac.sh / check-chart-package.sh / check-release-version.sh  -> exit 0 each (release: ok 0.3.0)
+```
+
+Findings: default kindnet does not enforce NetworkPolicy (F7 skipped there); on Calico the chart default
+`network.kubernetesServiceCIDR=10.96.0.1/32` is already `kube_api_unreachable` because policy is evaluated after DNAT
+(set it to the API endpoint IP/32, as the README says). Review fixes F1-F6 and the namespace.watch schema landed as
+separate commits before these proofs. Plan-text deviations: ADR number (0010), F6 asserts "denied list …(RBAC)" instead of "list pods" (which orbit ticks last varies), live-fixture spec requires F1-F6+F8 by name (the plan's count of 8 is 7 without F7), stubs in orbital-evals not applied for the toggle script (no model involved).
+
 ## 2026-09-11 — Applying recommendations with human approval (first v2 feature) — BUILD COMPLETE, 8/8 PHASES
 
 **What was done:**

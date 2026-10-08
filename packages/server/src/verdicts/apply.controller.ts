@@ -1,5 +1,7 @@
-import { BadRequestException, Body, Controller, NotFoundException, Param, Post, Res } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, NotFoundException, Param, Post, Res, UseGuards } from '@nestjs/common';
+import { clusterOf, LOCAL_CLUSTER_ID, type Verdict } from '@orbital/core';
 import type { Response } from 'express';
+import { RemediationEnabledGuard } from '../remediation/remediation-enabled.guard.js';
 import { VerdictStoreService } from '../verdict-store.service.js';
 import { formatFetchError } from '../http-error.js';
 
@@ -16,6 +18,15 @@ interface ApplyRespondBody {
   confirmationCode?: string;
 }
 
+/** Second of three layers (ADR 0013 D14; the first is that stamping a remote verdict removes its action, the
+ *  third the executor's own refusal): remediation acts on the cluster Orbital runs in only, so a verdict stamped
+ *  with another cluster is refused here whatever it carries, before any other check or any proxying. */
+function assertLocalVerdict(verdict: Verdict): void {
+  if (clusterOf(verdict) !== LOCAL_CLUSTER_ID) {
+    throw new ConflictException({ error: 'remote_cluster_verdict', message: 'Remediation is only available for the cluster Orbital runs in.' });
+  }
+}
+
 function remediationBaseUrl(): string {
   return process.env.ORBITAL_REMEDIATION_BASE_URL ?? '';
 }
@@ -28,6 +39,7 @@ function remediationBaseUrl(): string {
  * real upstream status (202/400/403/404/409) to react correctly.
  */
 @Controller('api/verdicts')
+@UseGuards(RemediationEnabledGuard)
 export class ApplyController {
   constructor(private readonly store: VerdictStoreService) {}
 
@@ -35,6 +47,7 @@ export class ApplyController {
   async apply(@Param('id') id: string, @Res({ passthrough: true }) res: Response): Promise<unknown> {
     const verdict = this.store.getById(id);
     if (!verdict) throw new NotFoundException(`verdict "${id}" not found`);
+    assertLocalVerdict(verdict);
     if (!verdict.remediationAction) throw new BadRequestException('verdict has no remediationAction');
 
     // REM-FIX HIGH (cycle 5): a rejected fetch() (DNS failure, ECONNREFUSED, timeout firing)
@@ -66,6 +79,7 @@ export class ApplyController {
   ): Promise<unknown> {
     const verdict = this.store.getById(id);
     if (!verdict) throw new NotFoundException(`verdict "${id}" not found`);
+    assertLocalVerdict(verdict);
     if (!verdict.remediationAction) throw new BadRequestException('verdict has no remediationAction');
     if (body.outcome !== 'approve' && body.outcome !== 'reject') {
       throw new BadRequestException('outcome must be "approve" or "reject"');

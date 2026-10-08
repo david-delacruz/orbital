@@ -1,5 +1,7 @@
-import { describe, test, expect } from 'vitest';
+import { describe, test, expect, vi } from 'vitest';
+import type { CoreV1Api } from '@kubernetes/client-node';
 import { ToolRegistry } from '@orbital/core';
+import { createReadPodLogsTool } from '../tools/read-pod-logs.js';
 import { investigateUnusualEgressFromEvents } from './unusual-egress-from-events.js';
 import { fakeAuditStore, jsonTool, errorJsonTool, scriptedClient } from './test-helpers.js';
 
@@ -125,5 +127,48 @@ describe('investigateUnusualEgressFromEvents', () => {
     expect(seenTriagePrompts[0]).toContain('failing to pull image');
     expect(verdict.affectedAsset.pod).toBe('checkout-7d9');
     expect(store.append).toHaveBeenCalledTimes(1);
+  });
+
+  test('logs reach the triage model and the evidence log only in redacted form', async () => {
+    const secret = 'Ab12'.repeat(6);
+    const calls: string[] = [];
+    const fakeCore = {
+      readNamespacedPodLog: vi
+        .fn()
+        .mockResolvedValue('connecting to 203.0.113.66:4444\nSTRIPE_SECRET=sk_' + 'live_' + secret + '\n'),
+    } as unknown as CoreV1Api;
+    const registry = new ToolRegistry([
+      jsonTool('list_pods', { pods: [{ name: 'checkout-7d9', labels: { 'orbital.dev/incident-id': 'unusual-egress' }, containers: [{ name: 'checkout' }] }] }, calls),
+      jsonTool('list_events', { events: [] }, calls),
+      createReadPodLogsTool(fakeCore),
+    ]);
+    const triageResponse = { incidentDetected: true, subject: { namespace: 'orbital-evals', pod: 'checkout-7d9', incidentId: 'unusual-egress' }, summary: 'checkout-7d9 connects to an unregistered host.', supportingEvidenceIds: ['E1'], confidence: 0.85 };
+    const verdictResponse = { whatHappened: 'checkout-7d9 connected to 203.0.113.66:4444, an unusual egress destination.', title: 'Unusual egress detected', severity: 'MEDIUM', confidenceRationale: 'Log line shows an unregistered destination.', checked: [], recommendation: { action: 'Investigate the destination and restrict egress.', suggestedManifests: [], blastRadius: 'checkout pod network access.', reversibility: 'reversible' } };
+    const seen: Array<{ messages: unknown }> = [];
+    const base = scriptedClient({ triage: triageResponse });
+    const triageClient = {
+      ...base,
+      chat: async (req: Parameters<typeof base.chat>[0]) => {
+        seen.push({ messages: req.messages });
+        return base.chat(req);
+      },
+    };
+    const store = fakeAuditStore();
+    const verdict = await investigateUnusualEgressFromEvents({
+      registry,
+      namespace: 'orbital-evals',
+      triageClient,
+      verdictClient: scriptedClient({ verdict: verdictResponse }),
+      store,
+      now: () => '2026-09-09T12:00:00.000Z',
+    });
+
+    if (!verdict) throw new Error('expected a verdict, got null');
+    expect(fakeCore.readNamespacedPodLog).toHaveBeenCalledTimes(1);
+    const prompt = JSON.stringify(seen);
+    expect(prompt).not.toContain(secret);
+    expect(prompt).toContain('[REDACTED:');
+    expect(prompt).toContain('203.0.113.66:4444');
+    expect(JSON.stringify(vi.mocked(store.append).mock.calls)).not.toContain(secret);
   });
 });

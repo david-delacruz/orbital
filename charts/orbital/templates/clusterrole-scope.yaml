@@ -1,0 +1,30 @@
+{{- /* all and selector scopes: read-only ClusterRole + binding (ADR 0011 D2). A selector is applied by the
+application; it is not an RBAC boundary. Use watch.namespaces for least privilege. */ -}}
+{{- $mode := include "orbital.watchMode" . -}}
+{{- if or (eq $mode "all") (eq $mode "selector") -}}
+{{- $_ := include "orbital.watchScopeValidate" . -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-orbit-workloads-scope
+  labels: {{- include "orbital.labels" . | nindent 4 }}
+rules:
+{{- include "orbital.workloadsRules" . | nindent 2 }}
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-orbit-workloads-scope
+  labels: {{- include "orbital.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-orbit-workloads-scope
+subjects:
+  - kind: ServiceAccount
+    name: orbit-workloads
+    namespace: {{ .Release.Namespace }}
+{{- end }}

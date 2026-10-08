@@ -14,6 +14,9 @@ export interface InstrumentClientOpts {
   contextGate: ContextGate;
   bus: EventBus;
   runId: string;
+  /** Called once per chat() that passed the context gate, immediately before the wrapped client is
+   *  called. The multi-namespace run uses it to tell which namespaces actually cost a model call. */
+  onModelCall?: () => void;
 }
 
 function toAgentUsage(usage: Usage): AgentUsage {
@@ -59,6 +62,7 @@ export function instrumentClient(client: LLMClient, opts: InstrumentClientOpts):
         throw new ContextGateHaltError(opts.contextGate.percentFull());
       }
       const start = Date.now();
+      opts.onModelCall?.();
       try {
         const resp = await client.chat(req);
         const latencyMs = Date.now() - start;

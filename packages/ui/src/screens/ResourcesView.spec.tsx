@@ -35,6 +35,7 @@ function verdict(id: string, title: string, ref: string, severity: Verdict['seve
 describe('ResourcesView', () => {
   beforeEach(() => {
     vi.spyOn(apiClient, 'fetchInventory').mockResolvedValue(inventory);
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue(undefined);
     vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([
       verdict('VRD-API', 'Readiness probe failing on api', 'k8s://apps/pods/api-7c9d-bbbbb'),
       verdict('VRD-NP', 'NodePort exposure', 'k8s://apps/services/namespace-wide', 'MEDIUM'),
@@ -198,5 +199,106 @@ describe('ResourcesView', () => {
       fireEvent.click(await screen.findByRole('tab', { name: /Scheduled jobs/ }));
       expect(screen.queryByRole('button', { name: /^Scan (workloads|network)/ })).toBeNull();
     });
+  });
+});
+
+describe('ResourcesView namespace selector (ADR 0011)', () => {
+  const inventoryOf = (namespace: string): apiClient.Inventory => ({ ...inventory, namespace });
+  beforeEach(() => {
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  test('a truncated scope says the select lists only part of the watched namespaces', async () => {
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue({ mode: 'all', namespaces: ['team-a', 'team-b'], truncated: true, total: 700 });
+    vi.spyOn(apiClient, 'fetchInventory').mockImplementation(async (ns) => inventoryOf(ns ?? 'team-a'));
+    render(<ResourcesView onSelectVerdict={() => {}} />);
+    const note = await screen.findByRole('status');
+    expect(note.textContent).toBe('Showing 2 of 700 watched namespaces. The rest are still watched; narrow the watch scope to list them.');
+  });
+
+  test('with several namespaces in scope a Namespace select switches the inventory and the header', async () => {
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue({ mode: 'all', namespaces: ['team-a', 'team-b'] });
+    const fetchInventory = vi.spyOn(apiClient, 'fetchInventory').mockImplementation(async (ns) => inventoryOf(ns ?? 'team-a'));
+    render(<ResourcesView onSelectVerdict={() => {}} />);
+
+    await screen.findByText('ns/team-a');
+    const select = await screen.findByLabelText('Namespace');
+    expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['team-a', 'team-b']);
+
+    fireEvent.change(select, { target: { value: 'team-b' } });
+    await screen.findByText('ns/team-b');
+    expect(fetchInventory).toHaveBeenLastCalledWith('team-b');
+  });
+
+  test('with one namespace in scope there is no selector and the header is unchanged', async () => {
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue({ mode: 'single', namespaces: ['apps'] });
+    vi.spyOn(apiClient, 'fetchInventory').mockResolvedValue(inventoryOf('apps'));
+    render(<ResourcesView onSelectVerdict={() => {}} />);
+    await screen.findByText('ns/apps');
+    expect(screen.queryByLabelText('Namespace')).toBeNull();
+  });
+
+  test('an empty scope says so instead of reporting a cluster error (E1)', async () => {
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue({ mode: 'selector', namespaces: [] });
+    vi.spyOn(apiClient, 'fetchInventory').mockResolvedValue(undefined);
+    render(<ResourcesView onSelectVerdict={() => {}} />);
+    await screen.findByText('No namespaces match the watch scope.');
+    expect(screen.queryByText('Could not read the cluster.')).toBeNull();
+  });
+});
+
+describe('ResourcesView across clusters (ADR 0013)', () => {
+  const base = { namespaces: [], lastCheckedAt: null, lastOkAt: null, consecutiveFailures: 0, nextAttemptAt: null, tokenExpiresAt: null };
+  const localC: apiClient.ClusterSummary = { ...base, id: 'local', displayName: 'ovh-k3s', kind: 'in-cluster', state: 'local', message: null };
+  const remoteC = (over: Partial<apiClient.ClusterSummary> = {}): apiClient.ClusterSummary => ({
+    ...base, id: 'thaamiru', displayName: 'Thaamiru box', kind: 'remote', state: 'reachable', message: null, ...over,
+  });
+  const remoteInventory: apiClient.Inventory = { ...inventory, namespace: 'orbital-evals', pods: [{ name: 'debug-tools', phase: 'Running', ready: '1/1', restarts: 0 }] };
+
+  afterEach(() => vi.restoreAllMocks());
+
+  test('the default and "all clusters" read the local cluster with the exact pre-feature calls', async () => {
+    const inv = vi.spyOn(apiClient, 'fetchInventory').mockResolvedValue(inventory);
+    const scope = vi.spyOn(apiClient, 'fetchScope').mockResolvedValue(undefined);
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+    render(<ResourcesView onSelectVerdict={() => {}} />);
+    await screen.findByText('ns/apps');
+    expect(inv).toHaveBeenCalledWith(undefined);
+    expect(scope).toHaveBeenCalledWith();
+    inv.mockClear();
+    render(<ResourcesView onSelectVerdict={() => {}} clusters={[localC, remoteC()]} selection="*" />);
+    await waitFor(() => expect(inv).toHaveBeenCalledWith(undefined));
+    expect(inv.mock.calls.every((c) => c.length === 1)).toBe(true);
+  });
+
+  test('a selected remote cluster is read with its id, names it in the header, and only its verdicts mark resources', async () => {
+    const inv = vi.spyOn(apiClient, 'fetchInventory').mockResolvedValue(remoteInventory);
+    const scope = vi.spyOn(apiClient, 'fetchScope').mockResolvedValue({ mode: 'list', namespaces: ['orbital-evals'] });
+    const local = { ...verdict('VRD-L', 'local issue', 'k8s://orbital-evals/pods/debug-tools') };
+    const remote = { ...verdict('VRD-R', 'remote issue', 'k8s://orbital-evals/pods/debug-tools'), cluster: 'thaamiru' };
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([local, remote]);
+    const onSelect = vi.fn();
+    const { container } = render(<ResourcesView onSelectVerdict={onSelect} clusters={[localC, remoteC()]} selection="thaamiru" />);
+    await screen.findByText('ns/orbital-evals');
+    expect(inv).toHaveBeenCalledWith(undefined, 'thaamiru');
+    expect(scope).toHaveBeenCalledWith('thaamiru');
+    expect(container.querySelector('.rv-fetched')?.textContent).toContain('live from Thaamiru box');
+    // exactly one issue badge, and it opens the REMOTE verdict (the same-named local pod's verdict does not count)
+    const badge = screen.getByRole('button', { name: /1 issue, worst HIGH/ });
+    fireEvent.click(badge);
+    expect(onSelect).toHaveBeenCalledWith('VRD-R');
+    expect(onSelect).not.toHaveBeenCalledWith('VRD-L');
+  });
+
+  test('an unreachable remote cluster shows the server\'s fixed message instead of the generic one', async () => {
+    vi.spyOn(apiClient, 'fetchInventory').mockResolvedValue(undefined);
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue(undefined);
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+    const msg = 'No answer from the API server (network path, firewall, or Tailscale ACL).';
+    render(<ResourcesView onSelectVerdict={() => {}} clusters={[localC, remoteC({ state: 'unreachable', message: msg })]} selection="thaamiru" />);
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain(msg);
+    expect(alert.textContent).not.toContain('Could not read the cluster.');
   });
 });

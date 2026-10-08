@@ -1,13 +1,18 @@
-import { Controller, Get, NotFoundException, Param } from '@nestjs/common';
+import { BadRequestException, Controller, Get, NotFoundException, Param, Query } from '@nestjs/common';
+import { ClusterIdSchema, clusterOf } from '@orbital/core';
 import { VerdictStoreService } from '../verdict-store.service.js';
 
 @Controller('api/verdicts')
 export class VerdictsController {
   constructor(private readonly store: VerdictStoreService) {}
 
+  /** `?cluster=<id>` filters by the cluster a verdict is stamped with (absent = `local`). No filter lists all. */
   @Get()
-  list() {
-    return this.store.list();
+  list(@Query('cluster') cluster?: string) {
+    const all = this.store.list();
+    if (cluster === undefined) return all;
+    if (!ClusterIdSchema.safeParse(cluster).success) throw new BadRequestException({ error: 'invalid_cluster' });
+    return all.filter((v) => clusterOf(v) === cluster);
   }
 
   @Get(':id')

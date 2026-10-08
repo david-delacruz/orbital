@@ -1,0 +1,95 @@
+{{- $watchMode := include "orbital.watchMode" . -}}
+Orbital {{ .Chart.AppVersion }} installed in namespace {{ .Release.Namespace }} {{ if eq $watchMode "legacy" }}(watching {{ include "orbital.watchNamespace" . }}){{ else if eq $watchMode "list" }}(watching: {{ include "orbital.watchNamespacesCSV" . }}){{ else if eq $watchMode "selector" }}(watching namespaces labelled {{ include "orbital.watchSelectorCSV" . }}){{ else }}(watching: all namespaces except {{ include "orbital.watchExcludeCSV" . }}){{ end }}.
+{{- if or (eq $watchMode "all") (eq $watchMode "selector") }}
+RBAC: read-only ClusterRole {{ .Release.Name }}-orbit-workloads-scope (pods, pods/log, events, services, deployments, roles, rolebindings, networkpolicies, namespaces; no secrets). For least privilege use watch.namespaces. Exclusion is applied by Orbital, not by RBAC; use watch.namespaces for a real boundary.
+Upgrade guard: a release that watched one namespace (namespace.watch) must choose explicitly on helm upgrade. It only runs on a real helm upgrade (or --dry-run=server); helm template, --dry-run=client and Argo CD/GitOps never trigger it, so set namespace.watch or watch.mode explicitly there. With --reuse-values, clear a stored value with --set-string namespace.watch= (--set namespace.watch=null does not clear it).
+{{- end }}
+
+Open the control room:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/orbital-server 8080:80
+  then browse http://localhost:8080
+
+Status panel: the control room shows what Orbital is doing right now (waiting for the first scan,
+model not configured, RBAC denied, Kubernetes API unreachable, spend cap). Machine-readable:
+  curl -s http://localhost:8080/api/status      # same data as the "setup" field of /health
+
+{{- $provider := include "orbital.byoProvider" . }}
+{{- $model := .Values.models.byo.model }}
+{{- if not $model }}
+{{- if eq $provider "anthropic" }}{{ $model = "claude-sonnet-5-5" }}
+{{- else if eq $provider "openai-compatible" }}{{ $model = "byo-verdict" }}
+{{- else }}{{ $model = "(required: set models.byo.model)" }}
+{{- end }}
+{{- end }}
+{{- $triage := .Values.models.byo.triageModel }}
+{{- if not $triage }}
+{{- if eq $provider "anthropic" }}{{ $triage = "claude-haiku-4-5-20251001" }}
+{{- else }}{{ $triage = $model }}
+{{- end }}
+{{- end }}
+
+Model: {{ $provider }} / {{ $model }} (triage: {{ if .Values.models.local.baseUrl }}local {{ .Values.models.local.model }}{{ else }}{{ $triage }}, no local model{{ end }})
+{{- if .Values.models.local.baseUrl }}
+  models.local.baseUrl                       = {{ .Values.models.local.baseUrl }}
+{{- end }}
+{{- if .Values.models.byo.baseUrl }}
+  models.byo.baseUrl                         = {{ .Values.models.byo.baseUrl }}
+{{- end }}
+{{- $api := include "orbital.apiServer" . | fromJson }}
+  API server egress                          = {{ $api.cidrs | join "," }} ({{ if eq $api.source "auto" }}auto-detected{{ else if eq $api.source "legacy" }}explicit, deprecated network.kubernetesServiceCIDR{{ else }}explicit{{ end }})
+{{- if and (not .Values.models.local.baseUrl) (ne $provider "openai-compatible") }}
+
+Cluster data leaves the cluster: triage and verdict inputs (pod specs and annotations, events, RBAC objects, pod logs with best-effort secret redaction) are sent to {{ $provider }}. See docs/model-providers.md.
+{{- end }}
+{{- if include "orbital.byoExternalEgress" . }}
+
+External egress: TCP {{ .Values.models.byo.networkPolicy.external.port }} to public IPv4 (private ranges and the API server excluded).
+{{- end }}
+
+Daily spend cap: ${{ .Values.orchestrator.maxUsdPerDay }} (0 = none), per run per orbit: ${{ .Values.orchestrator.maxUsdPerRun }}
+{{- if and (or (eq $provider "anthropic") (eq $provider "openai")) (not .Values.models.byo.apiKey) (not .Values.models.byo.existingSecret) }}
+{{- $live := lookup "v1" "Secret" .Release.Namespace (printf "%s-model-keys" .Release.Name) }}
+{{- $liveKey := "" }}
+{{- if and $live $live.data (hasKey $live.data "byo-api-key") }}{{ $liveKey = index $live.data "byo-api-key" }}{{ end }}
+{{- if or (not $liveKey) (eq $liveKey ("stub" | b64enc)) }}
+
+WARNING: no models.byo API key set. Investigations will show "no model API key is configured" until you set models.byo.existingSecret (or apiKey).
+{{- end }}
+{{- end }}
+{{- range $tier := list "local" "byo" }}
+{{- $m := index $.Values.models $tier }}
+{{- if $m.existingSecret }}
+{{- if not (lookup "v1" "Secret" $.Release.Namespace $m.existingSecret) }}
+
+NOTE: models.{{ $tier }}.existingSecret={{ $m.existingSecret }} was not found in {{ $.Release.Namespace }} (or this is a dry run).
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if not .Values.server.auth.existingSecret }}
+
+NOTE: server.auth.existingSecret is empty, so apply/approve requests are rejected (read-only control room).
+{{- end }}
+
+Model API keys: leave models.<tier>.apiKey empty on upgrade to keep the stored key, or use
+models.<tier>.existingSecret. A first install with no key stores "stub".
+{{- if .Values.remediation.enabled }}
+
+Remediation: ON. remediation-executor {{ if eq $watchMode "legacy" }}can delete RoleBindings in {{ include "orbital.watchNamespace" . }}{{ if (dig "rbac" "clusterRoleBindings" true .Values.remediation) }} and ClusterRoleBindings cluster-wide{{ end }}{{ else if eq $watchMode "list" }}can delete RoleBindings in {{ include "orbital.watchNamespacesCSV" . }}{{ if (dig "rbac" "clusterRoleBindings" true .Values.remediation) }} and ClusterRoleBindings cluster-wide{{ end }}{{ else }}cannot delete namespaced RoleBindings in this watch scope (ADR 0011){{ if (dig "rbac" "clusterRoleBindings" true .Values.remediation) }}, but can delete ClusterRoleBindings cluster-wide{{ end }}{{ end }} after a human approves a verdict. See docs/decisions/0010-remediation-opt-in-and-first-run-status.md.
+{{- else }}
+
+Remediation: off (read-only install). No workload in this release can create, change or delete cluster objects; verdicts list proposed manifests as text.
+{{- if lookup "apps/v1" "Deployment" .Release.Namespace "remediation-executor" }}
+NOTE: remediation-executor was removed by this upgrade (remediation.enabled now defaults to false). To keep it, upgrade with --set remediation.enabled=true.
+{{- end }}
+{{- if .Values.delivery.approvalWebhookUrl }}
+NOTE: delivery.approvalWebhookUrl is ignored while remediation.enabled=false.
+{{- end }}
+{{- end }}
+{{- if .Values.clusters }}
+
+{{- range .Values.clusters }}
+Remote clusters: {{ .name }} ({{ .server }}, namespaces {{ join "," .watch.namespaces }}, cap ${{ .maxUsdPerDay }}/day)
+{{- end }}
+Remote credentials come from existing Secrets (keys token and ca.crt); a missing Secret only marks that cluster credential-missing. Observing a remote cluster is read-only, but its pod logs and pod specs (including plaintext env values) are readable by this install until the token expires (90 days with the documented --duration, which is Orbital's choice, not a Kubernetes limit) or the remote ServiceAccount is recreated. See docs/remote-clusters.md and docs/decisions/0013-remote-clusters-pull-over-tailnet.md.
+To remove a cluster set clusters: [] in the values file (-f) or pass --set-json 'clusters=[]'. helm upgrade --reuse-values --set clusters=null is a NO-OP (exit 0, but the ConfigMap, the egress rule and the Secret mounts stay); verify with helm get values -a and helm get manifest.
+{{- end }}

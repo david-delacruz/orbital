@@ -2,6 +2,7 @@ import { describe, test, expect, beforeEach, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
+import { ClustersService } from '../cluster/clusters.service.js';
 import { ScanController, ORCHESTRATOR_CLIENT, resolveOrchestratorPort, type OrchestratorClient } from './scan.controller.js';
 
 describe('resolveOrchestratorPort', () => {
@@ -85,5 +86,54 @@ describe('ScanController', () => {
     const res = await request(app.getHttpServer()).post('/api/scan').send({});
     expect(res.status).toBe(502);
     expect(JSON.stringify(res.body)).not.toContain('9091');
+  });
+});
+
+describe('ScanController cluster (ADR 0013)', () => {
+  let app: INestApplication;
+  const client = { get: vi.fn(), post: vi.fn() } satisfies OrchestratorClient;
+
+  beforeEach(async () => {
+    client.get.mockReset();
+    client.post.mockReset();
+    const mod = await Test.createTestingModule({
+      controllers: [ScanController],
+      providers: [
+        { provide: ORCHESTRATOR_CLIENT, useValue: client },
+        { provide: ClustersService, useValue: { knownIds: () => ['local', 'remote-b'] } },
+      ],
+    }).compile();
+    app = mod.createNestApplication();
+    await app.init();
+  });
+
+  test('a known remote cluster is forwarded with the orbits', async () => {
+    client.post.mockResolvedValue({ status: 202, body: { accepted: true } });
+    await request(app.getHttpServer()).post('/api/scan').send({ orbits: ['Network'], cluster: 'remote-b' });
+    expect(client.post).toHaveBeenCalledWith({ orbits: ['network'], cluster: 'remote-b' });
+  });
+
+  test('"local" is the default and is not forwarded', async () => {
+    client.post.mockResolvedValue({ status: 202, body: { accepted: true } });
+    await request(app.getHttpServer()).post('/api/scan').send({ cluster: 'local' });
+    expect(client.post).toHaveBeenCalledWith({});
+  });
+
+  test.each([['nope'], ['Bad Name'], [5], [['remote-b']]])('E22: an unknown or malformed cluster %j is 400 invalid_cluster before the orchestrator', async (cluster) => {
+    const res = await request(app.getHttpServer()).post('/api/scan').send({ cluster });
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ error: 'invalid_cluster' });
+    expect(client.post).not.toHaveBeenCalled();
+  });
+});
+
+describe('ScanController without a clusters service (single-cluster setup)', () => {
+  test('any cluster other than local is refused', async () => {
+    const client = { get: vi.fn(), post: vi.fn() } satisfies OrchestratorClient;
+    const mod = await Test.createTestingModule({ controllers: [ScanController], providers: [{ provide: ORCHESTRATOR_CLIENT, useValue: client }] }).compile();
+    const app = mod.createNestApplication();
+    await app.init();
+    expect((await request(app.getHttpServer()).post('/api/scan').send({ cluster: 'remote-b' })).status).toBe(400);
+    expect(client.post).not.toHaveBeenCalled();
   });
 });

@@ -1,0 +1,143 @@
+name: Release
+# Tag-only. Re-runs the full CI gate, then publishes the multi-arch image and OCI chart to GHCR,
+# signs both with cosign keyless, and attaches SBOM + SLSA provenance to the image.
+# The only credential is the ephemeral GITHUB_TOKEN. See docs/releasing.md.
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
+permissions: {}
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+  publish:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      ACTOR: ${{ github.actor }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Version lockstep
+        run: bash scripts/check-release-version.sh "$GITHUB_REF_NAME"
+      - name: Names
+        id: n
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          v="${GITHUB_REF_NAME#v}"
+          grep -qF "repository: ghcr.io/${owner}/orbital" charts/orbital/values.yaml \
+            || { echo "::error::chart default image owner != ${owner}"; exit 1; }
+          { echo "owner=$owner"; echo "version=$v"; echo "image=ghcr.io/$owner/orbital"; echo "chartrepo=oci://ghcr.io/$owner/charts"; } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+        with: { version: v3.16.1 }
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+        with: { cosign-release: v2.5.2 }
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Helm registry login
+        env: { TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: printf '%s' "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+      - name: Refuse to overwrite a published version
+        env:
+          IMAGE: ${{ steps.n.outputs.image }}
+          VERSION: ${{ steps.n.outputs.version }}
+          CHARTREPO: ${{ steps.n.outputs.chartrepo }}
+        run: |
+          # Fail closed: only an explicit "not found" answer from the registry means the version is free.
+          # Any other failure (auth, network, rate limit) stops the release instead of risking an overwrite.
+          notfound='not found|manifest unknown|name unknown|404'
+          if out=$(docker buildx imagetools inspect "$IMAGE:$VERSION" 2>&1); then
+            echo "::error::image $VERSION already exists"; exit 1
+          fi
+          grep -Eiq -e "$notfound" <<<"$out" || { echo "::error::cannot confirm image $VERSION is free: $out"; exit 1; }
+          if out=$(helm show chart "$CHARTREPO/orbital" --version "$VERSION" 2>&1); then
+            echo "::error::chart $VERSION already exists"; exit 1
+          fi
+          grep -Eiq -e "$notfound" <<<"$out" || { echo "::error::cannot confirm chart $VERSION is free: $out"; exit 1; }
+      - name: Pre-push smoke (amd64)
+        run: IMG=orbital-release:amd64 PLATFORM=linux/amd64 bash scripts/check-image-smoke.sh
+      - id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ${{ steps.n.outputs.image }}
+          flavor: latest=false
+          tags: |
+            type=semver,pattern={{version}}
+            type=sha,prefix=sha-
+          labels: |
+            org.opencontainers.image.title=orbital
+            org.opencontainers.image.description=Read-only AI agents in orbit around one Kubernetes cluster, correlated into verdicts.
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          sbom: true
+          provenance: mode=max
+      - name: Post-push smoke (arm64, by digest)
+        env:
+          IMAGE: ${{ steps.n.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: SKIP_BUILD=1 PLATFORM=linux/arm64 IMG="$IMAGE@$DIGEST" bash scripts/check-image-smoke.sh
+      - name: Sign image
+        env:
+          IMAGE: ${{ steps.n.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"
+      - name: Package and push chart
+        id: chart
+        env:
+          VERSION: ${{ steps.n.outputs.version }}
+          CHARTREPO: ${{ steps.n.outputs.chartrepo }}
+        run: |
+          helm package charts/orbital -d dist/chart
+          out=$(helm push "dist/chart/orbital-$VERSION.tgz" "$CHARTREPO" 2>&1); echo "$out"
+          d=$(awk '/^Digest:/{print $2}' <<<"$out"); [ -n "$d" ] || { echo "::error::no chart digest"; exit 1; }
+          echo "digest=$d" >> "$GITHUB_OUTPUT"
+      - name: Sign chart
+        env:
+          OWNER: ${{ steps.n.outputs.owner }}
+          DIGEST: ${{ steps.chart.outputs.digest }}
+        run: cosign sign --yes "ghcr.io/$OWNER/charts/orbital@$DIGEST"
+      - name: Verify signatures
+        env:
+          OWNER: ${{ steps.n.outputs.owner }}
+          IMAGE: ${{ steps.n.outputs.image }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+          CHART_DIGEST: ${{ steps.chart.outputs.digest }}
+        run: |
+          id="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}"
+          iss=https://token.actions.githubusercontent.com
+          cosign verify --certificate-identity "$id" --certificate-oidc-issuer "$iss" "$IMAGE@$IMAGE_DIGEST" >/dev/null
+          cosign verify --certificate-identity "$id" --certificate-oidc-issuer "$iss" "ghcr.io/$OWNER/charts/orbital@$CHART_DIGEST" >/dev/null
+      - name: Summary
+        env:
+          OWNER: ${{ steps.n.outputs.owner }}
+          VERSION: ${{ steps.n.outputs.version }}
+          IMAGE: ${{ steps.n.outputs.image }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+          CHART_DIGEST: ${{ steps.chart.outputs.digest }}
+        run: |
+          { echo "### orbital $VERSION";
+            echo "- image: \`$IMAGE@$IMAGE_DIGEST\`";
+            echo "- chart: \`ghcr.io/$OWNER/charts/orbital@$CHART_DIGEST\`";
+            echo "- packages are created PRIVATE; making them public is a manual step (docs/releasing.md)"; } >> "$GITHUB_STEP_SUMMARY"

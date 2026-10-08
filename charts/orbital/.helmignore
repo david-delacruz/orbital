@@ -1,0 +1,8 @@
+.DS_Store
+*.tgz
+*.orig
+*.rej
+*~
+.git/
+.idea/
+.vscode/

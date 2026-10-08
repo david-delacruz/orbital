@@ -1,3 +1,12 @@
+{{- if and (eq (include "orbital.byoProvider" .) "openai-compatible") (not .Values.models.byo.baseUrl) }}
+{{- fail "models.byo.baseUrl is required for provider openai-compatible (or set models.byo.provider=anthropic|openai to use a SaaS API with just a key)" }}
+{{- end }}
+{{- if and (eq (include "orbital.byoProvider" .) "openai") (not .Values.models.byo.model) }}
+{{- fail "models.byo.model is required for provider openai" }}
+{{- end }}
+{{- if and (eq (include "orbital.byoProvider" .) "anthropic") (regexMatch "/v1/?$" (.Values.models.byo.baseUrl | toString)) }}
+{{- fail "models.byo.baseUrl for provider anthropic must be the gateway root without the /v1 suffix (the client appends /v1/messages)" }}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -15,6 +24,10 @@ spec:
   template:
     metadata:
       labels: { app: orchestrator }
+      {{- if .Values.clusters }}
+      # A changed clusters list restarts the pod; the credentials (Secret volumes) rotate without one.
+      annotations: { checksum/clusters: {{ include "orbital.clustersJson" . | sha256sum | quote }} }
+      {{- end }}
     spec:
       serviceAccountName: orbit-workloads
       # Both containers now run as node:22-alpine's built-in non-root `node` user (uid 1000,
@@ -29,6 +42,10 @@ spec:
       # available in this environment — see progress.md verification notes.
       securityContext:
         fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
       volumes:
         {{- if .Values.evidenceLog.persistence.enabled }}
         - { name: evidence-log, persistentVolumeClaim: { claimName: "{{ .Release.Name }}-evidence-log" } }
@@ -36,23 +53,67 @@ spec:
         - { name: evidence-log, emptyDir: {} }
         {{- end }}
         - { name: policy-config, configMap: { name: "{{ .Release.Name }}-policy" } }
+        {{- if .Values.clusters }}
+        {{- $_ := include "orbital.clustersValidate" . }}
+        - { name: clusters-config, configMap: { name: "{{ .Release.Name }}-clusters" } }
+        {{- range .Values.clusters }}
+        # Remote cluster {{ .name }}: an EXISTING Secret with the keys token and ca.crt (ADR 0013 D5). optional:
+        # a missing Secret never stops the pod or the local orbits; that cluster just reports credential-missing.
+        - name: cluster-creds-{{ .name }}
+          secret:
+            secretName: {{ .existingSecret | quote }}
+            optional: true
+            defaultMode: 0440
+            items:
+              - { key: token, path: token }
+              - { key: ca.crt, path: ca.crt }
+        {{- end }}
+        {{- end }}
       containers:
         - name: orchestrator
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: "{{ include "orbital.image" . }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext: {{- include "orbital.containerSecurityContext" . | nindent 12 }}
           command: ["node", "packages/orchestrator/dist/main.js"]
           env:
+            {{- if eq (include "orbital.watchMode" .) "legacy" }}
             - { name: ORBITAL_WATCH_NAMESPACE, value: "{{ include "orbital.watchNamespace" . }}" }
+            {{- else }}
+            {{- include "orbital.watchEnv" . | nindent 12 }}
+            - { name: ORBITAL_MAX_NAMESPACES_PER_RUN, value: "{{ dig "maxNamespacesPerRun" 10 .Values.orchestrator }}" }
+            - { name: ORBITAL_DAILY_CAP_MIN_TICKS, value: "{{ dig "dailyCapMinTicks" 4 .Values.orchestrator }}" }
+            {{- $maxRun := dig "maxRunSeconds" nil .Values.orchestrator }}
+            {{- if not (kindIs "invalid" $maxRun) }}
+            - { name: ORBITAL_MAX_RUN_SECONDS, value: "{{ $maxRun }}" }
+            {{- end }}
+            {{- end }}
+            {{- if .Values.models.local.baseUrl }}
             - { name: ORBITAL_MODEL_LOCAL_BASE_URL, value: "{{ required "models.local.baseUrl is required" .Values.models.local.baseUrl }}" }
             - { name: ORBITAL_MODEL_LOCAL_MODEL, value: "{{ .Values.models.local.model }}" }
             - name: ORBITAL_MODEL_LOCAL_API_KEY
               valueFrom:
-                secretKeyRef: { name: "{{ .Release.Name }}-model-keys", key: local-api-key }
-            - { name: ORBITAL_MODEL_BYO_BASE_URL, value: "{{ required "models.byo.baseUrl is required" .Values.models.byo.baseUrl }}" }
+                secretKeyRef: { name: {{ include "orbital.modelKeySecretName" (dict "root" $ "tier" "local") | quote }}, key: {{ include "orbital.modelKeySecretKey" (dict "root" $ "tier" "local") | quote }} }
+            {{- end }}
+            - { name: ORBITAL_MODEL_BYO_PROVIDER, value: "{{ include "orbital.byoProvider" . }}" }
+            {{- if .Values.models.byo.baseUrl }}
+            - { name: ORBITAL_MODEL_BYO_BASE_URL, value: "{{ .Values.models.byo.baseUrl }}" }
+            {{- end }}
+            {{- if and (eq (include "orbital.byoProvider" .) "anthropic") .Values.models.byo.baseUrl }}
+            - { name: ANTHROPIC_BASE_URL, value: "{{ .Values.models.byo.baseUrl }}" }
+            {{- end }}
             - { name: ORBITAL_MODEL_BYO_MODEL, value: "{{ .Values.models.byo.model }}" }
+            - { name: ORBITAL_MODEL_BYO_TRIAGE_MODEL, value: "{{ .Values.models.byo.triageModel }}" }
+            {{- with .Values.models.byo.pricing }}
+            {{- if not (kindIs "invalid" .inputUsdPerMtok) }}
+            - { name: ORBITAL_MODEL_BYO_PRICE_IN, value: "{{ .inputUsdPerMtok }}" }
+            {{- end }}
+            {{- if not (kindIs "invalid" .outputUsdPerMtok) }}
+            - { name: ORBITAL_MODEL_BYO_PRICE_OUT, value: "{{ .outputUsdPerMtok }}" }
+            {{- end }}
+            {{- end }}
             - name: ORBITAL_MODEL_BYO_API_KEY
               valueFrom:
-                secretKeyRef: { name: "{{ .Release.Name }}-model-keys", key: byo-api-key }
+                secretKeyRef: { name: {{ include "orbital.modelKeySecretName" (dict "root" $ "tier" "byo") | quote }}, key: {{ include "orbital.modelKeySecretKey" (dict "root" $ "tier" "byo") | quote }} }
             - { name: ORBITAL_MODEL_FALLBACK, value: "{{ .Values.models.byo.fallback }}" }
             - { name: ORBITAL_SCHEDULE_INTERVAL_MS, value: "{{ .Values.orchestrator.scheduleIntervalMs }}" }
             - { name: ORBITAL_MAX_USD_PER_RUN, value: "{{ .Values.orchestrator.maxUsdPerRun }}" }
@@ -64,6 +125,7 @@ spec:
             - { name: ORBITAL_RETENTION_MIN_SWEEP_INTERVAL_MS, value: "{{ .Values.retention.minSweepIntervalMs }}" }
             - { name: ORBITAL_POLICY_PATH, value: "/etc/orbital/policy.json" }
             - { name: ORBITAL_INTERNAL_AUDIT_PORT, value: "{{ .Values.orchestrator.internalAuditPort }}" }
+            - { name: ORBITAL_REMEDIATION_ENABLED, value: "{{ .Values.remediation.enabled | default false }}" }
             {{- if .Values.delivery.slack.webhookUrl }}
             - { name: ORBITAL_SLACK_WEBHOOK_URL, value: "{{ .Values.delivery.slack.webhookUrl }}" }
             {{- end }}
@@ -73,9 +135,19 @@ spec:
             {{- if .Values.delivery.webhook.url }}
             - { name: ORBITAL_WEBHOOK_URL, value: "{{ .Values.delivery.webhook.url }}" }
             {{- end }}
+            - { name: ORBITAL_API_SERVER_CIDRS, value: "{{ include "orbital.apiServerCIDRsCSV" . }}" }
+            {{- if .Values.clusters }}
+            - { name: ORBITAL_CLUSTERS_PATH, value: /etc/orbital-clusters/config/clusters.json }
+            {{- end }}
           volumeMounts:
             - { name: evidence-log, mountPath: /data }
             - { name: policy-config, mountPath: /etc/orbital }
+            {{- if .Values.clusters }}
+            - { name: clusters-config, mountPath: /etc/orbital-clusters/config, readOnly: true }
+            {{- range .Values.clusters }}
+            - { name: cluster-creds-{{ .name }}, mountPath: /etc/orbital-clusters/creds/{{ .name }}, readOnly: true }
+            {{- end }}
+            {{- end }}
           resources: {{- .Values.orchestrator.resources | toYaml | nindent 12 }}
           # No HTTP surface to probe (P4.9 REM-FIX HIGH) — the scheduler loop (scheduler.ts)
           # touches this file's mtime once on start and once per tick; a hung-but-not-crashed
@@ -102,13 +174,19 @@ spec:
             periodSeconds: 30
             failureThreshold: 3
         - name: server
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: "{{ include "orbital.image" . }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext: {{- include "orbital.containerSecurityContext" . | nindent 12 }}
           command: ["node", "packages/server/dist/main.js"]
           env:
             - { name: PORT, value: "{{ .Values.server.port }}" }
+            {{- if eq (include "orbital.watchMode" .) "legacy" }}
             # Namespace the read-only cluster reader (resources view, verdict re-check) may read.
             - { name: ORBITAL_WATCH_NAMESPACE, value: "{{ include "orbital.watchNamespace" . }}" }
+            {{- else }}
+            # What the read-only cluster reader (resources view, verdict re-check) may read (ADR 0011).
+            {{- include "orbital.watchEnv" . | nindent 12 }}
+            {{- end }}
             - { name: ORBITAL_AUDIT_LOG_PATH, value: "/data/evidence.jsonl" }
             - { name: ORBITAL_UI_DIST_PATH, value: "/repo/packages/ui/dist" }
             # REM-FIX CRITICAL (post-close holistic recheck, finding 2): server needs the same
@@ -116,7 +194,10 @@ spec:
             # can compute staleness (>2.5x this interval since the evidence log's last entry)
             # without guessing at a hardcoded default that might not match the real deployment.
             - { name: ORBITAL_SCHEDULE_INTERVAL_MS, value: "{{ .Values.orchestrator.scheduleIntervalMs }}" }
+            - { name: ORBITAL_REMEDIATION_ENABLED, value: "{{ .Values.remediation.enabled | default false }}" }
+            {{- if .Values.remediation.enabled }}
             - { name: ORBITAL_REMEDIATION_BASE_URL, value: "http://orbital-remediation-internal:{{ .Values.remediation.port }}" }
+            {{- end }}
             {{- if .Values.cluster.name }}
             - { name: ORBITAL_CLUSTER_NAME, value: {{ .Values.cluster.name | quote }} }
             {{- end }}
@@ -131,10 +212,22 @@ spec:
               valueFrom:
                 secretKeyRef: { name: {{ .Values.server.auth.existingSecret | quote }}, key: token }
             {{- end }}
+            - { name: ORBITAL_API_SERVER_CIDRS, value: "{{ include "orbital.apiServerCIDRsCSV" . }}" }
+            {{- if .Values.clusters }}
+            # The server reads the same clusters.json and re-validates the cap reserve with the global cap.
+            - { name: ORBITAL_CLUSTERS_PATH, value: /etc/orbital-clusters/config/clusters.json }
+            - { name: ORBITAL_MAX_USD_PER_DAY, value: "{{ .Values.orchestrator.maxUsdPerDay }}" }
+            {{- end }}
           ports:
             - { containerPort: {{ .Values.server.port }} }
           volumeMounts:
             - { name: evidence-log, mountPath: /data, readOnly: true }
+            {{- if .Values.clusters }}
+            - { name: clusters-config, mountPath: /etc/orbital-clusters/config, readOnly: true }
+            {{- range .Values.clusters }}
+            - { name: cluster-creds-{{ .name }}, mountPath: /etc/orbital-clusters/creds/{{ .name }}, readOnly: true }
+            {{- end }}
+            {{- end }}
           resources: {{- .Values.server.resources | toYaml | nindent 12 }}
           readinessProbe:
             httpGet: { path: /health, port: {{ .Values.server.port }} }

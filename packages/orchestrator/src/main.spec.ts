@@ -8,6 +8,7 @@ import * as runModule from './run.js';
 import * as schedulerModule from './scheduler.js';
 import {
   runInitialAndSchedule, stopSchedulers, startOrbits, exitIfAllOrbitsFailed, createInternalAuditListener,
+  buildScopeRunFields, reportApiServerAtStartup, startLoops, exitIfAllLoopsFailed, stopLoops,
 } from './main.js';
 
 // ---------------------------------------------------------------------------
@@ -362,6 +363,23 @@ describe('createInternalAuditListener', () => {
     const body = await res.json();
     expect(body).toEqual(appendedEntry);
   });
+
+  test('acceptAuditEvents:false refuses POST /internal/audit-events with 404 not_found and never appends', async () => {
+    const append = vi.fn();
+    const server = createInternalAuditListener({ append } as never, undefined, { acceptAuditEvents: false });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    const baseUrl = `http://localhost:${(server.address() as AddressInfo).port}`;
+
+    const res = await fetch(`${baseUrl}/internal/audit-events`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tool: 'remediation.requested', timestamp: 't', actor: 'a', args: {}, decision: 'require_approval' }),
+    });
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'not_found' });
+    expect(append).not.toHaveBeenCalled();
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -529,5 +547,210 @@ describe('createInternalAuditListener scan routes', () => {
   test('without a scan service the route does not exist', async () => {
     const base = await start(undefined);
     expect((await fetch(`${base}/internal/scan`)).status).toBe(404);
+  });
+});
+
+describe('buildScopeRunFields (ADR 0011)', () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const deps = () => {
+    const lister = vi.fn(async () => [{ name: 'team-a' }, { name: 'kube-system' }, { name: 'orbital' }]);
+    const rotation = { order: vi.fn((_o: string, ns: string[]) => ns), markVisited: vi.fn() };
+    return {
+      lister, rotation,
+      createLister: vi.fn((_selector?: string) => lister),
+      createRotation: vi.fn((_path: string) => rotation),
+    };
+  };
+  const setEnv = (env: Record<string, string>) => {
+    for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);
+  };
+
+  test('legacy env: no scope, the namespace and the per-run cap pass through unchanged', () => {
+    setEnv({ ORBITAL_WATCH_NAMESPACE: 'apps', ORBITAL_MAX_USD_PER_RUN: '5', ORBITAL_MAX_USD_PER_DAY: '5' });
+    const d = deps();
+    const f = buildScopeRunFields(process.env, d);
+    expect(f.scope).toBeUndefined();
+    expect(f.namespace).toBe('apps');
+    expect(f.maxUsdPerRun).toBe(5);
+    expect(d.createLister).not.toHaveBeenCalled();
+    expect(d.createRotation).not.toHaveBeenCalled();
+  });
+
+  test('multi mode: the per-run wall-clock budget defaults to 80% of the schedule interval (at least 60 s) and can be set or disabled', () => {
+    const budget = (env: Record<string, string>) => {
+      vi.unstubAllEnvs();
+      setEnv({ ORBITAL_WATCH_MODE: 'all', ...env });
+      return buildScopeRunFields(process.env, deps()).scope!.maxRunMs;
+    };
+    expect(budget({})).toBe(60_000); // default interval 60 s: 80% = 48 s, floored to 60 s
+    expect(budget({ ORBITAL_SCHEDULE_INTERVAL_MS: '900000' })).toBe(720_000);
+    expect(budget({ ORBITAL_SCHEDULE_INTERVAL_MS: '900000', ORBITAL_MAX_RUN_SECONDS: '30' })).toBe(30_000);
+    expect(budget({ ORBITAL_MAX_RUN_SECONDS: '0' })).toBe(0);
+  });
+
+  test.each(['', ' ', '\t'])('a blank numeric env %j is unset, not 0 (which would mean unlimited namespaces)', (blank) => {
+    setEnv({ ORBITAL_WATCH_MODE: 'all', ORBITAL_MAX_NAMESPACES_PER_RUN: blank, ORBITAL_MAX_USD_PER_DAY: blank, ORBITAL_MAX_RUN_SECONDS: blank });
+    const f = buildScopeRunFields(process.env, deps());
+    expect(f.scope!.maxNamespacesPerRun).toBe(10);
+    expect(f.scope!.maxRunMs).toBe(60_000);
+  });
+
+  test('all mode: clamps the per-run cap to the daily share, defaults K to 10, resolves live namespaces through the scope', async () => {
+    setEnv({
+      ORBITAL_WATCH_MODE: 'all', ORBITAL_WATCH_EXCLUDE: 'kube-system,orbital',
+      ORBITAL_MAX_USD_PER_RUN: '5', ORBITAL_MAX_USD_PER_DAY: '5',
+    });
+    const d = deps();
+    const f = buildScopeRunFields(process.env, d);
+    expect(f.maxUsdPerRun).toBe(0.3125);
+    expect(f.scope).toBeDefined();
+    expect(f.scope!.mode).toBe('all');
+    expect(f.scope!.maxNamespacesPerRun).toBe(10);
+    expect(await f.scope!.resolve()).toEqual(['team-a']);
+    expect(d.createLister).toHaveBeenCalledWith(undefined);
+    expect(d.createRotation).toHaveBeenCalledWith('/data/scope-rotation.json');
+  });
+
+  test('selector mode passes the selector to the lister; K, the min-ticks divisor and the state path come from env', () => {
+    setEnv({
+      ORBITAL_WATCH_MODE: 'selector', ORBITAL_WATCH_SELECTOR: 'team=x',
+      ORBITAL_MAX_NAMESPACES_PER_RUN: '3', ORBITAL_DAILY_CAP_MIN_TICKS: '8',
+      ORBITAL_MAX_USD_PER_RUN: '5', ORBITAL_MAX_USD_PER_DAY: '16',
+      ORBITAL_SCOPE_ROTATION_STATE_PATH: '/tmp/rot.json',
+    });
+    const d = deps();
+    const f = buildScopeRunFields(process.env, d);
+    expect(d.createLister).toHaveBeenCalledWith('team=x');
+    expect(d.createRotation).toHaveBeenCalledWith('/tmp/rot.json');
+    expect(f.scope).toMatchObject({ mode: 'selector', maxNamespacesPerRun: 3 });
+    expect(f.maxUsdPerRun).toBe(0.5);
+  });
+
+  test('list mode resolves to exactly the listed namespaces without listing the cluster', async () => {
+    setEnv({ ORBITAL_WATCH_MODE: 'list', ORBITAL_WATCH_NAMESPACES: 'b,a' });
+    const d = deps();
+    const f = buildScopeRunFields(process.env, d);
+    expect(await f.scope!.resolve()).toEqual(['a', 'b']);
+    expect(d.lister).not.toHaveBeenCalled();
+    expect(f.maxUsdPerRun).toBeUndefined();
+  });
+
+  test('without any scope variable it throws a clear error', () => {
+    expect(() => buildScopeRunFields({}, deps())).toThrow(/no watch scope configured/);
+  });
+});
+
+describe('reportApiServerAtStartup (ADR 0012 D3)', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const status = (state: string, hint: string | null) => ({ state, checkedAt: null, hint }) as never;
+
+  test('an unreachable API logs one ERROR line that starts with the fixed phrase and carries the hint', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await reportApiServerAtStartup(async () => status('unreachable', 'HINT network.apiServer.cidrs'));
+    expect(err).toHaveBeenCalledTimes(1);
+    expect(err.mock.calls[0]![0]).toBe('[orchestrator] ERROR: Kubernetes API server unreachable: HINT network.apiServer.cidrs');
+  });
+
+  test.each(['ok', 'not-in-cluster', 'pending'])('state %s logs nothing', async (state) => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await reportApiServerAtStartup(async () => status(state, null));
+    expect(err).not.toHaveBeenCalled();
+  });
+
+  test('a failing check never throws out of the startup path', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(reportApiServerAtStartup(async () => { throw new Error('boom'); })).resolves.toBeUndefined();
+    expect(err).not.toHaveBeenCalled();
+  });
+});
+
+describe('startLoops / exitIfAllLoopsFailed / stopLoops (any number of orbit loops, ADR 0013)', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const handle = (stop: () => void = vi.fn()) => ({ stop }) as never;
+
+  test('startLoops returns the handles in order, logs each rejection by label and never rejects', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const h1 = handle();
+    const h3 = handle();
+    const out = await startLoops([
+      { label: 'workloads', promise: Promise.resolve(h1) },
+      { label: 'network@remote-b', promise: Promise.reject(new Error('boom')) },
+      { label: 'identity', promise: Promise.resolve(h3) },
+    ]);
+    expect(out).toEqual([h1, undefined, h3]);
+    expect(err).toHaveBeenCalledWith('[orchestrator] network@remote-b failed to start:', expect.any(Error));
+  });
+
+  test('exitIfAllLoopsFailed exits only when every loop failed', () => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    exitIfAllLoopsFailed([undefined, handle()]);
+    expect(exit).not.toHaveBeenCalled();
+    exitIfAllLoopsFailed([undefined, undefined]);
+    expect(exit).toHaveBeenCalledWith(1);
+  });
+
+  test('stopLoops stops every handle even when one throws', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const a = vi.fn();
+    const c = vi.fn();
+    stopLoops([handle(a), handle(() => { throw new Error('x'); }), undefined, handle(c)]);
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(c).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('createInternalAuditListener cluster routes (ADR 0013)', () => {
+  let servers: Server[] = [];
+  afterEach(async () => {
+    await Promise.all(servers.map((s) => new Promise<void>((resolve) => s.close(() => resolve()))));
+    servers = [];
+  });
+  const health = { id: 'remote-b', state: 'reachable' };
+
+  async function start(opts: Parameters<typeof createInternalAuditListener>[2], scan?: unknown): Promise<string> {
+    const server = createInternalAuditListener({ append: vi.fn() } as never, scan as never, opts);
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    return `http://localhost:${(server.address() as AddressInfo).port}`;
+  }
+
+  test('GET /internal/clusters returns the remote cluster health array', async () => {
+    const base = await start({ clusters: () => [health as never] });
+    const res = await fetch(`${base}/internal/clusters`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual([health]);
+  });
+
+  test('without a cluster source the route does not exist (404, unchanged behaviour)', async () => {
+    const base = await start({});
+    expect((await fetch(`${base}/internal/clusters`)).status).toBe(404);
+  });
+
+  test('a non-GET is refused with 405', async () => {
+    const base = await start({ clusters: () => [] });
+    expect((await fetch(`${base}/internal/clusters`, { method: 'POST' })).status).toBe(405);
+  });
+
+  test('POST /internal/scan forwards a valid cluster and refuses an invalid one before the scan service', async () => {
+    const request = vi.fn(() => ({ accepted: true, orbits: ['workloads'], cluster: 'remote-b' }));
+    const base = await start({}, { status: vi.fn(), request });
+    const post = (body: unknown) => fetch(`${base}/internal/scan`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    expect((await post({ orbits: ['workloads'], cluster: 'remote-b' })).status).toBe(202);
+    expect(request).toHaveBeenCalledWith(['workloads'], 'remote-b');
+    request.mockClear();
+    for (const bad of ['Bad Name', 5, '', 'x'.repeat(40)]) {
+      const res = await post({ cluster: bad });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'invalid_cluster' });
+    }
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  test('an unknown-cluster refusal maps to 400', async () => {
+    const base = await start({}, { status: vi.fn(), request: () => ({ accepted: false, reason: 'unknown-cluster', message: 'm' }) });
+    const res = await fetch(`${base}/internal/scan`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cluster: 'nope' }) });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ reason: 'unknown-cluster' });
   });
 });

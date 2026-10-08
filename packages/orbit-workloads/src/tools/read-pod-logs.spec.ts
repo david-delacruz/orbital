@@ -1,5 +1,6 @@
 import { describe, test, expect, vi } from 'vitest';
 import type { CoreV1Api } from '@kubernetes/client-node';
+import { redactSecrets } from '@orbital/core';
 import { createReadPodLogsTool } from './read-pod-logs.js';
 
 function fakeCore(logText: string): CoreV1Api {
@@ -28,7 +29,22 @@ describe('read_pod_logs tool', () => {
       container: 'checkout',
       tailLines: 200,
       timestamps: true,
+      limitBytes: 1_048_576,
     });
+  });
+
+  test('always bounds the response size with a 1 MiB limitBytes, whatever tailLines is requested', async () => {
+    const core = fakeCore('log line');
+    const tool = createReadPodLogsTool(core);
+    await tool.execute({
+      name: 'checkout-7d9',
+      namespace: 'orbital-evals',
+      container: 'checkout',
+      tailLines: 500,
+    });
+    expect(core.readNamespacedPodLog).toHaveBeenCalledWith(
+      expect.objectContaining({ limitBytes: 1_048_576 }),
+    );
   });
 
   test('clamps an oversized tailLines request to the 500-line maximum', async () => {
@@ -107,5 +123,33 @@ describe('read_pod_logs tool', () => {
       type: 'object',
       required: ['name', 'namespace', 'container'],
     });
+  });
+
+  test('redacts secret values before returning logs (tool boundary)', async () => {
+    const raw =
+      '2026-09-09T10:00:00Z DB_PASSWORD=hunter2\n' +
+      '2026-09-09T10:00:01Z Authorization: Bearer abcdefghijklmnop1234\n' +
+      '2026-09-09T10:00:02Z GET /healthz 200\n';
+    const tool = createReadPodLogsTool(fakeCore(raw));
+    const parsed = JSON.parse(
+      await tool.execute({ name: 'checkout-7d9', namespace: 'orbital-evals', container: 'checkout' }),
+    );
+    expect(parsed.logs).not.toContain('hunter2');
+    expect(parsed.logs).not.toContain('abcdefghijklmnop1234');
+    expect(parsed.logs).toContain('DB_PASSWORD=[REDACTED:secret]');
+    expect(parsed.logs).toContain('Authorization: Bearer [REDACTED:bearer]');
+    expect(parsed.logs).toContain('2026-09-09T10:00:02Z GET /healthz 200\n');
+    expect(Object.keys(parsed)).toEqual(['logs']);
+  });
+
+  test('output equals JSON.stringify({ logs: redactSecrets(raw) })', async () => {
+    const raw = 'x password=abc123 y\nBearer abcdefghijklmnop1234\nplain line\n';
+    const tool = createReadPodLogsTool(fakeCore(raw));
+    const result = await tool.execute({
+      name: 'checkout-7d9',
+      namespace: 'orbital-evals',
+      container: 'checkout',
+    });
+    expect(result).toBe(JSON.stringify({ logs: redactSecrets(raw) }));
   });
 });

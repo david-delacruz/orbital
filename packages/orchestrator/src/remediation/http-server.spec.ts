@@ -94,6 +94,34 @@ describe('createRemediationHttpServer', () => {
     expect(res.status).toBe(400);
   });
 
+  test('POST /apply for a verdict of a remote cluster -> 400 remote_cluster_verdict, broker never called (ADR 0013 D14)', async () => {
+    const requestSpy = vi.fn().mockReturnValue(new Promise(() => {}));
+    const { server, baseUrl } = await startServer({ broker: { request: requestSpy } });
+    servers.push(server);
+
+    // Even a tampered remote verdict that still carries a remediationAction is refused.
+    const res = await fetch(`${baseUrl}/apply`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ verdict: { ...fakeVerdict(), cluster: 'remote-b' } }),
+    });
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'remote_cluster_verdict' });
+    expect(requestSpy).not.toHaveBeenCalled();
+  });
+
+  test('POST /apply for a verdict explicitly stamped local is still accepted', async () => {
+    const { server, baseUrl } = await startServer();
+    servers.push(server);
+
+    const res = await fetch(`${baseUrl}/apply`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ verdict: { ...fakeVerdict(), cluster: 'local' } }),
+    });
+
+    expect(res.status).toBe(202);
+  });
+
   test('POST /apply with a resourceKind outside the allowed enum -> 400, broker.request never called', async () => {
     const requestSpy = vi.fn().mockReturnValue(new Promise(() => {}));
     const { server, baseUrl } = await startServer({ broker: { request: requestSpy } });

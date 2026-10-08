@@ -14,10 +14,13 @@ type Phase = 'idle' | 'starting' | 'running' | 'done' | 'failed';
  *  namespace. New findings arrive through the live feed, so this only reports progress. */
 export function ScanButton({
   orbits,
+  cluster,
   label,
   onDone,
 }: {
   orbits?: string[];
+  /** Scan this remote cluster instead of the local one (the server validates the id). */
+  cluster?: string;
   label: string;
   onDone?: () => void;
 }) {
@@ -57,7 +60,7 @@ export function ScanButton({
   const start = async () => {
     setMessage(undefined);
     setPhase('starting');
-    const result = await requestScan(orbits);
+    const result = await (cluster ? requestScan(orbits, cluster) : requestScan(orbits));
     if (!mounted.current) return;
     if (!result.ok) {
       setPhase('idle');

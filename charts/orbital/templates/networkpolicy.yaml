@@ -1,8 +1,9 @@
+{{- $_ := include "orbital.byoExternalValidate" . }}
 {{- if and .Values.models.local.baseUrl (not .Values.models.local.networkPolicy.podSelector) }}
 {{- fail "models.local.baseUrl is set but models.local.networkPolicy.podSelector is not — egress to this model would be silently blocked. Set models.local.networkPolicy.podSelector (and namespaceSelector) to match." }}
 {{- end }}
-{{- if and .Values.models.byo.baseUrl (not .Values.models.byo.networkPolicy.podSelector) }}
-{{- fail "models.byo.baseUrl is set but models.byo.networkPolicy.podSelector is not — egress to this model would be silently blocked. Set models.byo.networkPolicy.podSelector (and namespaceSelector) to match." }}
+{{- if and (not .Values.models.byo.networkPolicy.podSelector) (not (include "orbital.byoExternalEgress" .)) }}
+{{- fail "models.byo needs an egress path: set models.byo.networkPolicy.podSelector (+namespaceSelector) for an in-cluster endpoint, or models.byo.networkPolicy.external.mode=on for a SaaS/external endpoint (default for provider anthropic/openai)." }}
 {{- end }}
 {{- if and .Values.models.local.networkPolicy.podSelector (not .Values.models.local.networkPolicy.namespaceSelector) }}
 {{- fail "models.local.networkPolicy.podSelector is set but namespaceSelector is not — an empty namespaceSelector matches ALL namespaces, not just this one. Set namespaceSelector explicitly." }}
@@ -30,16 +31,33 @@ spec:
       ports:
         - { protocol: UDP, port: 53 }
         - { protocol: TCP, port: 53 }
+    {{- $api := include "orbital.apiServer" . | fromJson }}
     - to:
-        - ipBlock: { cidr: {{ .Values.network.kubernetesServiceCIDR | quote }} }
+        {{- range $api.cidrs }}
+        - ipBlock: { cidr: {{ . | quote }} }
+        {{- end }}
       ports:
-        - { protocol: TCP, port: 443 }
-        - { protocol: TCP, port: 6443 }
+        {{- range $api.ports }}
+        - { protocol: TCP, port: {{ . | int }} }
+        {{- end }}
+    {{- if .Values.clusters }}
+    {{- $_c := include "orbital.clustersValidate" . }}
+    {{- range .Values.clusters }}
+    # Remote cluster {{ .name }}: its API server only, one host, one port (ADR 0013 D8). A separate rule from the
+    # SaaS one below, whose except list keeps 100.64.0.0/10, so no other tailnet host becomes reachable.
+    - to:
+        - ipBlock: { cidr: {{ .networkPolicy.cidr | quote }} }
+      ports:
+        - { protocol: TCP, port: {{ dig "networkPolicy" "port" 6443 . | int }} }
+    {{- end }}
+    {{- end }}
+    {{- if .Values.remediation.enabled }}
     - to:
         - podSelector:
             matchLabels: { app: remediation-executor }
       ports:
         - { protocol: TCP, port: {{ .Values.remediation.port }} }
+    {{- end }}
     {{- if .Values.models.local.networkPolicy.podSelector }}
     - to:
         - namespaceSelector:
@@ -58,9 +76,33 @@ spec:
       ports:
         - { protocol: TCP, port: {{ .Values.models.byo.networkPolicy.port }} }
     {{- end }}
+    {{- if include "orbital.byoExternalEgress" . }}
+    {{- $ext := .Values.models.byo.networkPolicy.external }}
+    # External model API egress: public IPv4 on port {{ $ext.port }} only. Private, CGNAT, link-local
+    # (cloud metadata), loopback and the API-server CIDR are excluded so this rule cannot be used
+    # for lateral movement inside the cluster or VPC. No FQDN matching exists in NetworkPolicy.
+    - to:
+        {{- range $ext.cidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+            {{- if eq . "0.0.0.0/0" }}
+            except:
+              {{- include "orbital.byoExternalExcept" $ | trim | nindent 14 }}
+            {{- end }}
+        {{- end }}
+        {{- range $ext.additionalCIDRs }}
+        - ipBlock: { cidr: {{ . }} }
+        {{- end }}
+      ports:
+        - { protocol: TCP, port: {{ $ext.port }} }
+    {{- end }}
+  {{- if .Values.remediation.enabled }}
   ingress:
     - from:
         - podSelector:
             matchLabels: { app: remediation-executor }
       ports:
         - { protocol: TCP, port: {{ .Values.orchestrator.internalAuditPort }} }
+  {{- else }}
+  ingress: []
+  {{- end }}
