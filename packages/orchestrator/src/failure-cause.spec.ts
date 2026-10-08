@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'vitest';
-import { FAILURE_CAUSE, kubeDeniedCause } from '@orbital/core';
+import { FAILURE_CAUSE, kubeDeniedCause, ModelOutputTruncatedError } from '@orbital/core';
 import { classifyFailure } from './failure-cause.js';
 
 describe('classifyFailure', () => {
@@ -20,6 +20,13 @@ describe('classifyFailure', () => {
     ['fetch failed', 'the model endpoint is unreachable'],
   ])('classifies %s', (message, expected) => {
     expect(classifyFailure(new Error(message))).toBe(expected);
+  });
+
+  test('a truncated model reply gets its own readable cause, even inside the local-tier wrapper', () => {
+    const truncated = new ModelOutputTruncatedError();
+    expect(classifyFailure(truncated)).toBe('the model output was cut off at max_tokens');
+    const wrapper = Object.assign(new Error('Local model endpoint unavailable: m'), { cause: truncated });
+    expect(classifyFailure(wrapper)).toBe('the model output was cut off at max_tokens');
   });
 
   test('finds the real cause inside a wrapper error (the shape the orchestrator actually throws)', () => {

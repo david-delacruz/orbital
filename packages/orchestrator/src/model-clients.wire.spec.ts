@@ -48,12 +48,25 @@ describe('real agent-llm clients against the wire stub', () => {
     expect(stub.requests[1]).toMatchObject({ path: '/v1/messages', auth: 'ok', model: 'claude-haiku-5-5', maxTokens: 16000 });
   });
 
-  test('S2 openai-compatible golden path: chat completions with a bearer key, no floor', async () => {
+  test('S2 openai-compatible golden path: chat completions with a bearer key, max_tokens floor', async () => {
     const { verdictClient } = buildModelClients(
       readModelConfig({ ORBITAL_MODEL_BYO_BASE_URL: `${stub.url}/v1`, ORBITAL_MODEL_BYO_API_KEY: KEY }));
     const res = await verdictClient.chat({ messages: msgs });
     expect(res.content).toEqual([{ type: 'text', text: 'OK' }]);
-    expect(stub.requests[0]).toMatchObject({ path: '/v1/chat/completions', auth: 'ok', model: 'byo-verdict' });
+    expect(stub.requests[0]).toMatchObject({ path: '/v1/chat/completions', auth: 'ok', model: 'byo-verdict', maxTokens: 16000 });
+    await verdictClient.chat({ messages: msgs, maxTokens: 4096 });
+    expect(stub.requests[1]).toMatchObject({ maxTokens: 16000 });
+    await verdictClient.chat({ messages: msgs, maxTokens: 20000 });
+    expect(stub.requests[2]).toMatchObject({ maxTokens: 20000 });
+  });
+
+  test('S2b local tier request without maxTokens goes out with max_tokens 16000', async () => {
+    const { triageClient } = buildModelClients(readModelConfig({
+      ORBITAL_MODEL_BYO_BASE_URL: `${stub.url}/v1`, ORBITAL_MODEL_BYO_API_KEY: KEY,
+      ORBITAL_MODEL_LOCAL_BASE_URL: `${stub.url}/v1`, ORBITAL_MODEL_LOCAL_MODEL: 'local-m', ORBITAL_MODEL_LOCAL_API_KEY: KEY,
+    }));
+    await triageClient.chat({ messages: msgs });
+    expect(stub.requests[0]).toMatchObject({ path: '/v1/chat/completions', auth: 'ok', model: 'local-m', maxTokens: 16000 });
   });
 
   test.each([

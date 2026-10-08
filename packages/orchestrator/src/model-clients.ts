@@ -5,17 +5,23 @@
  *    credentials path, so agent-llm's resolveAuth cannot read a credentials file or the
  *    ANTHROPIC_API_KEY of the host. A missing key yields an "unconfigured" client that rejects
  *    ModelNotConfiguredError without any network I/O (classifyFailure turns it into a fixed cause).
- *  - Anthropic requests always carry maxTokens >= ANTHROPIC_MIN_MAX_TOKENS: agent-llm defaults to
- *    1024 and 5.x models think adaptively, which would eat the budget and truncate the JSON answer.
+ *  - Requests of EVERY client built here (anthropic, openai, openai-compatible, local tier) carry
+ *    maxTokens >= MIN_MAX_TOKENS: agent-llm defaults to 1024, and 5.x models and LiteLLM-fronted
+ *    models think adaptively, which would eat the budget and truncate the JSON answer.
+ *  - A reply that still stops at max_tokens is rejected with ModelOutputTruncatedError (a fixed
+ *    readable cause) instead of failing later as a truncated-JSON SyntaxError.
  *  - With a local tier, triage keeps the existing fail-closed router; without one, triage runs on
  *    the BYO client with the cheaper triage model. */
 
 import { createAnthropic, createOpenAI } from '@ai-craft/agent-llm';
 import type { LLMClient, ChatRequest, StreamEvent, LLMProvider } from '@ai-craft/agent-llm';
+import { ModelOutputTruncatedError } from '@orbital/core';
 import { createTriageClient } from '@orbital/orbit-workloads';
 import type { ModelConfig } from './model-config.js';
 
-export const ANTHROPIC_MIN_MAX_TOKENS = 16000;
+export const MIN_MAX_TOKENS = 16000;
+/** @deprecated kept for compatibility; the floor now applies to every provider. */
+export const ANTHROPIC_MIN_MAX_TOKENS = MIN_MAX_TOKENS;
 
 export class ModelNotConfiguredError extends Error {
   override name = 'ModelNotConfiguredError';
@@ -41,11 +47,16 @@ function unconfiguredClient(provider: LLMProvider, model: string): LLMClient {
   };
 }
 
-/** Spread-wraps a client (they are plain objects) so every chat() sends at least `floor` tokens. */
+/** Spread-wraps a client (they are plain objects) so every chat() sends at least `floor` tokens and
+ *  a reply cut off at max_tokens is rejected as ModelOutputTruncatedError. */
 function withMaxTokensFloor(client: LLMClient, floor: number): LLMClient {
   return {
     ...client,
-    chat: (req: ChatRequest) => client.chat({ ...req, maxTokens: Math.max(req.maxTokens ?? 0, floor) }),
+    chat: async (req: ChatRequest) => {
+      const res = await client.chat({ ...req, maxTokens: Math.max(req.maxTokens ?? 0, floor) });
+      if (res.stopReason === 'max_tokens') throw new ModelOutputTruncatedError();
+      return res;
+    },
     stream: (req: ChatRequest) => client.stream({ ...req, maxTokens: Math.max(req.maxTokens ?? 0, floor) }),
     with: (o) => withMaxTokensFloor(client.with(o), floor),
   };
@@ -61,16 +72,16 @@ export function buildModelClients(
   const buildByo = (model: string): LLMClient => {
     if (byo.provider === 'anthropic') {
       if (byo.keyState !== 'set') return unconfiguredClient('anthropic', model);
-      return withMaxTokensFloor(
-        factories.anthropic({ apiKey: byo.apiKey, model, tier: 'routine' }),
-        ANTHROPIC_MIN_MAX_TOKENS,
-      );
+      return withMaxTokensFloor(factories.anthropic({ apiKey: byo.apiKey, model, tier: 'routine' }), MIN_MAX_TOKENS);
     }
     if (byo.provider === 'openai') {
       if (byo.keyState !== 'set') return unconfiguredClient('openai', model);
-      return factories.openai({ apiKey: byo.apiKey, model, tier: 'routine' });
+      return withMaxTokensFloor(factories.openai({ apiKey: byo.apiKey, model, tier: 'routine' }), MIN_MAX_TOKENS);
     }
-    return factories.openai({ apiKey: byo.apiKey, baseUrl: byo.baseUrl as string, model, tier: 'routine' });
+    return withMaxTokensFloor(
+      factories.openai({ apiKey: byo.apiKey, baseUrl: byo.baseUrl as string, model, tier: 'routine' }),
+      MIN_MAX_TOKENS,
+    );
   };
 
   const verdictClient = buildByo(byo.model);
@@ -78,7 +89,10 @@ export function buildModelClients(
   let triageClient: LLMClient;
   if (cfg.local) {
     triageClient = createTriageClient({
-      local: factories.openai({ apiKey: cfg.local.apiKey, baseUrl: cfg.local.baseUrl, model: cfg.local.model, tier: 'routine' }),
+      local: withMaxTokensFloor(
+        factories.openai({ apiKey: cfg.local.apiKey, baseUrl: cfg.local.baseUrl, model: cfg.local.model, tier: 'routine' }),
+        MIN_MAX_TOKENS,
+      ),
       emergencyFallback: buildByo(byo.model),
       fallback: cfg.fallback,
     });

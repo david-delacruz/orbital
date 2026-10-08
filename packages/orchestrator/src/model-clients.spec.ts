@@ -1,6 +1,6 @@
 import { describe, test, expect, vi } from 'vitest';
 import type { LLMClient, ChatRequest, ChatResponse, LLMProvider } from '@ai-craft/agent-llm';
-import { LocalModelUnavailableError } from '@orbital/core';
+import { LocalModelUnavailableError, ModelOutputTruncatedError } from '@orbital/core';
 import { readModelConfig } from './model-config.js';
 import { buildModelClients, ModelNotConfiguredError, type ModelClientFactories } from './model-clients.js';
 import { classifyFailure } from './failure-cause.js';
@@ -22,6 +22,7 @@ function makeFactories(downBaseUrl?: string) {
       with(o) { return build(provider, factory)({ ...opts, model: o.model ?? opts.model, tier: o.tier ?? opts.tier }); },
       async chat(req: ChatRequest): Promise<ChatResponse> {
         calls.push({ model: opts.model, baseUrl: opts.baseUrl, req });
+        if (opts.model === 'truncating') return { content: [{ type: 'text', text: '{"a' }], usage: { inputTokens: 1, outputTokens: 1 }, stopReason: 'max_tokens' };
         if (downBaseUrl !== undefined && opts.baseUrl === downBaseUrl) throw new Error('ECONNREFUSED');
         return { content: [{ type: 'text', text: `from ${opts.model}` }], usage: { inputTokens: 1, outputTokens: 1 }, stopReason: 'end_turn' };
       },
@@ -80,14 +81,43 @@ describe('buildModelClients', () => {
     });
   });
 
-  test('openai-compatible passes baseUrl, allows an empty key and applies no max-tokens floor', async () => {
+  test('openai-compatible passes baseUrl, allows an empty key and floors max tokens at 16000', async () => {
     const f = makeFactories();
     const { verdictClient } = buildModelClients(
       readModelConfig({ ORBITAL_MODEL_BYO_BASE_URL: 'http://litellm:4000/v1', ORBITAL_MODEL_BYO_API_KEY: '' }), f.factories);
     expect(f.openai).toHaveBeenCalledWith({ apiKey: '', baseUrl: 'http://litellm:4000/v1', model: 'byo-verdict', tier: 'routine' });
     await verdictClient.chat({ messages: msg });
     await verdictClient.chat({ messages: msg, maxTokens: 4096 });
-    expect(f.calls.map((c) => c.req.maxTokens)).toEqual([undefined, 4096]);
+    await verdictClient.chat({ messages: msg, maxTokens: 20000 });
+    await verdictClient.with({ model: 'other' }).chat({ messages: msg, maxTokens: 4096 });
+    expect(f.calls.map((c) => c.req.maxTokens)).toEqual([16000, 16000, 20000, 16000]);
+  });
+
+  test('the openai BYO client and the local tier floor max tokens too', async () => {
+    const f = makeFactories();
+    const o = buildModelClients(
+      readModelConfig({ ORBITAL_MODEL_BYO_PROVIDER: 'openai', ORBITAL_MODEL_BYO_MODEL: 'gpt-x', ORBITAL_MODEL_BYO_API_KEY: 'sk' }), f.factories);
+    await o.verdictClient.chat({ messages: msg, maxTokens: 4096 });
+    expect(f.calls.map((c) => c.req.maxTokens)).toEqual([16000]);
+
+    const g = makeFactories();
+    const { triageClient } = buildModelClients(readModelConfig({
+      ORBITAL_MODEL_BYO_BASE_URL: 'http://litellm:4000/v1', ORBITAL_MODEL_BYO_API_KEY: 'sk',
+      ORBITAL_MODEL_LOCAL_BASE_URL: 'http://vllm:8080/v1', ORBITAL_MODEL_LOCAL_MODEL: 'qwen',
+    }), g.factories);
+    await triageClient.chat({ messages: msg });
+    await triageClient.chat({ messages: msg, maxTokens: 20000 });
+    expect(g.calls.map((c) => [c.baseUrl, c.req.maxTokens])).toEqual([['http://vllm:8080/v1', 16000], ['http://vllm:8080/v1', 20000]]);
+  });
+
+  test('a reply cut off at max_tokens is rejected with ModelOutputTruncatedError', async () => {
+    const f = makeFactories();
+    const { verdictClient } = buildModelClients(readModelConfig({
+      ORBITAL_MODEL_BYO_BASE_URL: 'http://litellm:4000/v1', ORBITAL_MODEL_BYO_API_KEY: 'sk', ORBITAL_MODEL_BYO_MODEL: 'truncating',
+    }), f.factories);
+    const err = await verdictClient.chat({ messages: msg }).then(() => undefined, (e: unknown) => e);
+    expect(err).toBeInstanceOf(ModelOutputTruncatedError);
+    expect(classifyFailure(err)).toBe('the model output was cut off at max_tokens');
   });
 
   test('openai is built without a baseUrl key at all', () => {
