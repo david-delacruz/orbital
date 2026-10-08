@@ -47,7 +47,7 @@ describe('buildModelClients', () => {
     expect(f.anthropic).toHaveBeenCalledWith({ apiKey: 'sk', model: 'claude-sonnet-5-5', tier: 'routine' });
     expect(f.anthropic.mock.calls.every(([o]) => o.credentialsPath === undefined && (o.apiKey ?? '').trim().length > 0)).toBe(true);
     expect(verdictClient.model.id).toBe('claude-sonnet-5-5');
-    expect(triageClient.model.id).toBe('claude-haiku-4-5-20251001');
+    expect(triageClient.model.id).toBe('claude-haiku-5-5');
     expect(f.openai).not.toHaveBeenCalled();
   });
 

@@ -32,7 +32,7 @@ failure is recorded as an Inconclusive verdict with the fixed cause `no model AP
 configured (set models.byo.existingSecret or models.byo.apiKey)`.
 
 **Optional local tier (D4).** An empty `models.local.baseUrl` means no local tier: triage runs on
-the BYO client with a cheaper triage model (Haiku 4.5 for Anthropic). When a local endpoint is
+the BYO client with a cheaper triage model (Haiku 5.5 for Anthropic). When a local endpoint is
 configured, behaviour is unchanged (fail-closed `fallback: fail` by default).
 
 **Revision of `plan_v1.md:17` (D11).** That plan says "Cluster data never leaves the local model
@@ -64,7 +64,7 @@ overshot by at most one investigation.
 **Pricing (D10).** Orbital registers model prices at startup (`packages/orchestrator/src/
 model-pricing.ts`) from Anthropic's published first-party rates, plus an optional
 `models.byo.pricing` override, because agent-llm prices unknown IDs at Sonnet 4.6 rates and
-underprices Haiku 4.5. This is removed once `../ai-craft` carries the 5.x profiles (todo.md F1/F5).
+underprices Haiku 5.5 and 4.5. This is removed once `../ai-craft` carries the 5.x profiles (todo.md F1/F5).
 
 ## Consequences
 
