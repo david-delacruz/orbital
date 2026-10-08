@@ -129,8 +129,9 @@ Each run logs an estimated cost and each finished scan reports `estimatedUsd`, `
 `orchestrator.maxUsdPerDay: 5` and the per-run cap to `maxUsdPerRun: 5`; the estimate prices triage
 at the verdict rate, so it errs high. Orbital registers current Anthropic prices at startup;
 override the byo model price with `models.byo.pricing.inputUsdPerMtok` / `outputUsdPerMtok`.
-Anthropic requests send at least 16000 max tokens so adaptive thinking cannot truncate the JSON
-answer. Spend is bounded by the caps, with two known overshoot margins:
+Every model request (local tier, OpenAI, OpenAI-compatible and Anthropic) carries at least 16000 max
+tokens so adaptive thinking cannot truncate the JSON answer; a reply still cut off at max_tokens fails
+with the cause "the model output was cut off at max_tokens". Spend is bounded by the caps, with two known overshoot margins:
 
 - `maxUsdPerRun` is checked once per investigation (BudgetGate), so one investigation can overshoot
   it by up to N model calls, each of which can now emit up to 16000 output tokens.
