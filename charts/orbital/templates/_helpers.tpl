@@ -483,8 +483,8 @@ This adds what a schema cannot express:
   - networkPolicy.cidr is ONE host (/32 or /128), never loopback, link-local/metadata or unspecified (the same
     risk check as network.apiServer.cidrs). A Tailscale address inside 100.64.0.0/10 is a valid /32 here: the SaaS
     rule's except list keeps 100.64.0.0/10, and this separate rule allows exactly one tailnet host on one port;
-  - when `server` names an IP, the rule's CIDR is that IP and its port is the server's port (otherwise the policy
-    would silently block the connection);
+  - `server` must be an IP literal (a DNS name would be matched against a /32 it need not resolve to, and the
+    policy would silently block the connection); that IP is the rule's CIDR and its port is the server's port;
   - the remote caps sum to less than orchestrator.maxUsdPerDay when that cap is set, so the local cluster keeps a
     reserve.
 */}}
@@ -506,6 +506,9 @@ This adds what a schema cannot express:
 {{- $port := "443" }}
 {{- if regexMatch ":[0-9]+$" $c.server }}{{ $port = regexFind "[0-9]+$" $c.server }}{{ end }}
 {{- $isIP := or (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}$" $host) (contains ":" $host) }}
+{{- if not $isIP }}
+{{- fail (printf "clusters[%s].server host %q is a DNS name; use the IP literal of the server (a Tailscale 100.x address is fine, add tlsServerName if the certificate names something else). The egress rule can only allow an IP, so a name that does not resolve to networkPolicy.cidr would be blocked silently." $c.name $host) }}
+{{- end }}
 {{- if and $isIP (ne (printf "%s/%s" $host (ternary "128" "32" (contains ":" $host))) (lower $cidr)) }}
 {{- fail (printf "clusters[%s].server host %q does not match networkPolicy.cidr %q; the egress rule would block the connection. Use that host's /32 (/128 for IPv6)." $c.name $host $cidr) }}
 {{- end }}

@@ -82,6 +82,7 @@ clusters:
     networkPolicy: { cidr: <TAILSCALE-IP>/32, port: 6443 }
 ```
 
+- `server` must use the IP literal of the remote API server (a Tailscale 100.x address is fine); a DNS name or MagicDNS name fails the render, because the egress rule can only allow an IP and a name that resolves elsewhere would be blocked silently. If the certificate names something else, set `tlsServerName` (and add `--tls-san` on the remote).
 - `networkPolicy.cidr` is exactly one host (`/32`), it must be the host in `server`, and `port` must be the port in `server`. Anything wider fails the render. It adds one egress rule for that host and port; the SaaS model rule's except list still excludes the whole 100.64.0.0/10 range, so no other tailnet host becomes reachable.
 - Each `watch.namespaces` entry may be listed once; a duplicate fails the render (the runtime schema would reject the whole file and drop every remote cluster).
 - No token, kubeconfig or `skipTLSVerify` can be put in values: the schema rejects any other key.

@@ -793,6 +793,13 @@ fails "$(entry '{"server":"https://127.0.0.1:6443","networkPolicy":{"cidr":"127.
 fails "$(entry '{"server":"https://169.254.169.254:6443","networkPolicy":{"cidr":"169.254.169.254/32"}}')" 'link-local' R-NP-metadata
 fails "$(entry '{"server":"https://192.0.2.99:6443"}')" 'does not match' R-NP-server-mismatch
 fails "$(entry '{"networkPolicy":{"cidr":"192.0.2.10/32","port":6553}}')" 'port' R-NP-port-mismatch
+# a DNS name in `server` renders an egress rule for a /32 that the name need not resolve to: it would silently fail closed
+fails "$(entry '{"server":"https://thaamiru.tail1234.ts.net:6443"}')" 'IP literal' R-server-dns-name
+fails "$(entry '{"server":"https://k3s.example.com"}')" 'IP literal' R-server-dns-name-default-port
+fails "$(entry '{"server":"https://localhost:6443"}')" 'IP literal' R-server-localhost-name
+# ... while an IP literal (IPv4, a Tailscale 100.x address, or bracketed IPv6) with tlsServerName keeps working
+RCJ "$(entry '{"server":"https://100.101.102.103:6443","tlsServerName":"thaamiru.tail1234.ts.net","networkPolicy":{"cidr":"100.101.102.103/32"}}')" >/dev/null
+echo "ok: R-server-ip-literal-with-tlsServerName"
 # a Tailscale address inside 100.64.0.0/10 is exactly what a remote cluster needs: one /32 is allowed
 out=$(RCJ "$(entry '{"server":"https://100.64.0.7:6443","networkPolicy":{"cidr":"100.64.0.7/32"}}')")
 must 'cidr: "100.64.0.7/32"' "$out"

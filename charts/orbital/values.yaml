@@ -78,7 +78,7 @@ remediation:
 # Entry fields (any other key is rejected, so a token can never be put in values):
 #   name: thaamiru                          # DNS-1123 label, unique, not "local"; stamped on its verdicts
 #   displayName: ""                         # header label ("" = name)
-#   server: https://100.101.102.103:6443    # https only, host[:port], no path
+#   server: https://100.101.102.103:6443    # https only, IP literal[:port], no path (a DNS name fails the render)
 #   tlsServerName: ""                       # name to verify when server is an IP not in the certificate
 #   existingSecret: orbital-remote-thaamiru # EXISTING Secret with exactly the keys `token` and `ca.crt`
 #   watch: { namespaces: [thaamiru] }       # 1-5 namespaces; each needs the remote RoleBinding
