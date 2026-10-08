@@ -176,6 +176,7 @@ Set `clusters:` to also observe other Kubernetes clusters, read-only, from this 
 - Apply `docs/remote-clusters/orbital-remote-reader.yaml` on the REMOTE cluster by hand, plus one RoleBinding per watched namespace. Its token is read-only but can read pod logs and pod specs (plaintext `env` values included).
 - `networkPolicy.cidr` is ONE host (`/32`) and must be the host in `server`; the chart adds exactly one egress rule per remote cluster for that host and port. A Tailscale address (100.64.0.0/10) is fine here; the SaaS model rule still excludes the whole range.
 - The remote daily caps must sum to less than `orchestrator.maxUsdPerDay`, so the local cluster keeps a reserve. Remote verdicts never offer Apply.
+- Removing a cluster: edit `clusters: []` in the values file (`-f`), or pass `--set-json 'clusters=[]'`. `--reuse-values --set clusters=null` is a NO-OP under Helm 3.16 (exit 0, `helm get values` shows the cluster gone, but the ConfigMap, the egress rule and the Secret mounts stay), the same class as `namespace.watch=null` above. Verify with `helm get values -a` and `helm get manifest`.
 
 ## Provenance
 

@@ -130,6 +130,21 @@ sudo k3s kubectl apply -f /tmp/orbital-remote-reader.yaml
 
 Then recreate the RoleBindings if you removed the namespace objects, and run H4 and H5 again.
 
+## Removing a remote cluster
+
+Edit `clusters:` in the values FILE you install with (`-f values.yaml`), delete the entry (or set `clusters: []` for the last one) and run `helm upgrade -f values.yaml`. Without a values file, `--reuse-values --set-json 'clusters=[]'` does the same.
+
+**Trap: `helm upgrade --reuse-values --set clusters=null` is a NO-OP under Helm 3.16.** It exits 0 and `helm get values` shows the cluster gone, but Helm drops the `null` before it merges the stored values, so the release keeps the cluster: `helm get values -a`, the manifest, the live `orbital-clusters` ConfigMap, the `/32` egress rule and the `cluster-creds-*` Secret mounts all remain. The chart cannot fix this. The same applies to `--set namespace.watch=null`. Use `clusters: []` in the values file or `--set-json 'clusters=[]'`.
+
+Verify the removal, never trust the exit code or `helm get values` alone:
+
+```bash
+helm get values orbital -n orbital -a | grep -A3 '^clusters'      # must show clusters: []
+helm get manifest orbital -n orbital | grep -c 'orbital-clusters'  # must print 0
+```
+
+Then delete the now unused `orbital-remote-<name>` Secret and, on the remote cluster, the ServiceAccount (see "Revoke now" above) if the cluster is no longer observed at all.
+
 ## Manual checklist for a real remote box (P9, human only)
 
 Nothing below is run by an agent or by CI. It starts only when the remote box runs k3s. Placeholders: `<TH_TS_IP>` the remote's tailnet IP, `<TH_TS_NAME>` its MagicDNS name, `<OVH_TS_IP>` the central node's tailnet IP, `<NS>` each watched namespace, `<OVH_CTX>` your central kubectl context.

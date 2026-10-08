@@ -89,6 +89,10 @@ remediation:
 #   networkPolicy: { cidr: 100.101.102.103/32, port: 6443 }  # ONE host only, and it must be the host in `server`.
 #     # Separate from the SaaS 443 rule: its except list keeps 100.64.0.0/10, so tailnet hosts stay
 #     # unreachable there. A Tailscale address (100.64.0.0/10) is allowed here as a /32.
+# Removing clusters: set `clusters: []` in the values FILE you install with (-f), or pass
+# `--set-json 'clusters=[]'`. `helm upgrade --reuse-values --set clusters=null` is a NO-OP under Helm 3.16: it
+# exits 0 and `helm get values` shows the cluster gone, but the ConfigMap, the egress rule and the Secret mounts
+# stay. Verify with `helm get values -a` and `helm get manifest`.
 clusters: []
 
 evidenceLog:

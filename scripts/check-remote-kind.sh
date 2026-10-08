@@ -15,7 +15,8 @@
 # Proves: S-TLS-SAN, S-RBAC-no-write-verbs (token-only kubeconfig, `auth can-i --list`), S-RBAC-dry-run-delete-
 # forbidden, S-RBAC-no-secrets, S-RBAC-real-requests (real requests, not can-i), S-REMOTE-VERDICT, S-LOCAL-CONTINUES,
 # S-ATTRIBUTION, S-HEALTH (/api/clusters), S-NO-SPEND, S-MISSING, S-APPLY-409, S-SECRET-HYGIENE, S-NP-accepted and
-# S-NP-enforced (or SKIPPED-ENFORCEMENT when the CNI does not enforce NetworkPolicy; kindnet only here).
+# S-NP-enforced (or SKIPPED-ENFORCEMENT when the CNI does not enforce NetworkPolicy; kindnet only here), S-REMOVE
+# (the `--reuse-values --set clusters=null` no-op trap, and `--set-json clusters=[]` really removing the objects).
 #
 # Safety (same as check-saas-kind.sh / check-firstrun-kind.sh): each cluster lives in its OWN kubeconfig file
 # (kind create/delete --kubeconfig), so the user's ~/.kube/config and current-context are never written. Every
@@ -372,3 +373,26 @@ for _ in 1 2 3 4 5 6; do
 done
 if [ "$blocked" = 1 ]; then ok "S-NP-enforced (with every :6443 rule moved to 192.0.2.1/32 the probe of $B_IP:6443 times out while :6553 still gets through)"
 else echo "SKIPPED-ENFORCEMENT: this CNI does not enforce NetworkPolicy"; fi
+
+# 14. S-REMOVE: removing every remote cluster from a live release. `--reuse-values --set clusters=null` is a silent
+# no-op under Helm 3.16 (exit 0, but the ConfigMap, the egress rules and the Secret mounts stay): that trap is
+# asserted here so the documentation cannot drift from the behaviour; `--set-json 'clusters=[]'` really removes them.
+# Only counts and yes/no come out of the helpers below; nothing that could hold the token is printed.
+remote_state() { # prints: configmap=<yes|no> mounts=<n> cidrs=<n> env=<n>
+  local cm mounts cidrs env
+  if ka -n "$NS" get configmap orbital-clusters >/dev/null 2>&1; then cm=yes; else cm=no; fi
+  mounts=$(ka -n "$NS" get deploy orchestrator -o jsonpath='{..mountPath}' | tr ' ' '\n' | grep -c '^/etc/orbital-clusters/' || true)
+  cidrs=$(ka -n "$NS" get networkpolicy orbital-orchestrator-egress -o jsonpath='{.spec.egress[*].to[*].ipBlock.cidr}' | tr ' ' '\n' | grep -c -e "^$B_IP/32\$" -e '^192\.0\.2\.1/32$' || true)
+  env=$(ka -n "$NS" get deploy orchestrator -o jsonpath='{..name}' | tr ' ' '\n' | grep -c '^ORBITAL_CLUSTERS_PATH$' || true)
+  echo "configmap=$cm mounts=$mounts cidrs=$cidrs env=$env"
+}
+BEFORE=$(remote_state)
+case "$BEFORE" in "configmap=yes mounts="[1-9]*" cidrs="[1-9]*" env="[1-9]*) ok "S-REMOVE-precondition ($BEFORE)" ;; *) die "S-REMOVE-precondition: expected remote objects before removal, got: $BEFORE" ;; esac
+
+ha upgrade orbital charts/orbital -n "$NS" --reuse-values --set clusters=null >/dev/null
+eq "$(remote_state)" "$BEFORE" "S-REMOVE-trap (--reuse-values --set clusters=null exited 0 and removed nothing)"
+
+ha upgrade orbital charts/orbital -n "$NS" --reuse-values --set-json 'clusters=[]' >/dev/null
+ka -n "$NS" rollout status deploy/orchestrator --timeout=180s >/dev/null
+eq "$(remote_state)" "configmap=no mounts=0 cidrs=0 env=0" "S-REMOVE (--set-json 'clusters=[]' removed the ConfigMap, the Secret mounts, the egress rules and the env)"
+eq "$(ha get manifest orbital -n "$NS" | grep -c 'orbital-clusters' || true)" 0 S-REMOVE-manifest-has-no-remote-object

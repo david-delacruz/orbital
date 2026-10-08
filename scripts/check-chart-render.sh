@@ -823,6 +823,27 @@ echo "ok: R-budget-no-global-cap"
 # no template reads a token value (PP2)
 if grep -rn '\.token' charts/orbital/templates; then echo "FAIL: a template reads a token value"; exit 1; fi
 
+# R-REMOVE: removing the last cluster. `clusters: []` in a values FILE (-f) renders no remote object at all; the
+# documented trap is that `--reuse-values --set clusters=null` is a silent no-op under Helm 3.16 (Helm drops the
+# null before the merge, so it cannot be fixed in the chart), and every place an operator reads says so.
+printf 'clusters: []\n' > "$TMPDIR_/empty-clusters.yaml"
+REMOTE_TRACES=(orbital-clusters ORBITAL_CLUSTERS_PATH checksum/clusters orbital-remote-b 192.0.2.10 /etc/orbital-clusters)
+out=$(render -f scripts/fixtures/remote-cluster-values.yaml -f "$TMPDIR_/empty-clusters.yaml")
+for k in "${REMOTE_TRACES[@]}"; do mustnot "$k" "$out"; done
+out=$(render -f scripts/fixtures/remote-cluster-values.yaml --set-json 'clusters=[]')
+for k in "${REMOTE_TRACES[@]}"; do mustnot "$k" "$out"; done
+echo "ok: R-REMOVE-render"
+for f in charts/orbital/values.yaml charts/orbital/README.md charts/orbital/templates/NOTES.txt docs/remote-clusters.md; do
+  t=$(cat "$f")
+  must 'clusters=null' "$t"
+  must 'NO-OP' "$t"
+  must 'clusters: []' "$t"
+  must "--set-json 'clusters=[]'" "$t"
+  must 'helm get values' "$t"
+  must 'helm get manifest' "$t"
+done
+echo "ok: R-REMOVE-documented (values.yaml, README, NOTES.txt, docs/remote-clusters.md)"
+
 # R-NOTES: the install notes name each remote cluster, its namespaces and cap
 if helm install --dry-run=client orbital "$CHART" -n orbital -f "$V" -f scripts/fixtures/remote-cluster-values.yaml >"$TMPDIR_/notes.txt" 2>&1; then
   must 'Remote clusters: remote-b (https://192.0.2.10:6443, namespaces orbital-evals, cap $1/day)' "$(cat "$TMPDIR_/notes.txt")"
