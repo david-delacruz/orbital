@@ -1,7 +1,7 @@
-import { BadRequestException, BadGatewayException, Controller, Get, Inject, NotFoundException, Optional, Param, Query } from '@nestjs/common';
+import { BadRequestException, BadGatewayException, Controller, GatewayTimeoutException, Get, Inject, NotFoundException, Optional, Param, Query } from '@nestjs/common';
 import { clusterOf, LOCAL_CLUSTER_ID } from '@orbital/core';
 import { VerdictStoreService } from '../verdict-store.service.js';
-import { NamespaceOutOfScopeError, type ClusterReader, type Inventory, type LiveObservation } from './cluster-reader.js';
+import { NamespaceOutOfScopeError, REMOTE_TIMEOUT_MESSAGE, RemoteReadTimeoutError, type ClusterReader, type Inventory, type LiveObservation } from './cluster-reader.js';
 import type { ResolvedScope } from './scope-resolver.js';
 import { CLUSTER_REGISTRY, UnknownClusterError, type ClusterReaderRegistry } from './cluster-reader-registry.js';
 
@@ -56,6 +56,10 @@ export class ClusterController {
       return remote ? { ...inventory, cluster } : inventory;
     } catch (err) {
       if (err instanceof NamespaceOutOfScopeError) throw new BadRequestException({ error: 'namespace-out-of-scope' });
+      if (err instanceof RemoteReadTimeoutError) {
+        console.error(`[cluster] ${cluster} inventory timed out`);
+        throw new GatewayTimeoutException({ error: 'cluster-timeout', message: REMOTE_TIMEOUT_MESSAGE });
+      }
       // A remote error can carry the remote address: it is not logged, only the cluster id is.
       if (remote) console.error(`[cluster] ${cluster} inventory failed`);
       else console.error('[cluster] inventory failed:', err instanceof Error ? err.message : err);

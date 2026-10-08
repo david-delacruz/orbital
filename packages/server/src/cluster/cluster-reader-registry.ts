@@ -5,6 +5,10 @@ import { buildRemoteKubeConfig } from './remote-kubeconfig.js';
 
 export const CLUSTER_REGISTRY = Symbol('CLUSTER_REGISTRY');
 
+/** Open requests per remote cluster: a verdict reads at most 10 evidence items and an inventory makes 3 lists, so
+ *  this never throttles real use, but a server that never answers can hold at most this many sockets. */
+const MAX_IN_FLIGHT_PER_CLUSTER = 16;
+
 export class UnknownClusterError extends Error {
   constructor() {
     super('unknown-cluster');
@@ -61,7 +65,10 @@ class LazyRemoteReader implements ClusterReader {
   private inner: KubeClusterReader | undefined;
   constructor(private readonly cfg: RemoteClusterConfig, private readonly makeApis: (cfg: RemoteClusterConfig) => ClusterApis) {}
   private get(): KubeClusterReader {
-    this.inner ??= new KubeClusterReader(this.makeApis(this.cfg), new StaticScope(this.cfg.namespaces), this.cfg.name);
+    this.inner ??= new KubeClusterReader(this.makeApis(this.cfg), new StaticScope(this.cfg.namespaces), this.cfg.name, {
+      timeoutMs: this.cfg.probeTimeoutMs,
+      maxInFlight: MAX_IN_FLIGHT_PER_CLUSTER,
+    });
     return this.inner;
   }
   scope() { return this.get().scope(); }

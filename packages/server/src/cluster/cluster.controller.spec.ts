@@ -6,7 +6,7 @@ import type { Verdict } from '@orbital/core';
 import { ClusterController, CLUSTER_READER } from './cluster.controller.js';
 import { CLUSTER_REGISTRY, ClusterReaderRegistry } from './cluster-reader-registry.js';
 import { VerdictStoreService } from '../verdict-store.service.js';
-import { NamespaceOutOfScopeError, type ClusterReader } from './cluster-reader.js';
+import { NamespaceOutOfScopeError, REMOTE_TIMEOUT_MESSAGE, RemoteReadTimeoutError, type ClusterReader } from './cluster-reader.js';
 import { UnknownClusterError } from './cluster-reader-registry.js';
 
 function verdict(evidenceCount: number): Verdict {
@@ -201,6 +201,15 @@ describe('ClusterController across clusters (ADR 0013)', () => {
     const res = await request(app.getHttpServer()).get('/api/resources?cluster=remote-b');
     expect(res.status).toBe(502);
     expect(res.body).toEqual({ error: 'cluster-unavailable' });
+    expect(spy.mock.calls.map((c) => c.join(' ')).join('\n')).not.toContain('192.0.2.10');
+  });
+
+  test('a remote read that times out is a 504 with the fixed timeout sentence and no address', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    remoteReader.inventory.mockRejectedValue(new RemoteReadTimeoutError());
+    const res = await request(app.getHttpServer()).get('/api/resources?cluster=remote-b');
+    expect(res.status).toBe(504);
+    expect(res.body).toEqual({ error: 'cluster-timeout', message: REMOTE_TIMEOUT_MESSAGE });
     expect(spy.mock.calls.map((c) => c.join(' ')).join('\n')).not.toContain('192.0.2.10');
   });
 

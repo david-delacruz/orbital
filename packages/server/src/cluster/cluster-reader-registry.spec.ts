@@ -56,7 +56,7 @@ describe('ClusterReaderRegistry', () => {
     const { apis, core } = fakeApis();
     const reg = new ClusterReaderRegistry(localReader(), [remoteCfg()], () => apis);
     await reg.reader('remote-b').inventory();
-    expect(core.listNamespacedPod).toHaveBeenCalledWith({ namespace: 'b' });
+    expect(core.listNamespacedPod).toHaveBeenCalledWith({ namespace: 'b' }, expect.objectContaining({ middlewareMergeStrategy: 'append' }));
     core.listNamespacedPod.mockClear();
     await expect(reg.reader('remote-b').inventory('zzz')).rejects.toBeInstanceOf(NamespaceOutOfScopeError);
     await expect(reg.reader('remote-b').inventory('apps')).rejects.toBeInstanceOf(NamespaceOutOfScopeError);
@@ -77,7 +77,7 @@ describe('ClusterReaderRegistry', () => {
     expect((await reg.reader('remote-b').observe('k8s://apps/pods/p', {})).state).toBe('unsupported'); // the LOCAL namespace
     expect(core.readNamespacedPod).not.toHaveBeenCalled();
     expect((await reg.reader('remote-b').observe('k8s://b2/pods/p', {})).state).toBe('found');
-    expect(core.readNamespacedPod).toHaveBeenCalledWith({ name: 'p', namespace: 'b2' });
+    expect(core.readNamespacedPod).toHaveBeenCalledWith({ name: 'p', namespace: 'b2' }, expect.objectContaining({ middlewareMergeStrategy: 'append' }));
   });
 
   test('a failing remote read is logged as a fixed line (no error text) and answered as error', async () => {
@@ -103,5 +103,14 @@ describe('ClusterReaderRegistry', () => {
       .filter(([, fn]) => (fn as ReturnType<typeof vi.fn>).mock.calls.length > 0).map(([n]) => n);
     expect(called.length).toBeGreaterThan(0);
     for (const n of called) expect(n).toMatch(/^(list|read)/);
+  });
+
+  test('a remote reader waits at most the cluster probe timeout for an API server that never answers', async () => {
+    const hang = vi.fn(() => new Promise<never>(() => {}));
+    const apis = { core: { listNamespacedPod: hang, listNamespacedService: hang }, apps: { listNamespacedDeployment: hang }, rbac: {}, networking: {} } as unknown as ClusterApis;
+    const reg = new ClusterReaderRegistry(localReader(), [remoteCfg({ probeTimeoutMs: 40 })], () => apis);
+    const started = Date.now();
+    await expect(reg.reader('remote-b').inventory('b')).rejects.toMatchObject({ name: 'RemoteReadTimeoutError' });
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 });
