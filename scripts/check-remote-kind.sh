@@ -351,20 +351,24 @@ ok "S-SECRET-HYGIENE (values, manifest, ConfigMaps, both logs, evidence log, bot
 # 13. S-NP: the policy names exactly the remote host, and (where the CNI enforces) nothing else is reachable
 CIDRS=$(ka -n "$NS" get networkpolicy orbital-orchestrator-egress -o jsonpath='{.spec.egress[*].to[*].ipBlock.cidr}')
 contains "$CIDRS" "$B_IP/32" S-NP-accepted
+# probe <port>: prints "HTTP <code>", "ERR <code>" or "ERR TIMEOUT" for a TLS connect from the pod to $B_IP:<port>
 probe() {
-  ka -n "$NS" exec deploy/orchestrator -c server -- node -e "require('https').get({host:'$B_IP',port:6443,path:'/version',rejectUnauthorized:false,timeout:4000},r=>{console.log('HTTP',r.statusCode);process.exit(0)}).on('error',e=>{console.log('ERR',e.code);process.exit(1)}).on('timeout',function(){console.log('ERR TIMEOUT');process.exit(1)})" >/dev/null 2>&1
+  ka -n "$NS" exec deploy/orchestrator -c server -- node -e "require('https').get({host:'$B_IP',port:$1,path:'/version',rejectUnauthorized:false,timeout:4000},r=>{console.log('HTTP',r.statusCode);process.exit(0)}).on('error',e=>{console.log('ERR',e.code);process.exit(1)}).on('timeout',function(){console.log('ERR TIMEOUT');process.exit(1)})" 2>/dev/null || true
 }
 # rejectUnauthorized:false is the harness's probe only (it checks the TCP/TLS path, sends no credential)
-if ! probe; then die "S-NP-enforced: the positive control (a probe of the allowed host) failed"; fi
+contains "$(probe 6443)" "HTTP" "S-NP-control-before (the allowed host answers)"
 # The chart refuses a policy whose host differs from the server host (it would silently block), so the server
 # host moves with the CIDR: the pod restarts on the new clusters.json and every :6443 rule now names 192.0.2.1.
 sed -e "s#https://$B_IP:6443#https://192.0.2.1:6443#g" -e "s#cidr: $B_IP/32, port: 6443#cidr: 192.0.2.1/32, port: 6443#g" "$VALS" > "$VALS.np"
 ha upgrade orbital charts/orbital -n "$NS" -f "$VALS.np" >/dev/null
 ka -n "$NS" rollout status deploy/orchestrator --timeout=180s >/dev/null
+# After the move only :6553 (remote-e) still names $B_IP. A connection to :6553 is refused by the node (RST) when the
+# policy lets the packet through, and times out when it does not; :6443 must now time out.
+contains "$(probe 6553)" "ECONNREFUSED" "S-NP-control-after (the still-allowed port reaches the node, so pod networking works)"
 blocked=0
 for _ in 1 2 3 4 5 6; do
-  if ! probe; then blocked=1; break; fi
+  case "$(probe 6443)" in *TIMEOUT*) blocked=1; break ;; esac
   sleep 5
 done
-if [ "$blocked" = 1 ]; then ok "S-NP-enforced (with every :6443 rule moved to 192.0.2.1/32 the probe of $B_IP:6443 is blocked)"
+if [ "$blocked" = 1 ]; then ok "S-NP-enforced (with every :6443 rule moved to 192.0.2.1/32 the probe of $B_IP:6443 times out while :6553 still gets through)"
 else echo "SKIPPED-ENFORCEMENT: this CNI does not enforce NetworkPolicy"; fi
