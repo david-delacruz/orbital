@@ -11,9 +11,9 @@ describe('readModelConfig', () => {
     const cfg = readModelConfig({ ...base, ORBITAL_MODEL_BYO_BASE_URL: 'http://litellm:4000/v1' });
     expect(cfg.byo).toMatchObject({ provider: 'openai-compatible', model: 'byo-verdict', triageModel: 'byo-verdict', baseUrl: 'http://litellm:4000/v1' });
   });
-  test('anthropic defaults: sonnet 5.5 verdict, haiku 4.5 triage, no base URL needed', () => {
+  test('anthropic defaults: sonnet 5.5 verdict, haiku 5.5 triage, no base URL needed', () => {
     const cfg = readModelConfig({ ...base, ORBITAL_MODEL_BYO_PROVIDER: 'anthropic' });
-    expect(cfg.byo).toMatchObject({ provider: 'anthropic', model: 'claude-sonnet-5-5', triageModel: 'claude-haiku-4-5-20251001', keyState: 'set' });
+    expect(cfg.byo).toMatchObject({ provider: 'anthropic', model: 'claude-sonnet-5-5', triageModel: 'claude-haiku-5-5', keyState: 'set' });
     expect(cfg.local).toBeUndefined();
     expect(cfg.triageTier).toBe('byo');
   });
@@ -61,7 +61,7 @@ describe('describeModelConfig', () => {
     }
     const line = describeModelConfig(readModelConfig({ ORBITAL_MODEL_BYO_PROVIDER: 'anthropic', ORBITAL_MODEL_BYO_API_KEY: 'k' }));
     expect(line).toContain('verdict=anthropic/claude-sonnet-5-5');
-    expect(line).toContain('triage=anthropic/claude-haiku-4-5-20251001 (no local model: cluster data is sent to the BYO provider)');
+    expect(line).toContain('triage=anthropic/claude-haiku-5-5 (no local model: cluster data is sent to the BYO provider)');
     expect(line).toContain('key=set');
   });
   test('reports a missing key without failing', () => {

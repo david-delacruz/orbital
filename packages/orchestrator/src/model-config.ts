@@ -29,7 +29,7 @@ export interface ModelConfig {
 }
 
 const ANTHROPIC_DEFAULT_MODEL = 'claude-sonnet-5-5';
-const ANTHROPIC_DEFAULT_TRIAGE_MODEL = 'claude-haiku-4-5-20251001';
+const ANTHROPIC_DEFAULT_TRIAGE_MODEL = 'claude-haiku-5-5';
 const COMPATIBLE_DEFAULT_MODEL = 'byo-verdict';
 const LOCAL_DEFAULT_MODEL = 'local-triage';
 const PLACEHOLDER_KEY = 'stub';

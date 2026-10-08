@@ -310,7 +310,7 @@ fi
 
 # 25. notes-saas (helm template does not render NOTES.txt; --dry-run=client does)
 if notes=$(helm install orbital "$CHART" -n orbital --dry-run=client --set 'network.apiServer.cidrs={10.96.0.1/32}' --set models.byo.provider=anthropic --set models.byo.existingSecret=my-key 2>&1); then
-  must 'Model: anthropic / claude-sonnet-5-5 (triage: claude-haiku-4-5-20251001, no local model)' "$notes"
+  must 'Model: anthropic / claude-sonnet-5-5 (triage: claude-haiku-5-5, no local model)' "$notes"
   must 'Cluster data leaves the cluster' "$notes"
   must 'Daily spend cap: $5' "$notes"
   must 'External egress: TCP 443 to public IPv4' "$notes"

@@ -45,7 +45,7 @@ describe('real agent-llm clients against the wire stub', () => {
     expect(res.content).toEqual([{ type: 'text', text: 'OK' }]);
     expect(stub.requests[0]).toMatchObject({ path: '/v1/messages', auth: 'ok', model: 'claude-sonnet-5-5', maxTokens: 16000 });
     await triageClient.chat({ messages: msgs });
-    expect(stub.requests[1]).toMatchObject({ path: '/v1/messages', auth: 'ok', model: 'claude-haiku-4-5-20251001', maxTokens: 16000 });
+    expect(stub.requests[1]).toMatchObject({ path: '/v1/messages', auth: 'ok', model: 'claude-haiku-5-5', maxTokens: 16000 });
   });
 
   test('S2 openai-compatible golden path: chat completions with a bearer key, no floor', async () => {

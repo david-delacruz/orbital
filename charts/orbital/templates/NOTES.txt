@@ -23,7 +23,7 @@ model not configured, RBAC denied, Kubernetes API unreachable, spend cap). Machi
 {{- end }}
 {{- $triage := .Values.models.byo.triageModel }}
 {{- if not $triage }}
-{{- if eq $provider "anthropic" }}{{ $triage = "claude-haiku-4-5-20251001" }}
+{{- if eq $provider "anthropic" }}{{ $triage = "claude-haiku-5-5" }}
 {{- else }}{{ $triage = $model }}
 {{- end }}
 {{- end }}

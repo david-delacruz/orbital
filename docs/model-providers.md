@@ -21,12 +21,12 @@ boundary, egress and daily cap in its NOTES.
 
 | `models.byo.provider` | Verdict `model` default | `triageModel` default (used only without a local tier) |
 |---|---|---|
-| `anthropic` | `claude-sonnet-5-5` | `claude-haiku-4-5-20251001` |
+| `anthropic` | `claude-sonnet-5-5` | `claude-haiku-5-5` |
 | `openai` | none, `models.byo.model` is required | same as `model` |
 | `openai-compatible` (default) | `byo-verdict` | same as `model` |
 
 Documented Anthropic IDs and list prices (USD per million input/output tokens): `claude-sonnet-5-5`
-$2/$10, `claude-opus-5-5` $4/$20, `claude-haiku-4-5-20251001` $1/$5, `claude-fable-5-1` $10/$50.
+$2/$10, `claude-opus-5-5` $4/$20, `claude-haiku-5-5` $0.10/$0.50 (up to 100K-token prompts), `claude-fable-5-1` $10/$50.
 Any other model string is passed through unchanged. Opus 5.5 and Fable 5.1 are opt-in through
 `models.byo.model`.
 

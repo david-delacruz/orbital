@@ -172,10 +172,10 @@ models:
     baseUrl: ""
     # Verdict model. Empty = default for the provider: anthropic claude-sonnet-5-5,
     # openai-compatible byo-verdict, openai required. Other Anthropic IDs: claude-opus-5-5,
-    # claude-haiku-4-5-20251001, claude-fable-5-1 (any other string is passed through unchanged).
+    # claude-haiku-5-5, claude-fable-5-1 (any other string is passed through unchanged).
     model: ""
     # Triage model, used only when models.local.baseUrl is empty. Empty = anthropic
-    # claude-haiku-4-5-20251001, otherwise the same as model.
+    # claude-haiku-5-5, otherwise the same as model.
     triageModel: ""
     # Optional price override (USD per million tokens) for the byo model, used for cost estimates.
     pricing:
