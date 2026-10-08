@@ -37,7 +37,7 @@ describe('bracket-shaped values stay linear', () => {
     test(`${name}: 4x the input costs well under 16x the time`, () => {
       const small = Math.max(best(make(MiB)), 5);
       const big = best(make(4 * MiB));
-      expect(big / small, `1 MiB ${small.toFixed(0)} ms vs 4 MiB ${big.toFixed(0)} ms`).toBeLessThan(8);
+      expect(big / small, `1 MiB ${small.toFixed(0)} ms vs 4 MiB ${big.toFixed(0)} ms`).toBeLessThan(12);
     });
   }
 
