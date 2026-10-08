@@ -16,6 +16,10 @@ export interface ClusterSummary extends ClusterHealth {
   configError?: string;
 }
 
+/** `GET /api/clusters` is unauthenticated, so the orchestrator is asked at most once per this long, however many
+ *  requests arrive; the cached answer (or the cached failure) is served in between. */
+const REFRESH_TTL_MS = 5_000;
+
 const REMOTE_STATES: ReadonlySet<string> = new Set(CLUSTER_HEALTH_STATES.filter((s) => s !== 'local'));
 
 function isoOrNull(v: unknown): string | null {
@@ -51,12 +55,20 @@ function sanitizeRemote(base: ClusterHealth, reply: unknown): ClusterHealth {
  *  own records. */
 export class ClustersService {
   private remoteHealth = new Map<string, ClusterHealth>();
+  private lastAskedAt: number | undefined;
+  private inFlight: Promise<void> | undefined;
+  private readonly ttlMs: number;
+  private readonly now: () => number;
 
   constructor(
     private readonly clusters: ServerClusters,
     private readonly store: Pick<VerdictStoreService, 'investigationHealthFor' | 'setupFor'>,
     private readonly source: ClusterHealthSource,
-  ) {}
+    opts: { ttlMs?: number; now?: () => number } = {},
+  ) {
+    this.ttlMs = opts.ttlMs ?? REFRESH_TTL_MS;
+    this.now = opts.now ?? Date.now;
+  }
 
   hasRemote(): boolean {
     return this.clusters.remote.length > 0;
@@ -91,10 +103,19 @@ export class ClustersService {
     return [this.localHealth(), ...this.clusters.remote.map((c) => this.remoteHealth.get(c.name) ?? this.unknownHealth(c))];
   }
 
-  /** Re-reads the orchestrator's cluster health. Never throws: a failed or malformed reply leaves every remote
-   *  cluster `unknown`. */
+  /** Re-reads the orchestrator's cluster health, at most once per TTL and single flight: callers inside the TTL get
+   *  the last answer, callers during an ask join it. Never throws: a failed or malformed reply leaves every remote
+   *  cluster `unknown` (and is cached for the TTL too, so a dead orchestrator is not hammered). */
   async refresh(): Promise<void> {
     if (!this.hasRemote()) return;
+    if (this.inFlight) return this.inFlight;
+    if (this.lastAskedAt !== undefined && this.now() - this.lastAskedAt < this.ttlMs) return;
+    this.lastAskedAt = this.now();
+    this.inFlight = this.ask().finally(() => { this.inFlight = undefined; });
+    return this.inFlight;
+  }
+
+  private async ask(): Promise<void> {
     let reply: unknown;
     try {
       reply = await this.source();

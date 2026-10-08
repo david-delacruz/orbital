@@ -108,6 +108,8 @@ clusters:
 
 If the rendered `clusters.json` is rejected at startup (the chart's render guards mirror the same rules, so this means a hand-edited ConfigMap or a version mismatch), no remote cluster is observed. That is loud: the server and the orchestrator each log one `ERROR remote clusters disabled: ...` line with the schema paths, `GET /health` carries `clusterConfigError`, and the local entry of `GET /api/clusters` carries `configError`, both the fixed sentence "The remote clusters configuration is invalid; no remote cluster is observed until it is fixed. See the server log."
 
+`GET /api/clusters` is unauthenticated, so the server asks the orchestrator for the health of the remote clusters at most once every 5 seconds (single flight); calls in between get the last answer, a failed ask included.
+
 The control room's live reads of a remote cluster (`GET /api/resources?cluster=`, `GET /api/verdicts/:id/live`) are bounded by that cluster's `probeTimeoutMs`: the request is aborted at the deadline, at most 16 requests per cluster are open at once, and a timed-out request keeps its slot for 10 more seconds (an aborted TLS connect keeps its socket until the HTTP client's own connect timeout). A server that never answers gives `504 {"error":"cluster-timeout","message":"The remote cluster did not answer in time."}` (or that sentence as the only fact of the `error` row in the live check), never a hung request and never a pile of sockets.
 
 A failing cluster is probed with backoff (30 s, 60 s, ... up to one hour), writes one Inconclusive record when it enters a failing state, makes no model call and spends nothing. The local cluster is never affected.
