@@ -2,7 +2,7 @@ import * as crypto from 'crypto';
 import type { Evidence, RemediationAction, Verdict } from '@orbital/core';
 import { appendVerdict, computeFingerprint, type FingerprintAsset } from '@orbital/core';
 import { buildVerdictPrompt } from '../prompt/build-verdict-prompt.js';
-import { parseModelJson, VerdictNarrativeSchema, VERDICT_MAX_TOKENS } from '@orbital/core';
+import { parseModelJson, responseText, VerdictNarrativeSchema, VERDICT_MAX_TOKENS } from '@orbital/core';
 import type { TriageFinding } from '../model-tier/triage-finding-schema.js';
 import type { InvestigationContext } from './types.js';
 
@@ -45,7 +45,7 @@ export async function assembleAndAppendVerdict(
     messages: buildVerdictPrompt(triage, evidence, timeline),
     maxTokens: VERDICT_MAX_TOKENS,
   });
-  const verdictText = verdictResp.content.find((c) => c.type === 'text')?.text ?? '{}';
+  const verdictText = responseText(verdictResp.content);
   const narrative = VerdictNarrativeSchema.parse(parseModelJson(verdictText));
 
   // The namespace is the one the code investigated (ctx.namespace), never the model's claim: with

@@ -8,6 +8,15 @@ export function stripJsonFence(text: string): string {
   return (match?.[1] ?? text).trim();
 }
 
+/** The text of a chat response: the first NON-EMPTY text block, or '{}' when there is none.
+ *  Never `content.find(type === 'text')`: the Anthropic client maps a `thinking` block (adaptive
+ *  thinking is on by default for the 5.x models) to an EMPTY text block that comes first, so `find`
+ *  returned '' and `JSON.parse('')` failed every investigation with a bare SyntaxError. */
+export function responseText(content: ReadonlyArray<{ type: string; text?: string }>): string {
+  const block = content.find((b) => b.type === 'text' && typeof b.text === 'string' && b.text.trim() !== '');
+  return block?.text ?? '{}';
+}
+
 export function parseModelJson(text: string): unknown {
   return JSON.parse(stripJsonFence(text));
 }

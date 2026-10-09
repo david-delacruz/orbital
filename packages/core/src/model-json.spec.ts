@@ -1,6 +1,6 @@
 import { describe, test, expect } from 'vitest';
 import { z } from 'zod';
-import { stripJsonFence, parseModelJson, jsonSchemaInstruction } from './model-json.js';
+import { stripJsonFence, parseModelJson, jsonSchemaInstruction, responseText } from './model-json.js';
 
 describe('stripJsonFence', () => {
   test('returns bare JSON unchanged', () => {
@@ -28,6 +28,26 @@ describe('parseModelJson', () => {
 
   test('still throws on text that is not JSON', () => {
     expect(() => parseModelJson('not json')).toThrow(SyntaxError);
+  });
+});
+
+describe('responseText', () => {
+  test('skips the empty text block a thinking block is mapped to', () => {
+    const text = responseText([
+      { type: 'text', text: '' },
+      { type: 'text', text: '{"ok":true}' },
+    ]);
+    expect(text).toBe('{"ok":true}');
+    expect(parseModelJson(text)).toEqual({ ok: true });
+  });
+
+  test('returns the first non-empty text block and ignores non-text blocks', () => {
+    expect(responseText([{ type: 'tool_use' }, { type: 'text', text: '  ' }, { type: 'text', text: 'a' }, { type: 'text', text: 'b' }])).toBe('a');
+  });
+
+  test('falls back to an empty object when no block has text', () => {
+    expect(responseText([])).toBe('{}');
+    expect(responseText([{ type: 'text', text: '' }])).toBe('{}');
   });
 });
 
