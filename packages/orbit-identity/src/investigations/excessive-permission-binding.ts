@@ -1,7 +1,7 @@
 import type { Verdict } from '@orbital/core';
 import { buildTriagePrompt } from '../prompt/build-triage-prompt.js';
 import { TriageFindingSchema } from '../model-tier/identity-triage-finding-schema.js';
-import { parseModelOutput, responseText } from '@orbital/core';
+import { serviceAccountIsElsewhere, chatForJson } from '@orbital/core';
 import { findSubjectPod } from './find-subject-pod.js';
 import { dispatchAndParse } from './dispatch-and-parse.js';
 import { assembleAndAppendVerdict } from './assemble-verdict.js';
@@ -105,10 +105,10 @@ export async function investigateExcessivePermissionBinding(ctx: InvestigationCo
 
   if (ctx.investigationKind && ctx.inputGate?.unchanged(ctx.investigationKind, clusterData)) return null;
 
-  const triageResp = await ctx.triageClient.chat({ messages: buildTriagePrompt(clusterData) });
-  const triageText = responseText(triageResp.content);
-  const triage = parseModelOutput(TriageFindingSchema, triageText);
+  const triage = await chatForJson(ctx.triageClient, TriageFindingSchema, { messages: buildTriagePrompt(clusterData) });
   if (!triage.incidentDetected) return null;
+  // A cluster-wide binding is read in every namespace; only the service account's own namespace reports it.
+  if (serviceAccountIsElsewhere(triage.subject, ctx.namespace)) return null;
 
   const now = (ctx.now ?? (() => new Date().toISOString()))();
   const subjectPod = findSubjectPod(pods.pods, triage.subject);

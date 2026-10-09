@@ -1,6 +1,6 @@
 import type { Verdict } from '@orbital/core';
 import { buildTriagePrompt } from '../prompt/build-triage-prompt.js';
-import { parseModelOutput, responseText } from '@orbital/core';
+import { serviceAccountIsElsewhere, chatForJson } from '@orbital/core';
 import { TriageFindingSchema } from '../model-tier/triage-finding-schema.js';
 import { subjectPodEvidence } from './subject-evidence.js';
 import { findOffendingBinding } from './find-offending-binding.js';
@@ -41,10 +41,10 @@ export async function investigateServiceAccountClusterAdmin(ctx: InvestigationCo
 
   if (ctx.investigationKind && ctx.inputGate?.unchanged(ctx.investigationKind, clusterData)) return null;
 
-  const triageResp = await ctx.triageClient.chat({ messages: buildTriagePrompt(clusterData) });
-  const triageText = responseText(triageResp.content);
-  const triage = parseModelOutput(TriageFindingSchema, triageText);
+  const triage = await chatForJson(ctx.triageClient, TriageFindingSchema, { messages: buildTriagePrompt(clusterData) });
   if (!triage.incidentDetected) return null;
+  // A cluster-wide binding is read in every namespace; only the service account's own namespace reports it.
+  if (serviceAccountIsElsewhere(triage.subject, ctx.namespace)) return null;
 
   // Deterministic code re-derives the offending binding from the SAME raw roleBindings/
   // clusterRoleBindings tool data already fetched above — never from LLM free text (this

@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'vitest';
-import { crossOrbitSubject, SubjectDeliveryGate } from './subject.js';
+import { crossOrbitSubject, serviceAccountIsElsewhere, SubjectDeliveryGate } from './subject.js';
 import type { Severity, Verdict } from './verdict.js';
 
 type V = Pick<Verdict, 'affectedAsset' | 'cluster' | 'severity'>;
@@ -26,6 +26,22 @@ describe('crossOrbitSubject', () => {
     expect(crossOrbitSubject({ affectedAsset: { pod: 'p', namespace: 'n' } })).toBeUndefined();
     expect(crossOrbitSubject({ affectedAsset: { owner: 'o', namespace: 'n' } })).toBeUndefined();
     expect(crossOrbitSubject({ affectedAsset: { namespace: 'n' } })).toBeUndefined();
+  });
+});
+
+describe('serviceAccountIsElsewhere', () => {
+  test('skips a run for another namespace than the service account lives in', () => {
+    expect(serviceAccountIsElsewhere({ serviceAccount: 'sa', namespace: 'orbital-evals' }, 'default')).toBe(true);
+  });
+
+  test('keeps the run for the service account\'s own namespace', () => {
+    expect(serviceAccountIsElsewhere({ serviceAccount: 'sa', namespace: 'default' }, 'default')).toBe(false);
+  });
+
+  test('never skips when the service account or the namespace is not named', () => {
+    expect(serviceAccountIsElsewhere({ namespace: 'other' }, 'default')).toBe(false);
+    expect(serviceAccountIsElsewhere({ serviceAccount: 'sa' }, 'default')).toBe(false);
+    expect(serviceAccountIsElsewhere({}, 'default')).toBe(false);
   });
 });
 
