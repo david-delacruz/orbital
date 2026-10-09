@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'vitest';
-import { FAILURE_CAUSE, kubeDeniedCause, ModelOutputTruncatedError, ModelOutputEmptyError, ModelOutputNotJsonError } from '@orbital/core';
+import { FAILURE_CAUSE, kubeDeniedCause, ModelOutputTruncatedError, ModelOutputEmptyError, ModelOutputNotJsonError, ModelOutputWrongShapeError } from '@orbital/core';
 import { classifyFailure } from './failure-cause.js';
 
 describe('classifyFailure', () => {
@@ -32,6 +32,7 @@ describe('classifyFailure', () => {
   test('an empty or non-JSON model reply gets a readable cause, not an opaque SyntaxError or ZodError', () => {
     expect(classifyFailure(new ModelOutputEmptyError())).toBe(FAILURE_CAUSE.modelOutputEmpty);
     expect(classifyFailure(new ModelOutputNotJsonError(120))).toBe(FAILURE_CAUSE.modelOutputNotJson);
+    expect(classifyFailure(new ModelOutputWrongShapeError(['summary:invalid_type']))).toBe(FAILURE_CAUSE.modelOutputWrongShape);
   });
 
   test('finds the real cause inside a wrapper error (the shape the orchestrator actually throws)', () => {

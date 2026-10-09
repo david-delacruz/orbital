@@ -26,6 +26,27 @@ export class ModelOutputNotJsonError extends Error {
   }
 }
 
+/** The model returned valid JSON, but not in the shape the schema asks for. Carries only the schema's
+ *  own field paths and issue codes (for example `subject.namespace:invalid_type`), never a value:
+ *  model output can quote cluster data. */
+export class ModelOutputWrongShapeError extends Error {
+  override name = 'ModelOutputWrongShapeError';
+  constructor(readonly issues: string[]) {
+    super(`model JSON does not match the schema: ${issues.join(', ')}`);
+  }
+}
+
+/** Reads a model reply as `schema`, with named errors for every way that can fail. */
+export function parseModelOutput<T>(schema: z.ZodType<T>, text: string): T {
+  const result = schema.safeParse(parseModelJson(text));
+  if (result.success) return result.data;
+  const issues = result.error.issues.slice(0, 6).map((issue) => {
+    const path = issue.path.map((p) => String(p).slice(0, 40)).join('.') || '(root)';
+    return `${path}:${issue.code}`;
+  });
+  throw new ModelOutputWrongShapeError(issues);
+}
+
 /** The text of a chat response: the first NON-EMPTY text block; throws ModelOutputEmptyError when
  *  there is none. Never `content.find(type === 'text')`: the Anthropic client maps a `thinking` block
  *  (adaptive thinking is on by default for the 5.x models) to an EMPTY text block that comes first, so

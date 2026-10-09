@@ -1,6 +1,6 @@
 import type { Verdict } from '@orbital/core';
 import { buildTriagePrompt } from '../prompt/build-triage-prompt.js';
-import { parseModelJson, responseText } from '@orbital/core';
+import { parseModelOutput, responseText } from '@orbital/core';
 import { TriageFindingSchema } from '../model-tier/triage-finding-schema.js';
 import { subjectPodEvidence } from './subject-evidence.js';
 import { findOffendingBinding } from './find-offending-binding.js';
@@ -43,7 +43,7 @@ export async function investigateServiceAccountClusterAdmin(ctx: InvestigationCo
 
   const triageResp = await ctx.triageClient.chat({ messages: buildTriagePrompt(clusterData) });
   const triageText = responseText(triageResp.content);
-  const triage = TriageFindingSchema.parse(parseModelJson(triageText));
+  const triage = parseModelOutput(TriageFindingSchema, triageText);
   if (!triage.incidentDetected) return null;
 
   // Deterministic code re-derives the offending binding from the SAME raw roleBindings/
