@@ -11,6 +11,8 @@ export const FAILURE_CAUSE = {
   modelRateLimited: 'the model provider rate-limited the request',
   modelUnreachable: 'the model endpoint is unreachable',
   modelOutputTruncated: 'the model output was cut off at max_tokens',
+  modelOutputEmpty: 'the model returned no text, so there was no JSON answer to read',
+  modelOutputNotJson: 'the model answered, but not with the JSON object that was asked for',
   dailyCap: 'the daily spend cap was reached; investigations resume at 00:00 UTC',
   kubeUnreachable: 'the Kubernetes API server is unreachable (check network.kubernetesServiceCIDR)',
   kubeUnauthorized: "the Kubernetes API rejected Orbital's service account token",

@@ -33,9 +33,9 @@ describe('kubeDeniedCause', () => {
 });
 
 describe('ALL_FAILURE_CAUSES', () => {
-  test('has 9 constants + 10 tool sentences + 1 generic, no duplicates', () => {
-    expect(ALL_FAILURE_CAUSES).toHaveLength(21);
-    expect(new Set(ALL_FAILURE_CAUSES).size).toBe(21);
+  test('has 11 constants + 10 tool sentences + 1 generic, no duplicates', () => {
+    expect(ALL_FAILURE_CAUSES).toHaveLength(23);
+    expect(new Set(ALL_FAILURE_CAUSES).size).toBe(23);
   });
 
   test('no member contains a newline', () => {
