@@ -264,7 +264,10 @@ async function main(): Promise<void> {
     statePath: process.env.ORBITAL_INPUT_GATE_STATE_PATH ?? '/data/input-gate.json',
   });
   const maxUsdPerDay = optionalNumericEnv('ORBITAL_MAX_USD_PER_DAY');
-  const dailyBudget = new DailyBudget({ maxUsd: maxUsdPerDay });
+  const dailyBudget = new DailyBudget({
+    maxUsd: maxUsdPerDay,
+    statePath: process.env.ORBITAL_DAILY_SPEND_STATE_PATH ?? '/data/daily-spend.json',
+  });
   console.log(
     `[orchestrator] cost guards: skip unchanged input for up to ${gateMaxAgeHours || 'no'}h (0 = gate off), ` +
     `daily cap ${maxUsdPerDay ? `$${maxUsdPerDay}` : 'none'}`,

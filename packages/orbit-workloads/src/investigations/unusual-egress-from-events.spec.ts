@@ -171,4 +171,30 @@ describe('investigateUnusualEgressFromEvents', () => {
     expect(prompt).toContain('203.0.113.66:4444');
     expect(JSON.stringify(vi.mocked(store.append).mock.calls)).not.toContain(secret);
   });
+
+  test('a noisy namespace is bounded before the model sees it, with truncation markers in the prompt', async () => {
+    const calls: string[] = [];
+    const bigEvents = Array.from({ length: 400 }, (_, i) => ({
+      reason: `R${i}`, message: `event ${i} ${'x'.repeat(500)}`, type: i === 0 ? 'Warning' : 'Normal',
+      lastTimestamp: new Date(1_700_000_000_000 + i * 1000).toISOString(), involvedObject: { kind: 'Pod', name: `p${i}` },
+    }));
+    const registry = new ToolRegistry([
+      jsonTool('list_pods', { pods: [{ name: 'noisy', containers: [{ name: 'c' }] }] }, calls),
+      jsonTool('list_events', { events: bigEvents }, calls),
+      jsonTool('read_pod_logs', { logs: 'L'.repeat(500_000) }, calls),
+    ]);
+    const prompts: string[] = [];
+    const triageClient = scriptedClient({ triage: { incidentDetected: false, subject: { namespace: 'ns' }, summary: 's', supportingEvidenceIds: [], confidence: 0.1 } });
+    const chat = triageClient.chat.bind(triageClient);
+    triageClient.chat = async (req) => { prompts.push(JSON.stringify(req.messages)); return chat(req); };
+
+    await investigateUnusualEgressFromEvents({
+      registry, namespace: 'ns', triageClient, verdictClient: scriptedClient({}), store: fakeAuditStore(),
+    });
+
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]!.length).toBeLessThan(120_000);
+    expect(prompts[0]).toMatch(/\[truncated: kept \d+ of 400 events\]/);
+    expect(prompts[0]).toContain('[truncated: kept last');
+  });
 });

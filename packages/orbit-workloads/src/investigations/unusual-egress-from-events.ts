@@ -5,6 +5,7 @@ import { TriageFindingSchema } from '../model-tier/triage-finding-schema.js';
 import { subjectPodEvidence } from './subject-evidence.js';
 import { dispatchAndParse } from './dispatch-and-parse.js';
 import { assembleAndAppendVerdict } from './assemble-verdict.js';
+import { boundEvents, boundLogs } from './bound-prompt-data.js';
 import type { InvestigationContext } from './types.js';
 
 interface PodSummary {
@@ -51,7 +52,9 @@ export async function investigateUnusualEgressFromEvents(ctx: InvestigationConte
     }
   }
 
-  const clusterData = { pods, events, logs };
+  // The cluster decides how many events and log lines exist; bound them (with visible markers)
+  // before they reach the model or the input-gate fingerprint.
+  const clusterData = { pods, events: boundEvents(events), logs: boundLogs(logs) };
 
   // Cost guard: if what was just read is the same as the last input this investigation
 

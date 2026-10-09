@@ -2,7 +2,7 @@ import { describe, test, expect, vi, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { DailyBudget, JsonlAuditStore, ToolRegistry, type Verdict } from '@orbital/core';
+import { DailyBudget, InputGate, JsonlAuditStore, ToolRegistry, type Verdict } from '@orbital/core';
 import { triggerRun } from './run.js';
 import { fakeLLMClient } from './test-helpers.js';
 
@@ -43,6 +43,36 @@ describe('triggerRun cost guards', () => {
     expect(inputGate.commit).toHaveBeenCalledWith('good');
     expect(inputGate.discard).toHaveBeenCalledWith('bad');
     expect(inputGate.commit).not.toHaveBeenCalledWith('bad');
+  });
+
+  test('with the real InputGate: a failed investigation is retried next tick, a successful unchanged one is skipped, a changed input runs', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const inputGate = new InputGate({ maxAgeMs: 6 * 3_600_000 });
+    let input: unknown = { pods: ['a'] };
+    let fail = true;
+    const modelCalls: string[] = [];
+    const runInvestigation = async (_k: string, ctx: { inputGate?: { unchanged(kind: string, data: unknown): boolean } }) => {
+      if (ctx.inputGate?.unchanged('k', input)) return null;
+      modelCalls.push(JSON.stringify(input));
+      if (fail) throw new Error('truncated');
+      return null;
+    };
+    const tick = () => triggerRun({
+      namespace: 'ns', store: store(), registry: EMPTY_REGISTRY,
+      orbit: { kind: 'fake', investigationKinds: ['k'], runInvestigation },
+      triageClient: FAKE_CLIENT, verdictClient: FAKE_CLIENT, inputGate,
+    });
+    await tick(); // fails
+    await tick(); // same input: must be retried, not skipped
+    expect(modelCalls).toHaveLength(2);
+    fail = false;
+    await tick(); // succeeds
+    await tick(); // same input after success: skipped
+    expect(modelCalls).toHaveLength(3);
+    input = { pods: ['a', 'b'] };
+    await tick(); // changed input: runs
+    expect(modelCalls).toHaveLength(4);
   });
 
   test('the gate is handed to each investigation through its context', async () => {
