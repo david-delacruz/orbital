@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Ported from shield@5186f7666df26fb4437b401290150366676e3019:packages/audit-log/src/jsonl-store.ts
 import * as fs from 'fs';
 import { AuditEntry, AuditEntryInput, AuditRange, AuditStore } from './types';

@@ -1,0 +1,12 @@
+Orbital
+Copyright 2026 David de la Cruz Gracia
+
+This product includes software developed by David de la Cruz Gracia.
+
+Portions of packages/core were originally developed in the author's
+"shield" and "ai-craft" projects and are relicensed here under the
+Apache License, Version 2.0. Each such file names its source repository,
+path and commit in its header.
+
+Runtime dependencies @ai-craft/agent-llm and @ai-craft/agent-observer are
+distributed under the MIT License by the same author.

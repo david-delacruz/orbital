@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Ported from ai-craft@991d840ae5fc06bd9ab7295e74169176751d1713:packages/agent-loop/src/context-gate.ts
 // CONTEXT_WARN_THRESHOLD (0.70) and CONTEXT_CRITICAL_THRESHOLD (0.90) inlined below —
 // originally imported from @ai-craft/tokentracker, not an allowed Orbital dependency.

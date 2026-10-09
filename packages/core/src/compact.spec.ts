@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Ported from ai-craft@991d840ae5fc06bd9ab7295e74169176751d1713:packages/agent-loop/src/compact.spec.ts
 import { describe, it, expect, vi } from 'vitest';
 import type { Message } from '@ai-craft/agent-llm';

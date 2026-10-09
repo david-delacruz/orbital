@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Ported from shield@5186f7666df26fb4437b401290150366676e3019:packages/decision-block/src/index.ts
 /**
  * decision-block (ported from shield's decision-block package)
