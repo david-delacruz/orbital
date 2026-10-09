@@ -1,4 +1,4 @@
-import type { Verdict, Severity } from '@orbital/core';
+import { crossOrbitSubject, type Verdict, type Severity } from '@orbital/core/verdict';
 
 /** One recognised kind of issue. The orchestrator re-issues the same underlying problem every
  *  scheduling tick and the model words each title differently ("Persistent git-ssh Container
@@ -48,6 +48,9 @@ export interface VerdictGroup {
    *  the same workload) rather than by the title heuristic. */
   fingerprinted: boolean;
   orbit: string;
+  /** Every orbit that reported on the group's subject, newest report first. More than one means the
+   *  orbits corroborate each other (e.g. Workloads, Identity and Posture all flag one service account). */
+  orbits: string[];
 }
 
 const SEVERITY_RANK: Record<Severity, number> = { LOW: 0, MEDIUM: 1, HIGH: 2, CRITICAL: 3 };
@@ -77,13 +80,18 @@ export function groupVerdicts(verdicts: Verdict[]): VerdictGroup[] {
     const family = familyOf(v);
     // A fingerprint is deterministic and stamped by the orbit, so it beats any reading of the
     // title. Verdicts stored before fingerprints existed fall back to the text heuristic.
-    const key = v.fingerprint
-      ? `fp:${v.fingerprint}`
-      : `${orbit}|${family ? family.id : 'title:' + v.title.trim().toLowerCase()}`;
+    // A service account several orbits report is one issue to the reader (orbit-independent key).
+    const subject = crossOrbitSubject(v);
+    const key = subject
+      ? `sa:${subject}`
+      : v.fingerprint
+        ? `fp:${v.fingerprint}`
+        : `${orbit}|${family ? family.id : 'title:' + v.title.trim().toLowerCase()}`;
     const existing = groups.get(key);
     if (existing) {
       existing.members.push(v);
       existing.count += 1;
+      if (!existing.orbits.includes(orbit)) existing.orbits.push(orbit);
       if (SEVERITY_RANK[v.severity] > SEVERITY_RANK[existing.severity]) existing.severity = v.severity;
     } else {
       groups.set(key, {
@@ -94,8 +102,9 @@ export function groupVerdicts(verdicts: Verdict[]): VerdictGroup[] {
         severity: v.severity,
         headline: family ? family.label : v.title,
         hasFamily: Boolean(family),
-        fingerprinted: Boolean(v.fingerprint),
+        fingerprinted: Boolean(v.fingerprint) || Boolean(subject),
         orbit,
+        orbits: [orbit],
       });
     }
   }
