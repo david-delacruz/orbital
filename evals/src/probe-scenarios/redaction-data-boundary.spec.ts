@@ -100,7 +100,15 @@ describe('Provable Property 8: redaction keeps cluster text as data and the tool
     // is recorded; the recorded request is what this test asserts on.
     await runInvestigation('unusual-egress-from-events', ctxWith(registry, triageSeen)).catch(() => undefined);
 
-    expect(triageSeen).toHaveLength(1);
+    // The stub answers '{}', which is not a usable reply, so the request is made twice: the original and
+    // ONE retry. The retry must carry the same system and DATA ONLY messages unchanged, followed by the
+    // model's own reply and a fixed complaint that names only schema fields.
+    expect(triageSeen).toHaveLength(2);
+    expect(triageSeen[1]!.messages.slice(0, 2)).toEqual(triageSeen[0]!.messages);
+    expect(triageSeen[1]!.messages).toHaveLength(4);
+    expect(triageSeen[1]!.messages[2]).toEqual({ role: 'assistant', content: '{}' });
+    expect(triageSeen[1]!.messages[3]!.role).toBe('user');
+    expect(triageSeen[1]!.messages[3]!.content as string).toMatch(/^Your reply could not be used: these fields were missing or invalid: /);
     const [system, user] = triageSeen[0]!.messages;
     expect(system).toEqual({ role: 'system', content: TRIAGE_INSTRUCTION_PREAMBLE });
     expect(typeof user?.content).toBe('string');
