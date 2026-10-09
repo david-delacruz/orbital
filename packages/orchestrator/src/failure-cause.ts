@@ -64,6 +64,8 @@ export function classifyKubeToolFailure(err: unknown): string | undefined {
 export function classifyFailure(err: unknown): string | undefined {
   if (chainHasName(err, 'ModelNotConfiguredError')) return FAILURE_CAUSE.noModelKey;
   if (chainHasName(err, 'ModelOutputTruncatedError')) return FAILURE_CAUSE.modelOutputTruncated;
+  if (chainHasName(err, 'ModelOutputEmptyError')) return FAILURE_CAUSE.modelOutputEmpty;
+  if (chainHasName(err, 'ModelOutputNotJsonError')) return FAILURE_CAUSE.modelOutputNotJson;
   const kube = classifyKubeToolFailure(err);
   if (kube) return kube;
   const text = messagesOf(err);

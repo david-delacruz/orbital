@@ -65,7 +65,7 @@ network:
 EOF
 kubectl create namespace orbital
 kubectl -n orbital create secret generic orbital-llm --from-literal=api-key="$LLM_API_KEY"
-helm install orbital oci://ghcr.io/volkz/charts/orbital --version 0.4.2 -n orbital -f orbital-values.yaml \
+helm install orbital oci://ghcr.io/volkz/charts/orbital --version 0.4.3 -n orbital -f orbital-values.yaml \
   --set models.local.existingSecret=orbital-llm --set models.byo.existingSecret=orbital-llm
 kubectl -n orbital port-forward svc/orbital-server 8080:80   # then open http://localhost:8080
 ```
@@ -83,14 +83,14 @@ SLSA provenance are attached as OCI attestations. The image and the chart are si
 keyless (Sigstore); the signing identity and commit SHA are recorded in the public Rekor log.
 
 ```bash
-cosign verify ghcr.io/volkz/orbital:0.4.2 \
-  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.4.2 \
+cosign verify ghcr.io/volkz/orbital:0.4.3 \
+  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.4.3 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-cosign verify ghcr.io/volkz/charts/orbital:0.4.2 \
-  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.4.2 \
+cosign verify ghcr.io/volkz/charts/orbital:0.4.3 \
+  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.4.3 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-docker buildx imagetools inspect ghcr.io/volkz/orbital:0.4.2 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/volkz/orbital:0.4.2 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/volkz/orbital:0.4.3 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/volkz/orbital:0.4.3 --format '{{ json .Provenance }}'
 ```
 
 There is no `latest` tag; pin a version or digest (`image.digest`). Maintainer runbook:

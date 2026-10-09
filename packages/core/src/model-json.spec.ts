@@ -1,6 +1,6 @@
 import { describe, test, expect } from 'vitest';
 import { z } from 'zod';
-import { stripJsonFence, parseModelJson, jsonSchemaInstruction, responseText } from './model-json.js';
+import { stripJsonFence, parseModelJson, jsonSchemaInstruction, responseText, ModelOutputEmptyError, ModelOutputNotJsonError } from './model-json.js';
 
 describe('stripJsonFence', () => {
   test('returns bare JSON unchanged', () => {
@@ -26,8 +26,27 @@ describe('parseModelJson', () => {
     expect(parseModelJson('{"a":1}')).toEqual({ a: 1 });
   });
 
-  test('still throws on text that is not JSON', () => {
-    expect(() => parseModelJson('not json')).toThrow(SyntaxError);
+  test('throws a named error, with only the length, on text that holds no JSON object', () => {
+    expect(() => parseModelJson('not json')).toThrow(ModelOutputNotJsonError);
+    expect(() => parseModelJson('not json')).toThrow(/8 chars/);
+    expect(() => parseModelJson('{"a": 1')).toThrow(ModelOutputNotJsonError); // truncated, never closed
+  });
+
+  test('reads the JSON object out of a reply that wraps it in prose', () => {
+    expect(parseModelJson('Here is the analysis:\n{"ok": true, "n": {"x": 1}}\nHope this helps.')).toEqual({ ok: true, n: { x: 1 } });
+  });
+
+  test('braces and escaped quotes inside strings do not end the object early', () => {
+    expect(parseModelJson('Result: {"s": "a } b \\" { c", "k": 2} done')).toEqual({ s: 'a } b " { c', k: 2 });
+  });
+
+  test('skips a leading brace pair that is not JSON and finds the real object', () => {
+    expect(parseModelJson('use {curly} braces: {"ok": true}')).toEqual({ ok: true });
+  });
+
+  test('valid JSON is parsed as before, including a fenced one', () => {
+    expect(parseModelJson('{"a":1}')).toEqual({ a: 1 });
+    expect(parseModelJson('```json\n{"a":1}\n```')).toEqual({ a: 1 });
   });
 });
 
@@ -45,9 +64,9 @@ describe('responseText', () => {
     expect(responseText([{ type: 'tool_use' }, { type: 'text', text: '  ' }, { type: 'text', text: 'a' }, { type: 'text', text: 'b' }])).toBe('a');
   });
 
-  test('falls back to an empty object when no block has text', () => {
-    expect(responseText([])).toBe('{}');
-    expect(responseText([{ type: 'text', text: '' }])).toBe('{}');
+  test('throws ModelOutputEmptyError when no block has text', () => {
+    expect(() => responseText([])).toThrow(ModelOutputEmptyError);
+    expect(() => responseText([{ type: 'text', text: '' }, { type: 'text', text: '  ' }])).toThrow(ModelOutputEmptyError);
   });
 });
 
