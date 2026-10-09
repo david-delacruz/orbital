@@ -209,3 +209,67 @@ describe('DailyBudget', () => {
     expect(zero.exhausted()).toBe(false);
   });
 });
+
+describe('DailyBudget persistence', () => {
+  let dir: string;
+  let file: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'daily-budget-'));
+    file = path.join(dir, 'daily-spend.json');
+  });
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+  const T = Date.parse('2026-10-08T10:00:00Z');
+
+  test('a restart keeps the total of the day', () => {
+    const first = new DailyBudget({ maxUsd: 5, now: () => T, statePath: file });
+    first.record(3.03);
+    const restarted = new DailyBudget({ maxUsd: 5, now: () => T + 60_000, statePath: file });
+    expect(restarted.spentToday()).toBeCloseTo(3.03);
+    restarted.record(0.4);
+    expect(new DailyBudget({ maxUsd: 5, now: () => T, statePath: file }).spentToday()).toBeCloseTo(3.43);
+    expect(fs.existsSync(`${file}.tmp`)).toBe(false);
+  });
+
+  test('a new UTC day starts at 0 even if the file holds yesterday total', () => {
+    new DailyBudget({ now: () => T, statePath: file }).record(4);
+    const nextDay = new DailyBudget({ now: () => Date.parse('2026-10-09T00:00:01Z'), statePath: file });
+    expect(nextDay.spentToday()).toBe(0);
+    nextDay.record(1);
+    expect(new DailyBudget({ now: () => Date.parse('2026-10-09T05:00:00Z'), statePath: file }).spentToday()).toBeCloseTo(1);
+  });
+
+  test('a corrupt file starts at 0 and is logged once, never thrown', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    fs.writeFileSync(file, '{not json');
+    const b = new DailyBudget({ maxUsd: 1, now: () => T, statePath: file });
+    expect(b.spentToday()).toBe(0);
+    b.record(0.5);
+    b.record(0.5);
+    expect(b.exhausted()).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(new DailyBudget({ now: () => T, statePath: file }).spentToday()).toBeCloseTo(1); // overwritten with valid state
+  });
+
+  test('a file with wrong-typed fields is treated as corrupt', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    fs.writeFileSync(file, JSON.stringify({ version: 1, day: '2026-10-08', spent: 'lots' }));
+    expect(new DailyBudget({ now: () => T, statePath: file }).spentToday()).toBe(0);
+  });
+
+  test('the cap still triggers after a reload', () => {
+    new DailyBudget({ maxUsd: 3, now: () => T, statePath: file }).record(3.03);
+    const restarted = new DailyBudget({ maxUsd: 3, now: () => T, statePath: file });
+    expect(restarted.exhausted()).toBe(true);
+  });
+
+  test('an unwritable path never throws into the caller and spend still counts in memory', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const b = new DailyBudget({ maxUsd: 1, now: () => T, statePath: '/nonexistent-dir/x/daily.json' });
+    expect(() => { b.record(0.6); b.record(0.6); }).not.toThrow();
+    expect(b.exhausted()).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+});

@@ -145,22 +145,33 @@ export interface DailyBudgetOptions {
   /** USD per UTC day. Undefined or 0 means no cap. */
   maxUsd?: number;
   now?: () => number;
+  /** Where to keep the total of the day so a restart or `helm upgrade` does not reset the cap.
+   *  Optional; a missing, corrupt or unwritable file is never fatal (logged once, then memory only). */
+  statePath?: string;
 }
 
 export class DailyBudget {
   private readonly maxUsd: number;
   private readonly now: () => number;
+  private readonly statePath?: string;
   private day = '';
   private spent = 0;
   private announced = false;
+  private warned = false;
 
   constructor(opts: DailyBudgetOptions = {}) {
     this.maxUsd = opts.maxUsd ?? 0;
     this.now = opts.now ?? Date.now;
+    this.statePath = opts.statePath;
+    this.load();
+  }
+
+  private today(): string {
+    return new Date(this.now()).toISOString().slice(0, 10);
   }
 
   private roll(): void {
-    const today = new Date(this.now()).toISOString().slice(0, 10);
+    const today = this.today();
     if (today !== this.day) {
       this.day = today;
       this.spent = 0;
@@ -171,6 +182,7 @@ export class DailyBudget {
   record(usd: number): void {
     this.roll();
     this.spent += usd;
+    this.save();
   }
 
   spentToday(): number {
@@ -190,5 +202,45 @@ export class DailyBudget {
     if (this.announced) return false;
     this.announced = true;
     return true;
+  }
+
+  private warnOnce(what: string, err: unknown): void {
+    if (this.warned) return;
+    this.warned = true;
+    console.warn(`[daily-budget] ${what}`, err instanceof Error ? err.message : err);
+  }
+
+  private load(): void {
+    if (!this.statePath) return;
+    let raw: string;
+    try {
+      raw = fs.readFileSync(this.statePath, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') this.warnOnce('could not read spend state, starting the day at $0:', err);
+      return; // no state yet: first start
+    }
+    try {
+      const parsed = JSON.parse(raw) as { day?: unknown; spent?: unknown };
+      if (typeof parsed.day !== 'string' || typeof parsed.spent !== 'number' || !Number.isFinite(parsed.spent) || parsed.spent < 0) {
+        throw new Error('unexpected shape');
+      }
+      if (parsed.day === this.today()) {
+        this.day = parsed.day;
+        this.spent = parsed.spent;
+      }
+    } catch (err) {
+      this.warnOnce('spend state is corrupt, starting the day at $0:', err);
+    }
+  }
+
+  private save(): void {
+    if (!this.statePath) return;
+    try {
+      const tmp = `${this.statePath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ version: 1, day: this.day, spent: this.spent }));
+      fs.renameSync(tmp, this.statePath);
+    } catch (err) {
+      this.warnOnce('could not persist spend, continuing in memory:', err);
+    }
   }
 }
