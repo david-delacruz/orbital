@@ -65,6 +65,23 @@ describe('InputGate', () => {
     expect(gate.unchanged('k', data)).toBe(false);
   });
 
+  test('a skipped call leaves no stale pending hash for commit() to promote (a timed-out attempt that finished late)', () => {
+    const gate = new InputGate({ maxAgeMs: 6 * HOUR, now });
+    const changed = { pods: [{ name: 'p', phase: 'Failed' }] };
+    gate.unchanged('k', data);
+    gate.commit('k');
+    // A later attempt on changed input timed out and was discarded, but its orphaned promise reached the
+    // gate afterwards and left its hash pending.
+    gate.unchanged('k', changed);
+    gate.discard('k');
+    gate.unchanged('k', changed); // the orphan, late
+    // Next tick the input is back to the committed one: skipped, and the run reports "finished".
+    expect(gate.unchanged('k', data)).toBe(true);
+    gate.commit('k');
+    // The changed input was never evaluated, so it must not be treated as handled.
+    expect(gate.unchanged('k', changed)).toBe(false);
+  });
+
   test('a changed input runs again', () => {
     const gate = new InputGate({ maxAgeMs: 6 * HOUR, now });
     gate.unchanged('k', data);

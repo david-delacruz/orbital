@@ -82,7 +82,10 @@ export class InputGate {
     const seen = this.committed.get(kind);
     if (!force && seen && seen.hash === hash && this.now() - seen.at < this.maxAgeMs) {
       const hoursAgo = ((this.now() - seen.at) / 3_600_000).toFixed(1);
-      console.log(`[input-gate] "${kind}": input unchanged since the last model call ${hoursAgo}h ago, skipping`);
+      console.log(`[input-gate] "${kind}": input unchanged since the last successful model call ${hoursAgo}h ago, skipping`);
+      // Nothing is in flight for this attempt: drop any hash a timed-out attempt left behind, or the
+      // caller's commit() would promote an input that was never evaluated.
+      this.pending.delete(kind);
       return true;
     }
     this.pending.set(kind, hash);
