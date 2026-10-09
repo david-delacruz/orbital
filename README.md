@@ -124,3 +124,7 @@ pnpm typecheck && pnpm lint && pnpm test
 
 See `CLAUDE.md` for the full engineering hard-rules list (dependency discipline, read-only
 agents, evidence-log invariants) and `plan_v1.md` for the phased v1 build plan.
+
+## License
+
+Apache License 2.0, see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE) ([ADR 0014](docs/decisions/0014-license-apache-2.md)).

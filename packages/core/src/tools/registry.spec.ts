@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Ported from ai-craft@991d840ae5fc06bd9ab7295e74169176751d1713:packages/agent-loop/src/tools/registry.spec.ts
 import { describe, it, expect } from 'vitest';
 import { ToolRegistry } from './registry.js';
