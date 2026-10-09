@@ -4,7 +4,7 @@ import { buildTickSummary, countingRegistry, type ResourceTally } from './tick-s
 import { classifyDiscoveryFailure } from './scope/namespace-lister.js';
 import { scopedGate } from './scope/scoped-gate.js';
 import {
-  appendTickSummary, appendVerdict, BudgetGate, ContextGate, createRunObserver, DEFAULT_INVESTIGATION_TIMEOUT_MS,
+  appendTickSummary, appendVerdict, SubjectDeliveryGate,BudgetGate, ContextGate, createRunObserver, DEFAULT_INVESTIGATION_TIMEOUT_MS,
   FAILURE_CAUSE, LOCAL_CLUSTER_ID, clusterScopedStore, scopeInputGate, stampCluster,
   type AuditStore, type DailyBudget, type InputGate, type RunObserver, type TickSummary, type ToolRegistry, type Verdict,
 } from '@orbital/core';
@@ -80,6 +80,9 @@ export interface RunConfig {
    * triggerRun() call: it only works if it remembers the previous tick.
    */
   inputGate?: Pick<InputGate, 'unchanged' | 'commit' | 'discard'>;
+  /** Shared by every orbit: holds back an alert about a service account another orbit already
+   *  reported. The verdict itself is still stored; only Slack/webhook delivery is skipped. */
+  subjectGate?: Pick<SubjectDeliveryGate, 'shouldDeliver'>;
   /** Cost guard: hard ceiling on estimated spend per UTC day, shared across every orbit and tick. */
   dailyBudget?: Pick<DailyBudget, 'exhausted' | 'announceExhaustion' | 'record' | 'spentToday'>;
   /** Appends one fixed-vocabulary `orbital.tick` summary to the evidence log after every run, so the
@@ -458,6 +461,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
   const deliveryFailures: RunResult['deliveryFailures'] = [];
 
   for (const entry of deduped) {
+    if (config.subjectGate && !config.subjectGate.shouldDeliver(entry.verdict)) continue;
     let anyDelivery = false;
     if (config.slack) {
       anyDelivery = true;

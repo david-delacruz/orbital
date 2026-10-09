@@ -54,6 +54,29 @@ describe('groupVerdicts', () => {
     expect(groups).toHaveLength(2);
   });
 
+  test('folds the orbits that report one service account into a single group and lists them', () => {
+    const asset = { namespace: 'orbital-evals', serviceAccount: 'suspicious-sa' };
+    const groups = groupVerdicts([
+      v('1', "ServiceAccount 'suspicious-sa' bound to cluster-admin", { affectedAsset: asset, severity: 'HIGH' }, 'Workloads'),
+      v('2', 'Cluster-admin bound to orbital-evals/suspicious-sa', { affectedAsset: asset, severity: 'HIGH' }, 'Identity'),
+      v('3', 'Powerful orphaned suspicious-sa', { affectedAsset: asset, severity: 'CRITICAL' }, 'Posture'),
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].count).toBe(3);
+    expect(groups[0].severity).toBe('CRITICAL');
+    expect([...groups[0].orbits].sort()).toEqual(['Identity', 'Posture', 'Workloads']);
+  });
+
+  test('does not fold different service accounts, or issues on the same pod from different orbits', () => {
+    const groups = groupVerdicts([
+      v('1', 'sa a is risky', { affectedAsset: { namespace: 'n', serviceAccount: 'a' } }, 'Identity'),
+      v('2', 'sa b is risky', { affectedAsset: { namespace: 'n', serviceAccount: 'b' } }, 'Identity'),
+      v('3', 'pod crash looping', { affectedAsset: { namespace: 'n', pod: 'p' } }, 'Workloads'),
+      v('4', 'pod is privileged', { affectedAsset: { namespace: 'n', pod: 'p' } }, 'Posture'),
+    ]);
+    expect(groups).toHaveLength(4);
+  });
+
   test('keeps unrecognised titles separate and falls back to exact title as the headline', () => {
     const groups = groupVerdicts([
       v('1', 'Pod finance-web exposing .env'),

@@ -183,7 +183,9 @@ function AssetChips({ group, clusterLabel }: { group: VerdictGroup; clusterLabel
   return (
     <span className="verdict-card__chips">
       {clusterLabel ? <span className="verdict-card__chip verdict-card__chip--cluster mono">{clusterLabel}</span> : null}
-      <span className="verdict-card__chip mono">{group.orbit}</span>
+      <span className="verdict-card__chip mono" title={group.orbits.length > 1 ? `Reported by ${group.orbits.join(', ')}` : undefined}>
+        {group.orbits.length > 1 ? group.orbits.join(' + ') : group.orbit}
+      </span>
       {asset.namespace ? <span className="verdict-card__chip mono">ns/{asset.namespace}</span> : null}
       {asset.pod && (group.count === 1 || group.fingerprinted) ? <span className="verdict-card__chip mono">{asset.pod}</span> : null}
     </span>
