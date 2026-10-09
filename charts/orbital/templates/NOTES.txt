@@ -46,7 +46,15 @@ Cluster data leaves the cluster: triage and verdict inputs (pod specs and annota
 External egress: TCP {{ .Values.models.byo.networkPolicy.external.port }} to public IPv4 (private ranges and the API server excluded).
 {{- end }}
 
-Daily spend cap: ${{ .Values.orchestrator.maxUsdPerDay }} (0 = none), per run per orbit: ${{ .Values.orchestrator.maxUsdPerRun }}
+{{- $dailyCap := float64 .Values.orchestrator.maxUsdPerDay }}
+{{- $runCap := float64 .Values.orchestrator.maxUsdPerRun }}
+{{- $minTicks := float64 (dig "dailyCapMinTicks" 4 .Values.orchestrator) }}
+{{- $effCap := $runCap }}
+{{- if and (ne $watchMode "legacy") (gt $dailyCap 0.0) (gt $minTicks 0.0) }}{{ $effCap = minf $runCap (divf $dailyCap $minTicks 4.0) }}{{ end }}
+Daily spend cap: ${{ .Values.orchestrator.maxUsdPerDay }} (0 = none), per run per orbit: ${{ .Values.orchestrator.maxUsdPerRun }}{{ if lt $effCap $runCap }} (effective: ${{ printf "%.3f" $effCap }}, because one scan of the 4 orbits may use at most 1/{{ $minTicks | int }} of the daily cap){{ end }}
+{{- if and (lt $effCap 0.1) (gt $effCap 0.0) }}
+WARNING: ${{ printf "%.3f" $effCap }} per orbit per scan is too low to cover every namespace; the rest are deferred to later scans. Raise orchestrator.maxUsdPerDay (about $5 suits a small cluster) or watch fewer namespaces.
+{{- end }}
 {{- if and (or (eq $provider "anthropic") (eq $provider "openai")) (not .Values.models.byo.apiKey) (not .Values.models.byo.existingSecret) }}
 {{- $live := lookup "v1" "Secret" .Release.Namespace (printf "%s-model-keys" .Release.Name) }}
 {{- $liveKey := "" }}
