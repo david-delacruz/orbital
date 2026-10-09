@@ -4,7 +4,7 @@ import { buildTickSummary, countingRegistry, type ResourceTally } from './tick-s
 import { classifyDiscoveryFailure } from './scope/namespace-lister.js';
 import { scopedGate } from './scope/scoped-gate.js';
 import {
-  appendTickSummary, appendVerdict, SubjectDeliveryGate,BudgetGate, ContextGate, createRunObserver, DEFAULT_INVESTIGATION_TIMEOUT_MS,
+  appendTickSummary, appendVerdict, BudgetGate, ContextGate, ModelOutputWrongShapeError, SubjectDeliveryGate, createRunObserver, DEFAULT_INVESTIGATION_TIMEOUT_MS,
   FAILURE_CAUSE, LOCAL_CLUSTER_ID, clusterScopedStore, scopeInputGate, stampCluster,
   type AuditStore, type DailyBudget, type InputGate, type RunObserver, type TickSummary, type ToolRegistry, type Verdict,
 } from '@orbital/core';
@@ -395,7 +395,9 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
           // error class name and the fixed, classified cause are safe to emit.
           const errName = err instanceof Error ? err.name : typeof err;
           const cause = reason === 'error' ? classifyFailure(err) : undefined;
-          console.error(`[orchestrator] investigation "${kind}" did not complete: ${reason} (${errName})${cause ? ` - ${cause}` : ''}`);
+          // Schema field paths and issue codes only (never values), so a wrong-shape reply names what was wrong.
+          const fields = err instanceof ModelOutputWrongShapeError ? ` [fields: ${err.issues.join(', ')}]` : '';
+          console.error(`[orchestrator] investigation "${kind}" did not complete: ${reason} (${errName})${cause ? ` - ${cause}` : ''}${fields}`);
           inconclusiveVerdict = buildInconclusiveVerdict(kind, ns, reason, nowFn(), cause, !!scope, clusterId);
           inconclusiveReason = reason;
           tickFailed.push({ kind, reason, cause: cause ?? null });

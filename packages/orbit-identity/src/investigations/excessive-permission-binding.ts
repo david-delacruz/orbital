@@ -1,7 +1,7 @@
 import type { Verdict } from '@orbital/core';
 import { buildTriagePrompt } from '../prompt/build-triage-prompt.js';
 import { TriageFindingSchema } from '../model-tier/identity-triage-finding-schema.js';
-import { parseModelJson, responseText } from '@orbital/core';
+import { parseModelOutput, responseText } from '@orbital/core';
 import { findSubjectPod } from './find-subject-pod.js';
 import { dispatchAndParse } from './dispatch-and-parse.js';
 import { assembleAndAppendVerdict } from './assemble-verdict.js';
@@ -107,7 +107,7 @@ export async function investigateExcessivePermissionBinding(ctx: InvestigationCo
 
   const triageResp = await ctx.triageClient.chat({ messages: buildTriagePrompt(clusterData) });
   const triageText = responseText(triageResp.content);
-  const triage = TriageFindingSchema.parse(parseModelJson(triageText));
+  const triage = parseModelOutput(TriageFindingSchema, triageText);
   if (!triage.incidentDetected) return null;
 
   const now = (ctx.now ?? (() => new Date().toISOString()))();

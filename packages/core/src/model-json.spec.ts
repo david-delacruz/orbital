@@ -1,6 +1,6 @@
 import { describe, test, expect } from 'vitest';
 import { z } from 'zod';
-import { stripJsonFence, parseModelJson, jsonSchemaInstruction, responseText, ModelOutputEmptyError, ModelOutputNotJsonError } from './model-json.js';
+import { stripJsonFence, parseModelJson, jsonSchemaInstruction, responseText, parseModelOutput, ModelOutputEmptyError, ModelOutputNotJsonError, ModelOutputWrongShapeError } from './model-json.js';
 
 describe('stripJsonFence', () => {
   test('returns bare JSON unchanged', () => {
@@ -47,6 +47,32 @@ describe('parseModelJson', () => {
   test('valid JSON is parsed as before, including a fenced one', () => {
     expect(parseModelJson('{"a":1}')).toEqual({ a: 1 });
     expect(parseModelJson('```json\n{"a":1}\n```')).toEqual({ a: 1 });
+  });
+});
+
+describe('parseModelOutput', () => {
+  const Schema = z.object({ ok: z.boolean(), subject: z.object({ namespace: z.string() }) });
+
+  test('returns the parsed value when the reply matches', () => {
+    expect(parseModelOutput(Schema, '{"ok":true,"subject":{"namespace":"n"}}')).toEqual({ ok: true, subject: { namespace: 'n' } });
+  });
+
+  test('names the failing fields and codes, and never includes a value', () => {
+    let error: unknown;
+    try {
+      parseModelOutput(Schema, '{"ok":"SECRET-VALUE","subject":{}}');
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toBeInstanceOf(ModelOutputWrongShapeError);
+    const wrong = error as ModelOutputWrongShapeError;
+    expect(wrong.issues).toEqual(expect.arrayContaining(['ok:invalid_type', 'subject.namespace:invalid_type']));
+    expect(wrong.message).not.toContain('SECRET-VALUE');
+  });
+
+  test('still reports non-JSON and prose-wrapped replies as before', () => {
+    expect(() => parseModelOutput(Schema, 'nope')).toThrow(ModelOutputNotJsonError);
+    expect(parseModelOutput(Schema, 'Here: {"ok":false,"subject":{"namespace":"x"}}').ok).toBe(false);
   });
 });
 
