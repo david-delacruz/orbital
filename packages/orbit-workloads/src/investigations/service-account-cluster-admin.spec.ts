@@ -39,6 +39,28 @@ describe('investigateServiceAccountClusterAdmin', () => {
     });
   });
 
+  test('a cluster-wide binding read while investigating ANOTHER namespace is left to the service account\'s own namespace', async () => {
+    const calls: string[] = [];
+    const registry = new ToolRegistry([
+      jsonTool('list_pods', { pods: [] }, calls),
+      jsonTool('list_role_bindings', { roleBindings: [] }, calls),
+      jsonTool('list_cluster_role_bindings', { clusterRoleBindings: [{ name: 'suspicious-binding', roleRef: { kind: 'ClusterRole', name: 'cluster-admin' }, subjects: [{ kind: 'ServiceAccount', name: 'suspicious-sa', namespace: 'orbital-evals' }] }] }, calls),
+    ]);
+    // The model finds the binding but names the service account's real namespace, not the one under investigation.
+    const triageResponse = { incidentDetected: true, subject: { namespace: 'orbital-evals', serviceAccount: 'suspicious-sa' }, summary: 'suspicious-sa is bound to cluster-admin.', supportingEvidenceIds: ['E1'], confidence: 0.9 };
+    const store = fakeAuditStore();
+    const verdict = await investigateServiceAccountClusterAdmin({
+      registry,
+      namespace: 'default',
+      triageClient: scriptedClient({ triage: triageResponse }),
+      verdictClient: scriptedClient({ verdict: {} }),
+      store,
+      now: () => '2026-09-09T12:00:00.000Z',
+    });
+    expect(verdict).toBeNull();
+    expect(store.append).not.toHaveBeenCalled();
+  });
+
   test('clean (non-triggering) fixture: a binding referencing a different namespace does not produce a finding', async () => {
     const calls: string[] = [];
     const registry = new ToolRegistry([

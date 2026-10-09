@@ -2,7 +2,7 @@ import * as crypto from 'crypto';
 import type { Evidence, RemediationAction, Verdict } from '@orbital/core';
 import { appendVerdict, computeFingerprint, type FingerprintAsset } from '@orbital/core';
 import { buildVerdictPrompt } from '../prompt/build-verdict-prompt.js';
-import { parseModelOutput, responseText, VerdictNarrativeSchema, VERDICT_MAX_TOKENS } from '@orbital/core';
+import { VerdictNarrativeSchema, VERDICT_MAX_TOKENS, chatForJson } from '@orbital/core';
 import type { TriageFinding } from '../model-tier/triage-finding-schema.js';
 import type { InvestigationContext } from './types.js';
 
@@ -41,12 +41,10 @@ export async function assembleAndAppendVerdict(
     time: now, orbit: 'Workloads' as const, summary: triage.summary, detail: triage.summary, evidenceRef: 'E1',
   }];
 
-  const verdictResp = await ctx.verdictClient.chat({
+  const narrative = await chatForJson(ctx.verdictClient, VerdictNarrativeSchema, {
     messages: buildVerdictPrompt(triage, evidence, timeline),
     maxTokens: VERDICT_MAX_TOKENS,
   });
-  const verdictText = responseText(verdictResp.content);
-  const narrative = parseModelOutput(VerdictNarrativeSchema, verdictText);
 
   // The namespace is the one the code investigated (ctx.namespace), never the model's claim: with
   // several watched namespaces a wrong claim would file the finding (and its fingerprint) under another

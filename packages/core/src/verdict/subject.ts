@@ -17,6 +17,18 @@ export function crossOrbitSubject(verdict: Pick<Verdict, 'affectedAsset' | 'clus
   return JSON.stringify([clusterOf(verdict), namespace ?? null, serviceAccount]);
 }
 
+/** True when a finding about a service account names a namespace other than the one being investigated.
+ *
+ *  A ClusterRoleBinding is cluster-wide, so the same binding is read again in every namespace's run and
+ *  the model reports it each time. The service account belongs to one namespace, and the run for THAT
+ *  namespace is the one that should report it; the others would file the same finding under the wrong
+ *  namespace (and, because the code stamps the investigated namespace on the verdict, show a phantom
+ *  issue there). The model's claim is used only to skip a run, never to relabel a verdict (ADR 0011 D5).
+ *  A missing serviceAccount or namespace never skips. */
+export function serviceAccountIsElsewhere(subject: { serviceAccount?: string; namespace?: string }, investigated: string): boolean {
+  return Boolean(subject.serviceAccount && subject.namespace && subject.namespace !== investigated);
+}
+
 const SEVERITY_RANK: Record<Severity, number> = { LOW: 0, MEDIUM: 1, HIGH: 2, CRITICAL: 3 };
 
 /** Decides whether a verdict should be delivered (Slack, webhook) or is a repeat of one already sent

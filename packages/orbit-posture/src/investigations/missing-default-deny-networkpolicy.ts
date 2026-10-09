@@ -1,7 +1,7 @@
 import type { Verdict } from '@orbital/core';
 import { buildTriagePrompt } from '../prompt/build-triage-prompt.js';
 import { TriageFindingSchema } from '../model-tier/posture-triage-finding-schema.js';
-import { parseModelOutput, responseText } from '@orbital/core';
+import { chatForJson } from '@orbital/core';
 import { dispatchAndParse } from './dispatch-and-parse.js';
 import { assembleAndAppendVerdict } from './assemble-verdict.js';
 import type { InvestigationContext } from './types.js';
@@ -32,9 +32,7 @@ export async function investigateMissingDefaultDenyNetworkPolicy(ctx: Investigat
 
   if (ctx.investigationKind && ctx.inputGate?.unchanged(ctx.investigationKind, { networkPolicies })) return null;
 
-  const triageResp = await ctx.triageClient.chat({ messages: buildTriagePrompt({ networkPolicies }) });
-  const triageText = responseText(triageResp.content);
-  const triage = parseModelOutput(TriageFindingSchema, triageText);
+  const triage = await chatForJson(ctx.triageClient, TriageFindingSchema, { messages: buildTriagePrompt({ networkPolicies }) });
   if (!triage.incidentDetected) return null;
 
   const now = (ctx.now ?? (() => new Date().toISOString()))();

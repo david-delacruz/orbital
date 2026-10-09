@@ -1,6 +1,6 @@
 import type { Verdict } from '@orbital/core';
 import { buildTriagePrompt } from '../prompt/build-triage-prompt.js';
-import { parseModelOutput, responseText } from '@orbital/core';
+import { chatForJson } from '@orbital/core';
 import { TriageFindingSchema } from '../model-tier/triage-finding-schema.js';
 import { subjectPodEvidence } from './subject-evidence.js';
 import { dispatchAndParse } from './dispatch-and-parse.js';
@@ -33,9 +33,7 @@ export async function investigatePrivilegedPodAppeared(ctx: InvestigationContext
 
   if (ctx.investigationKind && ctx.inputGate?.unchanged(ctx.investigationKind, clusterData)) return null;
 
-  const triageResp = await ctx.triageClient.chat({ messages: buildTriagePrompt(clusterData) });
-  const triageText = responseText(triageResp.content);
-  const triage = parseModelOutput(TriageFindingSchema, triageText);
+  const triage = await chatForJson(ctx.triageClient, TriageFindingSchema, { messages: buildTriagePrompt(clusterData) });
   if (!triage.incidentDetected) return null;
 
   const now = (ctx.now ?? (() => new Date().toISOString()))();
