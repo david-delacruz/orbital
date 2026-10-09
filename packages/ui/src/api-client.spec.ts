@@ -262,6 +262,36 @@ describe('cluster-aware calls (ADR 0013)', () => {
     ]);
   });
 
+  test('inventoryFailure tells a remote timeout (504 cluster-timeout) from any other failure, and clears on success', async () => {
+    const { fetchInventory, inventoryFailure } = await import('./api-client.js');
+    const timeout = new Response(JSON.stringify({ error: 'cluster-timeout', message: 'The remote cluster did not answer in time.' }), { status: 504 });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(timeout));
+    expect(await fetchInventory(undefined, 'remote-b')).toBeUndefined();
+    expect(inventoryFailure('remote-b')).toBe('timeout');
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: 'cluster-unavailable' }), { status: 502 })));
+    await fetchInventory(undefined, 'remote-b');
+    expect(inventoryFailure('remote-b')).toBe('unavailable');
+
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('fetch failed')));
+    await fetchInventory();
+    expect(inventoryFailure()).toBe('unavailable');
+    expect(inventoryFailure('local')).toBe('unavailable');
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ pods: [] }), { status: 200 })));
+    await fetchInventory(undefined, 'remote-b');
+    expect(inventoryFailure('remote-b')).toBeUndefined();
+  });
+
+  test('fetchClusters keeps the configError sentence of the local entry', async () => {
+    const { fetchClusters } = await import('./api-client.js');
+    const local = { id: 'local', displayName: 'This cluster', kind: 'in-cluster', state: 'local', namespaces: [], message: null };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify([{ ...local, configError: 'Remote clusters are not loaded.' }]), { status: 200 })));
+    expect((await fetchClusters())[0]!.configError).toBe('Remote clusters are not loaded.');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify([local]), { status: 200 })));
+    expect((await fetchClusters())[0]).not.toHaveProperty('configError');
+  });
+
   test('fetchScope(cluster) and requestScan(orbits, cluster) pass the cluster only for a remote one', async () => {
     const { fetchScope, requestScan } = await import('./api-client.js');
     const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ mode: 'list', namespaces: ['b'], orbits: [] }), { status: 202 }));

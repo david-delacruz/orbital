@@ -905,6 +905,62 @@ describe('OrbitalView cluster header, grouping and filters', () => {
       expect(container.querySelector('.orbital-view__setup-banner')).toBeNull();
     });
 
+    test('a quiet orbit whose checks are not completing does not look healthy', async () => {
+      vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+      vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+      render(<OrbitalView onSelectVerdict={() => {}} />);
+      await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+      // setupFixture: Workloads ok, Network partial, Identity failing, Posture pending.
+      act(() => MockEventSource.instances[0].emit('orchestrator-health', { ...HEALTH_OK, setup: setupFixture('investigations_failing') }));
+      await screen.findByText('checks failing');
+      expect(screen.getByText('some checks failed')).toBeTruthy();
+      expect(screen.getByText('waiting for first scan')).toBeTruthy();
+      // Only the orbit that ran cleanly says it found nothing.
+      expect(screen.getAllByText('no open findings')).toHaveLength(1);
+    });
+
+    test('the partial-degradation banner says how many checks failed and why', async () => {
+      vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([makeVerdict({ id: 'VRD-OLD', status: 'Open', title: 'an old finding' })]);
+      vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+      const { container } = render(<OrbitalView onSelectVerdict={() => {}} />);
+      await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+      act(() =>
+        MockEventSource.instances[0].emit('orchestrator-health', {
+          ...HEALTH_OK,
+          investigations: { failing: false, degraded: true, cause: 'the model returned JSON, but not in the shape that was asked for' },
+          setup: setupFixture('partially_degraded', { detail: '1 of 30 checks did not complete in the last scan.' }),
+        }),
+      );
+      const banner = await waitFor(() => {
+        const el = container.querySelector('.orbital-view__setup-banner');
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      expect(banner.textContent).toContain('1 of 30 checks did not complete in the last scan.');
+      expect(banner.textContent).toContain('Cause: the model returned JSON, but not in the shape that was asked for.');
+      expect(banner.textContent).toContain('The findings below may be out of date.');
+    });
+
+    test('a cluster configuration error says remote clusters are not loaded', async () => {
+      vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+      vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});
+      const clusters = [
+        {
+          id: 'local', displayName: 'This cluster', kind: 'in-cluster' as const, state: 'local' as const, namespaces: [], message: null,
+          lastCheckedAt: null, lastOkAt: null, consecutiveFailures: 0, nextAttemptAt: null, tokenExpiresAt: null,
+          configError: 'The clusters values could not be read, so remote clusters are not loaded.',
+        },
+      ];
+      const { container } = render(<OrbitalView onSelectVerdict={() => {}} clusters={clusters} />);
+      const banner = await waitFor(() => {
+        const el = container.querySelector('.orbital-view__cluster-config-banner');
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      expect(banner.getAttribute('role')).toBe('alert');
+      expect(banner.textContent).toBe('Remote clusters are not loaded. The clusters values could not be read, so remote clusters are not loaded.');
+    });
+
     test('no spend-cap banner without open verdicts or without the cap state', async () => {
       vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
       vi.spyOn(apiClient, 'fetchMeta').mockResolvedValue({});

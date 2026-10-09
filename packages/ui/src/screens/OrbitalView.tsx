@@ -118,6 +118,16 @@ function renderWithCode(text: string): ReactNode[] {
   );
 }
 
+/** What a quiet orbit says when its checks are not all completing (SetupStatus.orbits[].status), at most
+ *  MAX_FINDING_SUMMARY_CHARS. 'ok' has no entry: it is the plain "no open findings". */
+const DEGRADED_ORBIT_LABEL: Partial<Record<'pending' | 'ok' | 'partial' | 'failing' | 'paused' | 'stale', string>> = {
+  failing: 'checks failing',
+  partial: 'some checks failed',
+  paused: 'paused',
+  stale: 'no recent report',
+  pending: 'waiting for first scan',
+};
+
 function clearOrbitStatus(orbitName: string): OrbitStatus {
   return { orbitName, status: 'clear', findingSummary: 'no open findings' };
 }
@@ -371,6 +381,11 @@ export function OrbitalView({
     clickableVerdict: Verdict | undefined,
   ) {
     const nodeHasFinding = status.status === 'has-finding';
+    // With no finding, an orbit that is not completing its checks must not look healthy: green means "ran, found
+    // nothing". Amber says what is wrong instead (the orbit status comes from the server's setup panel).
+    const orbitHealth = orchestratorHealth?.setup?.orbits?.find((o) => o.orbit === orbitName)?.status;
+    const degradedLabel = nodeHasFinding || !orbitHealth ? undefined : DEGRADED_ORBIT_LABEL[orbitHealth];
+    const accent = nodeHasFinding ? '#ff8a5b' : degradedLabel ? '#e8c96a' : '#5ee3a1';
     return (
       <g
         key={orbitName}
@@ -396,7 +411,7 @@ export function OrbitalView({
       >
         <circle r="44" fill="transparent" />
         {nodeHasFinding && <circle className="halo" r="26" fill="none" stroke="#ff8a5b" strokeWidth="1" />}
-        <circle r="26" fill="#0e1424" stroke={nodeHasFinding ? '#ff8a5b' : '#5ee3a1'} strokeWidth="1.5" />
+        <circle r="26" fill="#0e1424" stroke={accent} strokeWidth="1.5" />
         <svg
           x="-11"
           y="-11"
@@ -404,7 +419,7 @@ export function OrbitalView({
           height="22"
           viewBox="0 0 24 24"
           fill="none"
-          stroke={nodeHasFinding ? '#ff8a5b' : '#5ee3a1'}
+          stroke={accent}
           strokeWidth="1.7"
         >
           <path d="M4 7l8-4 8 4v10l-8 4-8-4z" />
@@ -413,8 +428,8 @@ export function OrbitalView({
         <text x="38" y="-24" fontFamily="Space Grotesk, Arial, sans-serif" fontSize="14" fontWeight="500" fill="#eef2f8">
           {status.orbitName}
         </text>
-        <text x="38" y="-8" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="10" fill={nodeHasFinding ? '#ff8a5b' : '#5ee3a1'}>
-          {truncate(status.findingSummary, MAX_FINDING_SUMMARY_CHARS)}
+        <text x="38" y="-8" fontFamily="IBM Plex Mono, Menlo, monospace" fontSize="10" fill={accent}>
+          {truncate(degradedLabel ?? status.findingSummary, MAX_FINDING_SUMMARY_CHARS)}
         </text>
       </g>
     );
@@ -425,6 +440,7 @@ export function OrbitalView({
   // The switcher only exists with several clusters; the orbit rings stay aggregated (the server computes them from
   // the local cluster's records), the verdict list and namespace rows follow the selection.
   const multiCluster = clusters.length > 1;
+  const localConfigError = clusters.find((c) => c.id === 'local')?.configError;
   const clusterNames = new Map(clusters.map((c) => [c.id, c.displayName]));
   const selectedRemote = multiCluster ? clusters.find((c) => c.id === selection && c.kind === 'remote') : undefined;
   const shownVerdicts = multiCluster ? filterByCluster(verdicts, selection) : verdicts;
@@ -681,7 +697,15 @@ export function OrbitalView({
       )}
       {openVerdicts.length > 0 && setupState && !NO_BANNER_SETUP_STATES.has(setupState) && !(apiAlert && setupState === 'kube_api_unreachable') && orchestratorHealth?.setup && (
         <p role="alert" className="orbital-view__setup-banner ov-banner ov-banner--amber" data-setup-state={setupState}>
-          <strong>{orchestratorHealth.setup.headline}.</strong> The findings below may be out of date.
+          <strong>{orchestratorHealth.setup.headline}.</strong>{' '}
+          {orchestratorHealth.setup.detail ? `${orchestratorHealth.setup.detail} ` : ''}
+          {orchestratorHealth.investigations?.cause ? `Cause: ${orchestratorHealth.investigations.cause}. ` : ''}
+          The findings below may be out of date.
+        </p>
+      )}
+      {localConfigError && (
+        <p role="alert" className="orbital-view__cluster-config-banner ov-banner ov-banner--amber">
+          <strong>Remote clusters are not loaded.</strong> {localConfigError}
         </p>
       )}
       {orchestratorHealth?.degraded && (
