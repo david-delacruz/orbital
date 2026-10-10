@@ -67,4 +67,6 @@ EOF
 helm upgrade --install orbital "${ORBITAL_CHART:-charts/orbital}" -n orbital -f /tmp/orbital-exit-gate-values.yaml \
   --set image.repository="${ORBITAL_IMAGE_REPO:-orbital-orchestrator-server}" --set-string image.tag="${ORBITAL_IMAGE_TAG:-0.1.0}"
 
-kubectl wait --for=condition=Available deployment/orchestrator -n orbital --timeout=120s
+# The orchestrator's readiness probe starts after 90 s and runs every 30 s (chart deployment.yaml), and the
+# evidence-log volume (persistent by default) must be provisioned first, so Available takes about 120 s at best.
+kubectl wait --for=condition=Available deployment/orchestrator -n orbital --timeout=300s
