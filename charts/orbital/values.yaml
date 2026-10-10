@@ -96,10 +96,12 @@ remediation:
 clusters: []
 
 evidenceLog:
-  # false = emptyDir (the hash-chained log is lost whenever the pod is replaced).
-  # true = a PersistentVolumeClaim that survives pod replacement and helm upgrades.
+  # true (default) = a PersistentVolumeClaim, so the hash-chained log, the daily spend counter and the
+  # "unchanged input" memory survive pod replacement and helm upgrades. Without it every restart empties
+  # the control room and resets the daily spend cap. Needs a default StorageClass (or set storageClassName).
+  # false = emptyDir: all of that is lost whenever the pod is replaced.
   persistence:
-    enabled: false
+    enabled: true
     size: 1Gi
     storageClassName: ""  # "" = the cluster default StorageClass
 

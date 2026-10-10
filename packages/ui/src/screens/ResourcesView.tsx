@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Verdict } from '@orbital/core';
 import { truncationNote } from '../components/NamespaceSummary.js';
-import { fetchInventory, fetchScope, fetchVerdicts, type ClusterSummary, type Inventory, type PodInfo, type WatchScopeInfo } from '../api-client.js';
+import { fetchInventory, fetchScope, inventoryFailure, fetchVerdicts, type ClusterSummary, type Inventory, type PodInfo, type WatchScopeInfo } from '../api-client.js';
 import { ALL_CLUSTERS, filterByCluster } from '../cluster-filter.js';
 import { formatRelativeTime } from '../format-relative-time.js';
 import { indexResourceIssues, resourceKey } from '../resource-issues.js';
@@ -189,7 +189,15 @@ export function ResourcesView({
   if (load === 'error' || !inventory) {
     return shell(
       <div className="rv-state" role="alert">
-        {remote?.message ? (
+        {remote && inventoryFailure(remote.id) === 'timeout' ? (
+          <>
+            <p>Could not read {remote.displayName}.</p>
+            <p className="rv-muted">
+              The remote cluster did not answer in time. Orbital tries again on its own; if this stays, check the
+              network path to it (Tailscale, firewall).
+            </p>
+          </>
+        ) : remote?.message ? (
           <>
             <p>Could not read {remote.displayName}.</p>
             <p className="rv-muted">{remote.message}</p>

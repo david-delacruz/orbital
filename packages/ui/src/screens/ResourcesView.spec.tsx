@@ -301,4 +301,16 @@ describe('ResourcesView across clusters (ADR 0013)', () => {
     expect(alert.textContent).toContain(msg);
     expect(alert.textContent).not.toContain('Could not read the cluster.');
   });
+
+  test('a remote cluster that did not answer in time says so, even though its health state looks reachable', async () => {
+    vi.spyOn(apiClient, 'fetchInventory').mockResolvedValue(undefined);
+    vi.spyOn(apiClient, 'inventoryFailure').mockReturnValue('timeout');
+    vi.spyOn(apiClient, 'fetchScope').mockResolvedValue(undefined);
+    vi.spyOn(apiClient, 'fetchVerdicts').mockResolvedValue([]);
+    render(<ResourcesView onSelectVerdict={() => {}} clusters={[localC, remoteC()]} selection="thaamiru" />);
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Could not read Thaamiru box.');
+    expect(alert.textContent).toContain('The remote cluster did not answer in time.');
+    expect(alert.textContent).toContain('Tailscale, firewall');
+  });
 });

@@ -40,7 +40,11 @@ export async function fetchMeta(): Promise<ClusterMeta> {
 export type ClusterSummary = Pick<
   ClusterHealth,
   'id' | 'displayName' | 'kind' | 'state' | 'namespaces' | 'message' | 'lastCheckedAt' | 'lastOkAt' | 'consecutiveFailures' | 'nextAttemptAt' | 'tokenExpiresAt'
->;
+> & {
+  /** Set on the local entry when the `clusters:` values could not be read: remote clusters are then not loaded.
+   *  A fixed sentence from the server. */
+  configError?: string;
+};
 
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 
@@ -72,6 +76,7 @@ export async function fetchClusters(): Promise<ClusterSummary[]> {
         consecutiveFailures: typeof c.consecutiveFailures === 'number' ? c.consecutiveFailures : 0,
         nextAttemptAt: str(c.nextAttemptAt),
         tokenExpiresAt: str(c.tokenExpiresAt),
+        ...(typeof c.configError === 'string' && c.configError ? { configError: c.configError } : {}),
       });
     }
     return out;
@@ -173,16 +178,33 @@ export async function fetchScope(cluster?: string): Promise<WatchScopeInfo | und
 
 /** Resolves to the inventory of `namespace` (default: the first namespace in scope), or `undefined` when
  *  the server could not read the cluster or the namespace is outside the watch scope. */
+/** Why the last inventory read for a cluster failed: the remote did not answer in time (the server's 504
+ *  `cluster-timeout`), or anything else. Kept beside fetchInventory so its return type stays `Inventory | undefined`. */
+export type InventoryFailure = 'timeout' | 'unavailable';
+const inventoryFailures = new Map<string, InventoryFailure>();
+
+export function inventoryFailure(cluster?: string): InventoryFailure | undefined {
+  return inventoryFailures.get(cluster || 'local');
+}
+
 export async function fetchInventory(namespace?: string, cluster?: string): Promise<Inventory | undefined> {
+  const key = cluster || 'local';
   try {
     const params = new URLSearchParams();
     if (namespace) params.set('namespace', namespace);
     if (cluster && cluster !== 'local') params.set('cluster', cluster);
     const query = params.toString();
     const res = await fetch(query ? `/api/resources?${query}` : '/api/resources');
-    if (!res.ok) return undefined;
+    if (!res.ok) {
+      const body: unknown = await res.json().catch(() => undefined);
+      const code = typeof body === 'object' && body !== null ? (body as { error?: unknown }).error : undefined;
+      inventoryFailures.set(key, res.status === 504 && code === 'cluster-timeout' ? 'timeout' : 'unavailable');
+      return undefined;
+    }
+    inventoryFailures.delete(key);
     return (await res.json()) as Inventory;
   } catch {
+    inventoryFailures.set(key, 'unavailable');
     return undefined;
   }
 }

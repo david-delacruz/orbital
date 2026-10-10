@@ -55,6 +55,10 @@ Daily spend cap: ${{ .Values.orchestrator.maxUsdPerDay }} (0 = none), per run pe
 {{- if and (lt $effCap 0.1) (gt $effCap 0.0) }}
 WARNING: ${{ printf "%.3f" $effCap }} per orbit per scan is too low to cover every namespace; the rest are deferred to later scans. Raise orchestrator.maxUsdPerDay (about $5 suits a small cluster) or watch fewer namespaces.
 {{- end }}
+{{- if not .Values.evidenceLog.persistence.enabled }}
+
+WARNING: evidenceLog.persistence.enabled is false, so the evidence log, the verdict list and the daily spend counter are lost whenever the pod is replaced (every helm upgrade). Set it to true to keep them.
+{{- end }}
 {{- if and (or (eq $provider "anthropic") (eq $provider "openai")) (not .Values.models.byo.apiKey) (not .Values.models.byo.existingSecret) }}
 {{- $live := lookup "v1" "Secret" .Release.Namespace (printf "%s-model-keys" .Release.Name) }}
 {{- $liveKey := "" }}
