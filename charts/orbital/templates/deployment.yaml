@@ -121,6 +121,11 @@ spec:
             - { name: ORBITAL_INPUT_GATE_MAX_AGE_HOURS, value: "{{ .Values.orchestrator.inputGateMaxAgeHours }}" }
             - { name: ORBITAL_PROMETHEUS_PORT, value: "{{ .Values.orchestrator.prometheusPort }}" }
             - { name: ORBITAL_AUDIT_LOG_PATH, value: "/data/evidence.jsonl" }
+            {{- if .Values.evidenceLog.hmac.existingSecret }}
+            - name: ORBITAL_AUDIT_HMAC_KEY
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.evidenceLog.hmac.existingSecret | quote }}, key: key }
+            {{- end }}
             - { name: ORBITAL_RETENTION_MAX_AGE_DAYS, value: "{{ .Values.retention.maxAgeDays }}" }
             - { name: ORBITAL_RETENTION_MIN_SWEEP_INTERVAL_MS, value: "{{ .Values.retention.minSweepIntervalMs }}" }
             - { name: ORBITAL_POLICY_PATH, value: "/etc/orbital/policy.json" }
@@ -188,6 +193,11 @@ spec:
             {{- include "orbital.watchEnv" . | nindent 12 }}
             {{- end }}
             - { name: ORBITAL_AUDIT_LOG_PATH, value: "/data/evidence.jsonl" }
+            {{- if .Values.evidenceLog.hmac.existingSecret }}
+            - name: ORBITAL_AUDIT_HMAC_KEY
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.evidenceLog.hmac.existingSecret | quote }}, key: key }
+            {{- end }}
             - { name: ORBITAL_UI_DIST_PATH, value: "/repo/packages/ui/dist" }
             # REM-FIX CRITICAL (post-close holistic recheck, finding 2): server needs the same
             # scheduling interval the orchestrator uses so HealthController/VerdictStoreService

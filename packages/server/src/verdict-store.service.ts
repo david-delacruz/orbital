@@ -3,7 +3,7 @@ import { staticNamespaceFromEnv } from './cluster/scope-resolver.js';
 import { deriveSetupStatus, isOrbitStale, type SetupStatus } from './status/setup-status.js';
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import {
-  JsonlAuditStore, LOCAL_CLUSTER_ID, clusterOf, parseVerdictFromEntry, parseApprovalEventFromEntry, parseTickSummaryFromEntry,
+  JsonlAuditStore, auditHmacKeyFromEnv, LOCAL_CLUSTER_ID, clusterOf, parseVerdictFromEntry, parseApprovalEventFromEntry, parseTickSummaryFromEntry,
   DEFAULT_INVESTIGATION_TIMEOUT_MS,
   type Verdict, type ReadStats, type AuditEntry, type ApprovalLifecycleEvent, type TickSummary, type ApiServerStatus,
 } from '@orbital/core';
@@ -189,7 +189,7 @@ export class VerdictStoreService implements OnModuleInit, OnModuleDestroy {
     // REM-FIX MEDIUM (post-close holistic recheck, finding 5): this service never appends --
     // read-only, so it must never hold the single-writer advisory lock (see
     // JsonlAuditStoreOptions.readOnly's own doc comment).
-    this.store = new JsonlAuditStore(auditLogPath, { readOnly: true });
+    this.store = new JsonlAuditStore(auditLogPath, { readOnly: true, hmacKey: auditHmacKeyFromEnv() });
   }
 
   async onModuleInit(): Promise<void> {

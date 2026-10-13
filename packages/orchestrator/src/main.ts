@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
 import {
-  ClusterIdSchema, DailyBudget, InputGate, RepeatIndex, SubjectDeliveryGate, JsonlAuditStore, createRunObserver, effectiveMaxUsdPerRun, formatScope, isMultiNamespace,
+  ClusterIdSchema, auditHmacKeyFromEnv, DailyBudget, InputGate, RepeatIndex, SubjectDeliveryGate, JsonlAuditStore, createRunObserver, effectiveMaxUsdPerRun, formatScope, isMultiNamespace,
   parseWatchScopeEnv, resolveNamespaces, type AuditAppender, type ClusterHealth, type LiveNamespace,
 } from '@orbital/core';
 import { createKubeClients } from '@orbital/orbit-workloads';
@@ -221,7 +221,7 @@ async function main(): Promise<void> {
     );
   }
 
-  const store = new JsonlAuditStore(process.env.ORBITAL_AUDIT_LOG_PATH ?? '/data/evidence.jsonl');
+  const store = new JsonlAuditStore(process.env.ORBITAL_AUDIT_LOG_PATH ?? '/data/evidence.jsonl', { hmacKey: auditHmacKeyFromEnv() });
   const internalAuditPort = optionalNumericEnv('ORBITAL_INTERNAL_AUDIT_PORT', 9091);
   // The scan service needs the per-orbit run configs, which are built further down; the listener
   // starts first, so it talks to the service through this holder until it exists.

@@ -59,7 +59,7 @@ export function shouldRotate(oldestEntryTimestamp: string, maxAgeMs: number, now
 
 export interface JsonlAuditStoreOptions {
   /**
-   * SHIELD_AUDIT_HMAC_KEY — required for regulated contexts (PCI-DSS / FFIEC).
+   * ORBITAL_AUDIT_HMAC_KEY (see hmac-key.ts) — required for regulated contexts (PCI-DSS / FFIEC).
    * Without it, an attacker with file write access can forge the chain by
    * recomputing plain SHA-256 hashes. Set this to a server-side secret that
    * is never stored in the JSONL file.
@@ -134,7 +134,7 @@ export class JsonlAuditStore implements AuditStore {
       // warn: without hmacKey, chain can be forged by an attacker with file write access
       console.warn(
         '[SHIELD] JsonlAuditStore: hmacKey not set — chain can be forged by file-write attacker. ' +
-        'Set SHIELD_AUDIT_HMAC_KEY in production.'
+        'Set ORBITAL_AUDIT_HMAC_KEY (chart: evidenceLog.hmac.existingSecret) in production.'
       );
     }
     // REM-FIX MEDIUM: a read-only consumer never writes, so it has no business holding (or

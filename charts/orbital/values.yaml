@@ -104,6 +104,14 @@ evidenceLog:
     enabled: true
     size: 1Gi
     storageClassName: ""  # "" = the cluster default StorageClass
+  # Optional tamper protection. Name of a Secret with a `key` entry (any long random string) and the log's
+  # hash chain becomes an HMAC chain: someone who can write the file but does not hold the key can no longer
+  # forge entries. Empty (default) = plain SHA-256 chain, which anyone with write access to the volume can recompute.
+  # Both the orchestrator and the server read it. Create it once and keep a copy: a chain written under a key
+  # cannot be verified without it. Do NOT add a key to a log that already has entries (they were chained
+  # without one and would fail verification): start a fresh log, or archive the old one first.
+  hmac:
+    existingSecret: ""
 
 retention:
   # Days after which an evidence-log entry is eligible for retention pruning. Pruning never
