@@ -6,7 +6,7 @@ import { scopedGate } from './scope/scoped-gate.js';
 import {
   appendTickSummary, appendVerdict, BudgetGate, ContextGate, ModelOutputWrongShapeError, SubjectDeliveryGate, createRunObserver, DEFAULT_INVESTIGATION_TIMEOUT_MS,
   FAILURE_CAUSE, LOCAL_CLUSTER_ID, clusterScopedStore, scopeInputGate, stampCluster,
-  type AuditStore, type DailyBudget, type InputGate, type RunObserver, type TickSummary, type ToolRegistry, type Verdict,
+  type AuditStore, type DailyBudget, type InputGate, type RepeatIndex, type RunObserver, type TickSummary, type ToolRegistry, type Verdict,
 } from '@orbital/core';
 import type { LLMClient } from '@ai-craft/agent-llm';
 import type { InvestigationContext } from '@orbital/orbit-workloads';
@@ -83,6 +83,10 @@ export interface RunConfig {
   /** Shared by every orbit: holds back an alert about a service account another orbit already
    *  reported. The verdict itself is still stored; only Slack/webhook delivery is skipped. */
   subjectGate?: Pick<SubjectDeliveryGate, 'shouldDeliver'>;
+  /** Stops a rescan from appending a verdict that repeats a recent one. Shared across runs. */
+  repeatIndex?: RepeatIndex;
+  /** Ids already delivered by this process: a repeat resolves to the earlier verdict, which is not sent twice. */
+  deliveredVerdictIds?: Set<string>;
   /** Cost guard: hard ceiling on estimated spend per UTC day, shared across every orbit and tick. */
   dailyBudget?: Pick<DailyBudget, 'exhausted' | 'announceExhaustion' | 'record' | 'spentToday'>;
   /** Appends one fixed-vocabulary `orbital.tick` summary to the evidence log after every run, so the
@@ -373,6 +377,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
           store,
           now: config.now,
           inputGate: gate,
+          repeatIndex: config.repeatIndex,
         };
 
         try {
@@ -463,8 +468,10 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
   const deliveryFailures: RunResult['deliveryFailures'] = [];
 
   for (const entry of deduped) {
+    if (config.deliveredVerdictIds?.has(entry.verdict.id)) continue;
     if (config.subjectGate && !config.subjectGate.shouldDeliver(entry.verdict)) continue;
     let anyDelivery = false;
+    const failuresBefore = deliveryFailures.length;
     if (config.slack) {
       anyDelivery = true;
       const res = await deliverToSlack(entry.verdict, config.slack);
@@ -481,7 +488,11 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
         deliveryFailures.push({ investigationKind: entry.investigationKind, target: 'webhook', error: res.error! });
       }
     }
-    if (anyDelivery) delivered.push({ investigationKind: entry.investigationKind, verdictId: entry.verdict.id });
+    if (anyDelivery) {
+      // Only a delivery that went through is remembered: a failed one is tried again when the verdict returns.
+      if (deliveryFailures.length === failuresBefore) config.deliveredVerdictIds?.add(entry.verdict.id);
+      delivered.push({ investigationKind: entry.investigationKind, verdictId: entry.verdict.id });
+    }
   }
 
   if (config.recordTickSummary) {

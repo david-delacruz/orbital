@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
 import {
-  ClusterIdSchema, DailyBudget, InputGate, SubjectDeliveryGate,JsonlAuditStore, createRunObserver, effectiveMaxUsdPerRun, formatScope, isMultiNamespace,
+  ClusterIdSchema, DailyBudget, InputGate, RepeatIndex, SubjectDeliveryGate, JsonlAuditStore, createRunObserver, effectiveMaxUsdPerRun, formatScope, isMultiNamespace,
   parseWatchScopeEnv, resolveNamespaces, type AuditAppender, type ClusterHealth, type LiveNamespace,
 } from '@orbital/core';
 import { createKubeClients } from '@orbital/orbit-workloads';
@@ -282,6 +282,8 @@ async function main(): Promise<void> {
     triageClient, verdictClient, store, runObserver, inputGate, dailyBudget,
     // One gate for all four orbits, so a service account three orbits report is alerted once.
     subjectGate: new SubjectDeliveryGate(),
+    repeatIndex: new RepeatIndex(),
+    deliveredVerdictIds: new Set<string>(),
     // One fixed-vocabulary status record per orbit run, and a read-only GET /version reachability check.
     recordTickSummary: true, kubeProbe: createKubeProbe(),
     heartbeat: () => touchHeartbeat(process.env.ORBITAL_HEARTBEAT_PATH ?? DEFAULT_HEARTBEAT_PATH),

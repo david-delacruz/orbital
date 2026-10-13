@@ -66,3 +66,30 @@ describe('subject delivery gate (several orbits report one service account)', ()
     expect(result.deliveryFailures).toHaveLength(2);
   });
 });
+
+describe('repeat verdicts are not delivered twice', () => {
+  test('a verdict id that already went out is skipped; one whose delivery failed is tried again', async () => {
+    const filePath = path.join(os.tmpdir(), `orch-repeat-${Date.now()}-${Math.random()}.jsonl`);
+    const store = new JsonlAuditStore(filePath);
+    try {
+      const verdict = saVerdict('VRD-same', 'sa-a');
+      const runOnce = (deliveredVerdictIds: Set<string>, webhookUrl: string) => triggerRun({
+        namespace: 'ns', store, registry: REGISTRY,
+        orbit: { kind: 'fake', investigationKinds: ['k'], runInvestigation: vi.fn(async () => verdict) },
+        triageClient: CLIENT, verdictClient: CLIENT, webhook: { url: webhookUrl }, deliveredVerdictIds,
+      });
+      const seen = new Set<string>();
+      const failed = await runOnce(seen, 'http://127.0.0.1:1');
+      expect(failed.deliveryFailures).toHaveLength(1);
+      expect(seen.has('VRD-same')).toBe(false); // failed: retried next time
+      const again = await runOnce(seen, 'http://127.0.0.1:1');
+      expect(again.deliveryFailures).toHaveLength(1);
+      seen.add('VRD-same');
+      const skipped = await runOnce(seen, 'http://127.0.0.1:1');
+      expect(skipped.deliveryFailures).toHaveLength(0);
+    } finally {
+      fs.rmSync(filePath, { force: true });
+      fs.rmSync(`${filePath}.lock`, { force: true });
+    }
+  });
+});

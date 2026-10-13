@@ -1,4 +1,4 @@
-import type { AuditStore, ToolRegistry } from '@orbital/core';
+import type { AuditStore, RepeatIndex, ToolRegistry } from '@orbital/core';
 import type { LLMClient } from '@ai-craft/agent-llm';
 
 export interface InvestigationContext {
@@ -9,6 +9,8 @@ export interface InvestigationContext {
   /** Every investigation calls appendVerdict(store, verdict) before returning — see
    *  orbital/CLAUDE.md's hard rule and this plan's Durable Decisions. */
   store: AuditStore;
+  /** Lets an investigation skip appending a verdict that repeats a recent one. Optional: absent means always append. */
+  repeatIndex?: RepeatIndex;
   /** ISO timestamp injected for determinism in tests; defaults to `new Date().toISOString()`. */
   now?: () => string;
   /** Which investigation is running; stamped into the verdict fingerprint. Set by runInvestigation(). */
