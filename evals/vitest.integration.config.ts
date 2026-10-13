@@ -17,5 +17,7 @@ export default defineConfig({
       'src/exit-gate-posture-orbit.integration.spec.ts',
     ],
     environment: 'node',
+    // Hooks shell out to kind/kubectl/helm on a shared runner; the 10 s default flaked twice in the release `kind` job.
+    hookTimeout: 120_000,
   },
 });
