@@ -121,6 +121,9 @@ mustnot 'ORBITAL_AUDIT_HMAC_KEY' "$out"
 out=$(SAAS --set models.byo.provider=anthropic --set models.byo.existingSecret=my-key --set evidenceLog.hmac.existingSecret=my-hmac)
 [ "$(grep -cF 'name: ORBITAL_AUDIT_HMAC_KEY' <<<"$out")" = "2" ] || { echo "FAIL: ORBITAL_AUDIT_HMAC_KEY must be on orchestrator and server"; exit 1; }
 must 'secretKeyRef: { name: "my-hmac", key: key }' "$out"
+# --reuse-values from an older release carries no evidenceLog.hmac at all; it must still render
+out=$(SAAS --set models.byo.provider=anthropic --set models.byo.existingSecret=my-key --set evidenceLog.hmac=null)
+mustnot 'ORBITAL_AUDIT_HMAC_KEY' "$out"
 echo "ok: evidence-hmac"
 
 # 13. saas-except-invariant (PP4): every excluded range plus the IPv4 API-server CIDR is listed
