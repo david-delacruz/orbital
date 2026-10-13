@@ -6,3 +6,4 @@ export * from './jsonl-store';
 export * from './logger';
 export * from './evidence';
 export * from './retention';
+export * from './hmac-key';
