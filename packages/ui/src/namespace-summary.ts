@@ -1,5 +1,5 @@
 import type { Verdict, Severity } from '@orbital/core';
-import { severityRank } from './verdict-groups.js';
+import { groupVerdicts, severityRank } from './verdict-groups.js';
 
 /** "current findings" means unresolved verdicts only: Resolved, Dismissed and Inconclusive verdicts are
  *  real data but not an open finding requiring attention. */
@@ -19,19 +19,26 @@ export function verdictNamespace(v: Verdict): string | undefined {
 }
 
 /** One row per namespace in the watch scope (zero counts included) plus any namespace that still has an
- *  open verdict, and a "(no namespace)" row only when such verdicts exist. Busiest first, then by name. */
+ *  open verdict, and a "(no namespace)" row only when such verdicts exist. Busiest first, then by name.
+ *  `open` counts distinct ISSUES, the same folding the verdict list and the header use: the orchestrator
+ *  re-reports an unchanged problem now and then, and 50 repeats of one issue must not read as "50 open". */
 export function summariseByNamespace(verdicts: Verdict[], scopeNamespaces: string[]): NamespaceSummaryRow[] {
-  const rows = new Map<string, NamespaceSummaryRow>(
-    scopeNamespaces.map((namespace) => [namespace, { namespace, open: 0, highestSeverity: null }]),
-  );
+  const openByNamespace = new Map<string, Verdict[]>();
   for (const verdict of verdicts) {
     if (!OPEN_VERDICT_STATUSES.has(verdict.status)) continue;
     const key = verdictNamespace(verdict) ?? NO_NAMESPACE;
+    openByNamespace.set(key, [...(openByNamespace.get(key) ?? []), verdict]);
+  }
+  const rows = new Map<string, NamespaceSummaryRow>(
+    scopeNamespaces.map((namespace) => [namespace, { namespace, open: 0, highestSeverity: null }]),
+  );
+  for (const [key, open] of openByNamespace) {
     const row = rows.get(key) ?? { namespace: key, open: 0, highestSeverity: null };
-    row.open += 1;
-    if (row.highestSeverity === null || severityRank(verdict.severity) > severityRank(row.highestSeverity)) {
-      row.highestSeverity = verdict.severity;
-    }
+    row.open = groupVerdicts(open).length;
+    row.highestSeverity = open.reduce<Severity | null>(
+      (worst, v) => (worst === null || severityRank(v.severity) > severityRank(worst) ? v.severity : worst),
+      null,
+    );
     rows.set(key, row);
   }
   return [...rows.values()].sort((a, b) => b.open - a.open || a.namespace.localeCompare(b.namespace));
