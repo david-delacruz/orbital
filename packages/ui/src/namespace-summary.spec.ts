@@ -31,6 +31,20 @@ describe('summariseByNamespace', () => {
     ]);
   });
 
+  test('counts distinct issues, not repeat reports of the same one', () => {
+    const repeat = (id: string): Verdict => ({ ...v(id, 'team-a', 'HIGH'), fingerprint: 'fp-same', title: `Persistent issue ${id}` });
+    const sa = (id: string, orbit: 'Workloads' | 'Identity'): Verdict => ({
+      ...v(id, 'team-a', 'MEDIUM'), affectedAsset: { namespace: 'team-a', serviceAccount: 'sa-x' },
+      timeline: [{ time: '00:00', orbit, summary: '', detail: '' }],
+    });
+    const rows = summariseByNamespace(
+      [repeat('1'), repeat('2'), repeat('3'), sa('4', 'Workloads'), sa('5', 'Identity'), v('6', 'team-a', 'LOW')],
+      ['team-a'],
+    );
+    // 3 repeats of one issue, 1 service account seen by two orbits, 1 other issue: 3 issues from 6 reports.
+    expect(rows).toEqual([{ namespace: 'team-a', open: 3, highestSeverity: 'HIGH' }]);
+  });
+
   test('adds a "(no namespace)" row only when open verdicts without a namespace exist', () => {
     expect(summariseByNamespace([v('1', undefined, 'LOW', 'Resolved')], ['a']).map((r) => r.namespace)).toEqual(['a']);
     const rows = summariseByNamespace([v('1', undefined, 'LOW')], ['a']);
