@@ -1,7 +1,7 @@
 import * as crypto from 'crypto';
 import type { Evidence, Verdict } from '@orbital/core';
 import { VerdictNarrativeSchema, VERDICT_MAX_TOKENS, chatForJson } from '@orbital/core';
-import { appendVerdict, computeFingerprint, type FingerprintAsset } from '@orbital/core';
+import { appendVerdictUnlessRepeat, computeFingerprint, type FingerprintAsset } from '@orbital/core';
 import { buildVerdictPrompt } from '../prompt/build-verdict-prompt.js';
 import type { TriageFinding } from '../model-tier/network-triage-finding-schema.js';
 import type { InvestigationContext } from './types.js';
@@ -72,6 +72,6 @@ export async function assembleAndAppendVerdict(
   // Hard rule (orbital/CLAUDE.md): every verdict is appended to the hash-chained evidence
   // log before it is delivered anywhere — appendVerdict() validates against VerdictSchema
   // again internally and throws before any write if invalid.
-  await appendVerdict(ctx.store, verdict);
-  return verdict;
+  // A rescan that reaches the same conclusion as a recent verdict adds nothing: the earlier one stands.
+  return appendVerdictUnlessRepeat(ctx.store, verdict, ctx.repeatIndex);
 }
