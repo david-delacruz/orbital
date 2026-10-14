@@ -47,9 +47,9 @@ From source:
 ## Quickstart (published chart, ~60 seconds)
 
 Needs Helm 3.8+, a kubectl context, and an OpenAI-compatible model Service already running in the
-cluster (for example LiteLLM or Ollama). Adjust the URLs/selectors to that Service. While the GHCR
-packages are private, also create an image pull secret (see
-[`charts/orbital/README.md`](charts/orbital/README.md)).
+cluster (for example LiteLLM or Ollama). Adjust the URLs/selectors to that Service. The GHCR
+packages are private: log in to the registry and create an image pull secret first (token over stdin; see
+[`docs/customer-install.md`](docs/customer-install.md)).
 
 ```bash
 cat > orbital-values.yaml <<'EOF'

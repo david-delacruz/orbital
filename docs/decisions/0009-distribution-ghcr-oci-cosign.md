@@ -31,7 +31,9 @@ non-root image, produced by a tag-triggered workflow behind a green CI gate.
 - **DD6 Non-root, pinned image.** Both Dockerfile stages pin `node:22-alpine` by multi-arch index
   digest; runtime `USER 1000:1000`; chart containers get `runAsNonRoot`, `runAsUser/Group 1000`,
   `allowPrivilegeEscalation: false`, `capabilities.drop [ALL]`; pods get `seccompProfile: RuntimeDefault`.
-- **DD7 Visibility (HITL, recommended Option C).** The GitHub repo stays private; CI/release run in
+- **DD7 Visibility (HITL, recommended Option C).** *Superseded in part by 0016 (DD7): the commercial channel keeps
+  the packages private (Option D) with per-customer Read grants; the public path below applies only if they are ever
+  made public.* The GitHub repo stays private; CI/release run in
   it; only the image and chart packages are made public, and only after the maintainer explicitly
   confirms distribution rights for the code ported from `shield`/`ai-craft`. Until then packages
   stay private and installs need `imagePullSecrets`.

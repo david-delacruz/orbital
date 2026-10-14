@@ -38,11 +38,14 @@ The chart defaults to `ghcr.io/volkz/orbital:<chart appVersion>` (amd64 and arm6
 `image.repository` / `image.tag` for a mirror or a locally imported image, or set `image.digest`
 (`sha256:...`) to pull by digest. There is no `latest` tag; pin a version or digest.
 
-While the GHCR packages are private, create a pull secret and reference it:
+The GHCR packages are private. Create a pull secret with the install-kit helper `create-pull-secret.sh` (it is not
+part of the chart; see `docs/customer-install.md` in the repository), which reads the token from stdin so it never
+lands on a command line or in shell history, and reference the Secret:
 
 ```bash
-kubectl -n orbital create secret docker-registry ghcr-pull --docker-server=ghcr.io \
-  --docker-username=<github-user> --docker-password=<token-with-read:packages>
+read -rs TOKEN   # paste a classic PAT with only read:packages; not echoed, not in the shell history
+export ORBITAL_PULL_USER=<github-user>
+printf %s "$TOKEN" | bash create-pull-secret.sh --context <kube-context> --namespace orbital
 helm install ... --set 'imagePullSecrets[0].name=ghcr-pull'
 ```
 

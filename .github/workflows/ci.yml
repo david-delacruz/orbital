@@ -50,6 +50,7 @@ jobs:
       - run: bash scripts/check-verified-download.test.sh
       - run: bash scripts/check-release-version.test.sh
       - run: bash scripts/check-remote-kind.test.sh
+      - run: bash scripts/customer/create-pull-secret.test.sh
       - run: bash scripts/check-kind-harness.test.sh
       - run: bash scripts/check-release-version.sh
       - run: helm lint charts/orbital -f scripts/fixtures/chart-check-values.yaml
