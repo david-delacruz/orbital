@@ -5,6 +5,7 @@ import {
   checkToken,
   isSameOrigin,
   readAuthConfigFromEnv,
+  apiAuthTokenFromEnv,
 } from './read-auth.js';
 
 const basic = (userpass: string, scheme = 'Basic') => `${scheme} ${Buffer.from(userpass).toString('base64')}`;
@@ -136,5 +137,14 @@ describe('readAuthConfigFromEnv', () => {
   test('username without password (or vice versa) is not a Basic pair', () => {
     expect(readAuthConfigFromEnv({ ORBITAL_READ_AUTH: 'on', ORBITAL_READ_AUTH_USERNAME: 'u' })).toEqual({ enabled: true, misconfigured: 'no_credentials_configured' });
     expect(readAuthConfigFromEnv({ ORBITAL_READ_AUTH: 'on', ORBITAL_READ_AUTH_PASSWORD: PW })).toEqual({ enabled: true, misconfigured: 'no_credentials_configured' });
+  });
+});
+
+describe('apiAuthTokenFromEnv', () => {
+  test('trims trailing newlines/whitespace; unset, empty or blank -> undefined', () => {
+    expect(apiAuthTokenFromEnv({ ORBITAL_API_AUTH_TOKEN: 'tok\n' })).toBe('tok');
+    expect(apiAuthTokenFromEnv({ ORBITAL_API_AUTH_TOKEN: 'tok' })).toBe('tok');
+    expect(apiAuthTokenFromEnv({ ORBITAL_API_AUTH_TOKEN: ' \n' })).toBeUndefined();
+    expect(apiAuthTokenFromEnv({})).toBeUndefined();
   });
 });

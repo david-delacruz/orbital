@@ -76,11 +76,17 @@ export function isSameOrigin(h: OriginHeaders): boolean {
   return secFetchSite === undefined;
 }
 
+/** The shared X-Orbital-Auth token, trimmed like the Basic secrets (a mounted Secret often ends in a newline). One
+ *  helper for read auth AND MutationAuthGuard, so a token that passes one never fails the other. */
+export function apiAuthTokenFromEnv(env: Record<string, string | undefined>): string | undefined {
+  return env.ORBITAL_API_AUTH_TOKEN?.trim() || undefined;
+}
+
 export function readAuthConfigFromEnv(env: Record<string, string | undefined>): ReadAuthConfig {
   if (env.ORBITAL_READ_AUTH !== 'on') return { enabled: false };
   const username = env.ORBITAL_READ_AUTH_USERNAME?.trim();
   const password = env.ORBITAL_READ_AUTH_PASSWORD?.trim();
-  const token = env.ORBITAL_API_AUTH_TOKEN?.trim();
+  const token = apiAuthTokenFromEnv(env);
   const hasBasic = !!username && !!password;
   if (hasBasic && password.length < MIN_BASIC_PASSWORD_LENGTH) return { enabled: true, misconfigured: 'password_too_short' };
   if (!hasBasic && !token) return { enabled: true, misconfigured: 'no_credentials_configured' };

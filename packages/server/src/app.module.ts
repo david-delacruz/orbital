@@ -1,8 +1,9 @@
 import { StatusController } from './status/status.controller.js';
-import { Module, RequestMethod, type MiddlewareConsumer, type NestModule } from '@nestjs/common';
-import { APP_GUARD } from '@nestjs/core';
+import { Module, type MiddlewareConsumer, type NestModule } from '@nestjs/common';
+import { APP_GUARD, HttpAdapterHost } from '@nestjs/core';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { join } from 'node:path';
+import type { NextFunction, Request, Response } from 'express';
 import { VerdictsController } from './verdicts/verdicts.controller.js';
 import { ApplyController } from './verdicts/apply.controller.js';
 import { ApprovalsController } from './approvals/approvals.controller.js';
@@ -87,9 +88,15 @@ import { ClusterReaderRegistry, CLUSTER_REGISTRY } from './cluster/cluster-reade
   ],
 })
 export class AppModule implements NestModule {
-  // Opt-in read auth (ADR 0015) on every path, including the static UI and the SSE stream. It lives here, not in main.ts,
-  // so the integration tests exercise the same wiring production runs. A no-op unless ORBITAL_READ_AUTH=on.
-  configure(consumer: MiddlewareConsumer): void {
-    consumer.apply(ReadAuthMiddleware).forRoutes({ path: '{*splat}', method: RequestMethod.ALL });
+  constructor(private readonly adapterHost: HttpAdapterHost) {}
+
+  // Opt-in read auth (ADR 0015) on EVERY request, including the static UI and the SSE stream. It is mounted PATHLESS on the
+  // HTTP adapter, before the router and ServeStatic: a Nest forRoutes('{*splat}') mount never matches a request target
+  // without a leading slash (`GET * HTTP/1.1`, `GET *api/x`), which ServeStatic's SPA fallback then answered with
+  // index.html. It lives in AppModule (not main.ts) so the integration tests exercise the wiring production runs. A no-op
+  // unless ORBITAL_READ_AUTH=on.
+  configure(_consumer: MiddlewareConsumer): void {
+    const readAuth = new ReadAuthMiddleware();
+    this.adapterHost.httpAdapter.use((req: Request, res: Response, next: NextFunction) => readAuth.use(req, res, next));
   }
 }

@@ -93,6 +93,33 @@ describe('MutationAuthGuard', () => {
 
 // OD-1(a): a request that passed Basic read auth (ReadAuthMiddleware stamps res.locals.orbitalAuth = 'basic') may
 // also mutate, but only same-origin, because browsers re-send cached Basic credentials on cross-site requests.
+describe('MutationAuthGuard token with a trailing newline (Secret file style)', () => {
+  test('a token env value ending in a newline is trimmed, so the same token that passes read auth passes the guard', async () => {
+    process.env.ORBITAL_API_AUTH_TOKEN = 'proxy-token\n';
+    process.env.ORBITAL_REMEDIATION_BASE_URL = 'http://remediation-executor.internal';
+    process.env.ORBITAL_REMEDIATION_ENABLED = 'true';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }));
+    const moduleRef = await Test.createTestingModule({
+      controllers: [ApprovalsController],
+      providers: [
+        { provide: VerdictStoreService, useValue: { getById: () => undefined, list: () => [] } },
+        { provide: APP_GUARD, useClass: MutationAuthGuard },
+      ],
+    }).compile();
+    const a = moduleRef.createNestApplication();
+    await a.init();
+    try {
+      const res = await request(a.getHttpServer()).post('/api/approvals/apr-1/respond').set('X-Orbital-Auth', 'proxy-token').send({ token: 't', outcome: 'approve' });
+      expect(res.status).toBe(200);
+    } finally {
+      await a.close();
+      fetchSpy.mockRestore();
+      delete process.env.ORBITAL_API_AUTH_TOKEN;
+      delete process.env.ORBITAL_REMEDIATION_ENABLED;
+    }
+  });
+});
+
 describe('MutationAuthGuard with a Basic-authenticated request (OD-1a)', () => {
   let app: INestApplication;
   let fetchSpy: ReturnType<typeof vi.spyOn>;

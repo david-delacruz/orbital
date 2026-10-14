@@ -4,7 +4,7 @@ import { NestFactory } from '@nestjs/core';
 import request from 'supertest';
 import type { INestApplication } from '@nestjs/common';
 import { get as httpGet } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import { AppModule } from './app.module.js';
 import { VerdictStoreService } from './verdict-store.service.js';
 
@@ -204,6 +204,24 @@ describe('AppModule read auth (real wiring)', () => {
     expect((await request(app.getHttpServer()).get('/api/verdicts').set('Authorization', WRONG)).status).toBe(401);
     expect((await request(app.getHttpServer()).get('/api/verdicts').set('Authorization', 'Bearer x')).status).toBe(401);
   });
+
+  test.each(['*', '*api/verdicts', '*assets/a.js'])(
+    'raw request target %s (no leading slash, as a hand-written client can send it) is 401 without credentials, never the SPA shell',
+    async (target) => {
+      await boot(ON);
+      await app.listen(0);
+      const { port } = app.getHttpServer().address() as AddressInfo;
+      const reply = await new Promise<string>((resolve, reject) => {
+        const socket = connect(port, '127.0.0.1', () => socket.write(`GET ${target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`));
+        let data = '';
+        socket.on('data', (chunk) => { data += chunk.toString(); });
+        socket.on('end', () => resolve(data));
+        socket.on('error', reject);
+      });
+      expect(reply.split('\r\n')[0]).toBe('HTTP/1.1 401 Unauthorized');
+      expect(reply).not.toContain('<title>orbital</title>');
+    },
+  );
 
   test('BC-2: authenticated /events opens a text/event-stream', async () => {
     await boot(ON);

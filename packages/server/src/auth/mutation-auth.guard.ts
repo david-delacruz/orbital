@@ -1,7 +1,7 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Request, Response } from 'express';
-import { AUTH_LOCAL, isSameOrigin } from './read-auth.js';
+import { AUTH_LOCAL, apiAuthTokenFromEnv, isSameOrigin } from './read-auth.js';
 
 export const AUTH_HEADER = 'x-orbital-auth';
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -26,7 +26,7 @@ export class MutationAuthGuard implements CanActivate {
     const req = context.switchToHttp().getRequest<Request>();
     if (SAFE_METHODS.has(req.method.toUpperCase())) return true;
 
-    const expected = process.env.ORBITAL_API_AUTH_TOKEN;
+    const expected = apiAuthTokenFromEnv(process.env);
     const supplied = req.headers[AUTH_HEADER];
     if (expected && typeof supplied === 'string' && timingSafeEqual(digest(supplied), digest(expected))) return true;
 
