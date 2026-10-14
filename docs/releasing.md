@@ -35,12 +35,13 @@ and links them to the repository through the `org.opencontainers.image.source` l
 
 - If GHCR answers 403 on that first push, grant the repository "Actions access" (write) in each
   package's settings. Do not add a PAT unless that is a separate, explicit decision.
-- Packages start private. Pulling needs `imagePullSecrets` (see `charts/orbital/README.md`) until a
-  maintainer makes them public. Make them public only after confirming the right to distribute the
-  code ported from `shield` and `ai-craft` (compiled, unminified ESM ships in the image; ADR 0009,
-  Visibility, Option C).
-- After making them public, prove the anonymous path: `helm pull`/`docker buildx imagetools inspect`
-  without any login, and a kind install from `oci://ghcr.io/volkz/charts/orbital`.
+- Packages start private and **stay private** (ADR 0016). Each customer's own GitHub user is granted Read on both
+  packages (`docs/customer-access-runbook.md`; turn off "Inherit access from source repository") and installs per
+  `docs/customer-install.md`, using `imagePullSecrets`.
+- If the packages are ever made public (not the plan): confirm first the right to distribute the code ported from
+  `shield` and `ai-craft` (compiled, unminified ESM ships in the image; ADR 0009, Visibility, Option C), then prove
+  the anonymous path: `helm pull`/`docker buildx imagetools inspect` without any login, and a kind install from
+  `oci://ghcr.io/volkz/charts/orbital`.
 
 ## Recovering a partial release
 
