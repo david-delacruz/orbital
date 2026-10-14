@@ -1,5 +1,5 @@
 import { StatusController } from './status/status.controller.js';
-import { Module } from '@nestjs/common';
+import { Module, RequestMethod, type MiddlewareConsumer, type NestModule } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { join } from 'node:path';
@@ -11,6 +11,7 @@ import { HealthController } from './health/health.controller.js';
 import { ApiServerCheckService } from './health/api-server-check.service.js';
 import { MetaController } from './meta/meta.controller.js';
 import { MutationAuthGuard } from './auth/mutation-auth.guard.js';
+import { ReadAuthMiddleware } from './auth/read-auth.middleware.js';
 import { VerdictStoreService } from './verdict-store.service.js';
 import { ScanController, ORCHESTRATOR_CLIENT, createOrchestratorClient } from './scan/scan.controller.js';
 import { ClusterController, CLUSTER_READER } from './cluster/cluster.controller.js';
@@ -85,4 +86,10 @@ import { ClusterReaderRegistry, CLUSTER_REGISTRY } from './cluster/cluster-reade
     { provide: APP_GUARD, useClass: MutationAuthGuard },
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  // Opt-in read auth (ADR 0015) on every path, including the static UI and the SSE stream. It lives here, not in main.ts,
+  // so the integration tests exercise the same wiring production runs. A no-op unless ORBITAL_READ_AUTH=on.
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(ReadAuthMiddleware).forRoutes({ path: '{*splat}', method: RequestMethod.ALL });
+  }
+}
