@@ -96,13 +96,27 @@ spec:
       ports:
         - { protocol: TCP, port: {{ $ext.port }} }
     {{- end }}
-  {{- if .Values.remediation.enabled }}
+  {{- if or .Values.remediation.enabled (include "orbital.ingressEnabled" .) }}
   ingress:
+    {{- if include "orbital.ingressEnabled" . }}
+    {{- $_i := include "orbital.accessValidate" . }}
+    {{- $inp := .Values.ingress.networkPolicy }}
+    # Control-room Ingress (ADR 0015): only the named ingress-controller pods reach the server port.
+    - from:
+        - namespaceSelector:
+            matchLabels: {{ $inp.namespaceSelector | toYaml | nindent 14 }}
+          podSelector:
+            matchLabels: {{ $inp.podSelector | toYaml | nindent 14 }}
+      ports:
+        - { protocol: TCP, port: {{ .Values.server.port }} }
+    {{- end }}
+    {{- if .Values.remediation.enabled }}
     - from:
         - podSelector:
             matchLabels: { app: remediation-executor }
       ports:
         - { protocol: TCP, port: {{ .Values.orchestrator.internalAuditPort }} }
+    {{- end }}
   {{- else }}
   ingress: []
   {{- end }}
