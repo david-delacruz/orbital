@@ -49,6 +49,22 @@ printf %s "$TOKEN" | bash create-pull-secret.sh --context <kube-context> --names
 helm install ... --set 'imagePullSecrets[0].name=ghcr-pull'
 ```
 
+## Control-room access
+
+Off by default: no Ingress is created and the NetworkPolicy admits nothing from outside the pod. Two opt-in values
+turn on login and exposure (design: `docs/decisions/0015-control-room-access.md`, guide:
+`docs/control-room-access.md`):
+
+- `server.readAuth.enabled=true` makes the server answer 401 to every request except `GET /health` (which then returns
+  only `{"status":"ok"}`) unless it carries HTTP Basic credentials from the Secret `server.readAuth.basic.existingSecret`
+  (keys `username` and `password`, password at least 16 characters) or the `X-Orbital-Auth` token
+  (`server.auth.existingSecret`, e.g. injected by an SSO proxy). A valid Basic login also authorizes same-origin
+  apply/approve requests.
+- `ingress.enabled=true` renders a controller-agnostic `networking.k8s.io/v1` Ingress. It fails to render unless read
+  auth is on, `ingress.host` is set, both `ingress.networkPolicy.namespaceSelector` and `.podSelector` name the ingress
+  controller (the NetworkPolicy then admits only those pods on `server.port`), and `ingress.tls` is set (or
+  `ingress.tlsTerminatedUpstream=true` states that TLS ends at a load balancer in front of the controller).
+
 ## Network
 
 The NetworkPolicy lets the pods reach the Kubernetes API server. `helm install` and `helm upgrade`

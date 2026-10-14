@@ -933,6 +933,94 @@ else
   echo "skip: R-NOTES (no cluster for helm install --dry-run=client)"; SKIPPED=1
 fi
 
+# --- control-room access (ADR 0015): opt-in read auth + opt-in Ingress ---
+# DD-A: a default render has no Ingress, no read-auth env and the unchanged `ingress: []` NetworkPolicy.
+out=$(render)
+mustnot 'kind: Ingress' "$out"
+mustnot 'ORBITAL_READ_AUTH' "$out"
+np_ingress() { yq ea -o=json -I=0 'select(.kind == "NetworkPolicy" and .metadata.name == "orbital-orchestrator-egress") | .spec.ingress' <<<"$1"; }
+eqn "$(np_ingress "$out")" '[]' "default NetworkPolicy ingress"
+echo "ok: access-default-closed"
+
+ACCESS_SECRET=(--set server.readAuth.enabled=true --set server.readAuth.basic.existingSecret=orbital-read-auth)
+ACCESS_INGRESS=(--set ingress.enabled=true --set ingress.className=traefik --set ingress.host=orbital.example.com)
+ACCESS_NP=(--set ingress.networkPolicy.namespaceSelector."kubernetes\.io/metadata\.name"=traefik --set ingress.networkPolicy.podSelector."app\.kubernetes\.io/name"=traefik)
+ACCESS_TLS=(--set 'ingress.tls[0].secretName=orbital-tls' --set 'ingress.tls[0].hosts[0]=orbital.example.com')
+fails() { # $1 label, $2 expected fragment, $3.. render args
+  local label=$1 want=$2 err; shift 2
+  if err=$(render "$@" 2>&1); then echo "FAIL: $label: expected render to fail"; exit 1; fi
+  must "$want" "$err"
+  echo "ok: $label"
+}
+
+# BC-6: an Ingress cannot render without read auth, a host, both selectors and TLS (or the explicit upstream statement).
+fails access-ingress-needs-readauth 'server.readAuth.enabled' --set ingress.enabled=true
+fails access-ingress-needs-host 'ingress.host' "${ACCESS_SECRET[@]}" --set ingress.enabled=true
+fails access-ingress-needs-namespaceselector 'ingress.networkPolicy.namespaceSelector' "${ACCESS_SECRET[@]}" "${ACCESS_INGRESS[@]}"
+fails access-ingress-needs-podselector 'ingress.networkPolicy.podSelector' "${ACCESS_SECRET[@]}" "${ACCESS_INGRESS[@]}" --set ingress.networkPolicy.namespaceSelector."kubernetes\.io/metadata\.name"=traefik
+fails access-ingress-needs-tls 'ingress.tls' "${ACCESS_SECRET[@]}" "${ACCESS_INGRESS[@]}" "${ACCESS_NP[@]}"
+# BC-7: read auth needs a credential Secret.
+fails access-readauth-needs-secret 'server.readAuth.basic.existingSecret' --set server.readAuth.enabled=true
+
+# Read auth alone (port-forward, customer-owned exposure): env wired, still no Ingress, NetworkPolicy ingress unchanged.
+out=$(render "${ACCESS_SECRET[@]}")
+must '{ name: ORBITAL_READ_AUTH, value: "on" }' "$out"
+must 'secretKeyRef: { name: "orbital-read-auth", key: username }' "$out"
+must 'secretKeyRef: { name: "orbital-read-auth", key: password }' "$out"
+mustnot 'kind: Ingress' "$out"
+eqn "$(np_ingress "$out")" '[]' "readAuth-only NetworkPolicy ingress"
+echo "ok: access-readauth-only"
+
+# server.auth.existingSecret alone also satisfies BC-7 (SSO proxy injecting X-Orbital-Auth): token env only, no Basic env.
+out=$(render --set server.readAuth.enabled=true --set server.auth.existingSecret=orbital-api-auth)
+must '{ name: ORBITAL_READ_AUTH, value: "on" }' "$out"
+must 'name: ORBITAL_API_AUTH_TOKEN' "$out"
+mustnot 'ORBITAL_READ_AUTH_USERNAME' "$out"
+echo "ok: access-readauth-token-only"
+
+# Full valid set: exactly one Ingress, controller-agnostic networking.k8s.io/v1, backend orbital-server:80.
+out=$(render "${ACCESS_SECRET[@]}" "${ACCESS_INGRESS[@]}" "${ACCESS_NP[@]}" "${ACCESS_TLS[@]}")
+eqn "$(grep -cx 'kind: Ingress' <<<"$out" || true)" 1 "one Ingress"
+ing=$(yq ea -o=json -I=0 'select(.kind == "Ingress")' <<<"$out")
+eqn "$(yq -p=json '.apiVersion' <<<"$ing")" 'networking.k8s.io/v1' "Ingress apiVersion"
+eqn "$(yq -p=json '.spec.ingressClassName' <<<"$ing")" 'traefik' "ingressClassName"
+eqn "$(yq -p=json '.spec.rules[0].host' <<<"$ing")" 'orbital.example.com' "Ingress host"
+eqn "$(yq -p=json -o=json -I=0 '.spec.rules[0].http.paths[0].backend.service' <<<"$ing")" '{"name":"orbital-server","port":{"number":80}}' "Ingress backend"
+eqn "$(yq -p=json -o=json -I=0 '.spec.tls' <<<"$ing")" '[{"hosts":["orbital.example.com"],"secretName":"orbital-tls"}]' "Ingress tls"
+eqn "$(np_ingress "$out")" '[{"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"traefik"}},"podSelector":{"matchLabels":{"app.kubernetes.io/name":"traefik"}}}],"ports":[{"protocol":"TCP","port":3000}]}]' "NetworkPolicy ingress (controller pods only, server.port)"
+echo "ok: access-ingress-full"
+
+# The selector rule merges with the remediation audit-callback rule (both present, controller rule first).
+out=$(render "${ACCESS_SECRET[@]}" "${ACCESS_INGRESS[@]}" "${ACCESS_NP[@]}" "${ACCESS_TLS[@]}" --set remediation.enabled=true)
+eqn "$(np_ingress "$out" | yq -p=json '. | length')" 2 "merged NetworkPolicy ingress rules"
+eqn "$(np_ingress "$out" | yq -p=json -o=json -I=0 '.[1].from[0].podSelector.matchLabels')" '{"app":"remediation-executor"}' "remediation rule kept"
+echo "ok: access-ingress-with-remediation"
+
+# OD-3(a): TLS may be absent only when TLS is terminated upstream, stated explicitly; annotations pass through.
+out=$(render "${ACCESS_SECRET[@]}" "${ACCESS_INGRESS[@]}" "${ACCESS_NP[@]}" --set ingress.tlsTerminatedUpstream=true --set-string 'ingress.annotations.cert-manager\.io/cluster-issuer=le')
+ing=$(yq ea -o=json -I=0 'select(.kind == "Ingress")' <<<"$out")
+eqn "$(yq -p=json '.spec.tls' <<<"$ing")" 'null' "no tls block when terminated upstream"
+eqn "$(yq -p=json '.metadata.annotations."cert-manager.io/cluster-issuer"' <<<"$ing")" 'le' "annotations passed through"
+echo "ok: access-ingress-tls-terminated-upstream"
+
+# Ingress is rejected when readAuth is configured off explicitly too (PP-4: no path yields an Ingress without read auth).
+fails access-ingress-readauth-off 'server.readAuth.enabled' --set server.readAuth.enabled=false "${ACCESS_INGRESS[@]}" "${ACCESS_NP[@]}" "${ACCESS_TLS[@]}"
+
+# NOTES.txt (rendered through the throwaway copy from 25b): prints the URL only when the Ingress is on.
+notes=$(render_notes)
+mustnot 'Ingress:' "$notes"; mustnot 'Read auth is ON' "$notes"
+notes=$(render_notes "${ACCESS_SECRET[@]}")
+must 'Read auth is ON' "$notes"; mustnot 'Ingress:' "$notes"
+notes=$(render_notes "${ACCESS_SECRET[@]}" "${ACCESS_INGRESS[@]}" "${ACCESS_NP[@]}" "${ACCESS_TLS[@]}")
+must 'Ingress: https://orbital.example.com' "$notes"
+must 'delivery.slack.uiBaseUrl' "$notes"
+echo "ok: access-notes"
+
+# A values file from before this feature (no ingress / server.readAuth keys, e.g. helm upgrade --reuse-values) still renders.
+printf 'server: { port: 3000 }\n' > "$TMPDIR_/old-server-values.yaml"
+helm template orbital "$CHART" -n orbital -f "$V" -f "$TMPDIR_/old-server-values.yaml" --set ingress=null --set server.readAuth=null >/dev/null
+echo "ok: access-old-values-render"
+
 if [ "$SKIPPED" = "1" ]; then
   echo "check-chart-render: all assertions passed (1 skipped: notes-saas)"
 else

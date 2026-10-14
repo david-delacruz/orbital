@@ -222,6 +222,19 @@ spec:
               valueFrom:
                 secretKeyRef: { name: {{ .Values.server.auth.existingSecret | quote }}, key: token }
             {{- end }}
+            {{- $_access := include "orbital.accessValidate" . }}
+            {{- if include "orbital.readAuthEnabled" . }}
+            # Opt-in read auth (ADR 0015): the server rejects every request but GET /health without a credential.
+            - { name: ORBITAL_READ_AUTH, value: "on" }
+            {{- with include "orbital.readAuthBasicSecret" . }}
+            - name: ORBITAL_READ_AUTH_USERNAME
+              valueFrom:
+                secretKeyRef: { name: {{ . | quote }}, key: username }
+            - name: ORBITAL_READ_AUTH_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: {{ . | quote }}, key: password }
+            {{- end }}
+            {{- end }}
             - { name: ORBITAL_API_SERVER_CIDRS, value: "{{ include "orbital.apiServerCIDRsCSV" . }}" }
             {{- if .Values.clusters }}
             # The server reads the same clusters.json and re-validates the cap reserve with the global cap.

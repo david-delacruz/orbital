@@ -1,0 +1,30 @@
+{{- $_ := include "orbital.accessValidate" . }}
+{{- if include "orbital.ingressEnabled" . }}
+{{- $ing := .Values.ingress }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: orbital-server
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "orbital.labels" . | nindent 4 }}
+  {{- with $ing.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $ing.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  {{- with $ing.tls }}
+  tls: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - host: {{ $ing.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: orbital-server
+                port: { number: 80 }
+{{- end }}

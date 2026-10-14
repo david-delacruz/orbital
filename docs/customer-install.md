@@ -87,7 +87,7 @@ unset TOKEN
 
 ## 7. Open the UI
 
-If the maintainer gave you a separate access document (ingress, login), follow it; otherwise use a port-forward:
+For an ingress and login, follow [`control-room-access.md`](control-room-access.md); otherwise use a port-forward:
 
 ```bash
 kubectl -n orbital port-forward svc/orbital-server 8080:80   # then open http://localhost:8080

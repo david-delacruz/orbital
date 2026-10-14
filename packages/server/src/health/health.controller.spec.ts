@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach } from 'vitest';
+import { describe, test, expect, beforeEach, afterEach } from 'vitest';
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
@@ -175,5 +175,57 @@ describe('HealthController clusters (ADR 0013 D18)', () => {
     expect('clusters' in res.body).toBe(false);
     const healthy = await request((await boot({ hasRemote: () => false, health: () => [], configError: () => undefined })).getHttpServer()).get('/health');
     expect('clusterConfigError' in healthy.body).toBe(false);
+  });
+});
+
+describe('HealthController with read auth on (ADR 0015)', () => {
+  let app: INestApplication;
+
+  async function boot(stamp: (res: { locals: Record<string, unknown> }) => void): Promise<void> {
+    const store = {
+      getOrchestratorHealth: () => ({ degraded: false, lastEntryAt: null, msSinceLastEntry: null, scheduleIntervalMs: 60_000 }),
+      getSkippedEntryCount: () => 0,
+      getLastSkipAt: () => null,
+      getChainIntegrity: () => null,
+    };
+    const moduleRef = await Test.createTestingModule({
+      controllers: [HealthController],
+      providers: [
+        { provide: VerdictStoreService, useValue: store },
+        { provide: ApiServerCheckService, useValue: { status: () => ({ state: 'ok', checkedAt: null, hint: null }) } },
+      ],
+    }).compile();
+    app = moduleRef.createNestApplication();
+    // Stand-in for ReadAuthMiddleware, which stamps res.locals.orbitalAuth only for authenticated requests.
+    app.use((_req: unknown, res: { locals: Record<string, unknown> }, next: () => void) => { stamp(res); next(); });
+    await app.init();
+  }
+
+  afterEach(async () => {
+    await app.close();
+    delete process.env.ORBITAL_READ_AUTH;
+  });
+
+  test('unauthenticated: body is exactly {"status":"ok"}', async () => {
+    process.env.ORBITAL_READ_AUTH = 'on';
+    await boot(() => undefined);
+    const res = await request(app.getHttpServer()).get('/health');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ status: 'ok' });
+  });
+
+  test('authenticated (res.locals.orbitalAuth set): the full body', async () => {
+    process.env.ORBITAL_READ_AUTH = 'on';
+    await boot((res) => { res.locals.orbitalAuth = 'basic'; });
+    const res = await request(app.getHttpServer()).get('/health');
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveProperty('orchestrator');
+    expect(res.body).toHaveProperty('evidenceLog');
+  });
+
+  test('read auth off: unauthenticated callers still get the full body (BC-1)', async () => {
+    await boot(() => undefined);
+    const res = await request(app.getHttpServer()).get('/health');
+    expect(res.body).toHaveProperty('orchestrator');
   });
 });

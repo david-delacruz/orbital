@@ -8,6 +8,14 @@ Upgrade guard: a release that watched one namespace (namespace.watch) must choos
 Open the control room:
   kubectl -n {{ .Release.Namespace }} port-forward svc/orbital-server 8080:80
   then browse http://localhost:8080
+{{- if include "orbital.ingressEnabled" . }}
+
+Ingress: {{ if or .Values.ingress.tls .Values.ingress.tlsTerminatedUpstream }}https{{ else }}http{{ end }}://{{ .Values.ingress.host }}  (read auth required: HTTP Basic from Secret {{ include "orbital.readAuthBasicSecret" . | default "(none)" }}{{ if .Values.server.auth.existingSecret }}, or the X-Orbital-Auth token{{ end }}).
+  Only pods matching ingress.networkPolicy in the selected namespace may reach the server port. For deep links in Slack messages set delivery.slack.uiBaseUrl to the same URL. See docs/control-room-access.md.
+{{- else if include "orbital.readAuthEnabled" . }}
+
+Read auth is ON: the control room (UI, /api/*, /events) answers 401 without HTTP Basic credentials from Secret {{ include "orbital.readAuthBasicSecret" . | default "(none)" }}{{ if .Values.server.auth.existingSecret }} or the X-Orbital-Auth token{{ end }}. GET /health stays open for probes and returns only {"status":"ok"} without credentials.
+{{- end }}
 
 Status panel: the control room shows what Orbital is doing right now (waiting for the first scan,
 model not configured, RBAC denied, Kubernetes API unreachable, spend cap). Machine-readable:

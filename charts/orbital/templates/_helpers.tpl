@@ -543,3 +543,46 @@ runAsGroup: 1000
 allowPrivilegeEscalation: false
 capabilities: { drop: ["ALL"] }
 {{- end -}}
+
+{{/*
+Control-room access (ADR 0015). Every value is read with dig so a values file from an older release (helm upgrade
+--reuse-values) still renders. Fail-closed couplings, no override: an Ingress needs read auth, a host, both
+NetworkPolicy selectors (an empty namespaceSelector matches ALL namespaces) and TLS (or an explicit
+ingress.tlsTerminatedUpstream=true).
+*/}}
+{{- define "orbital.readAuthEnabled" -}}
+{{- if dig "readAuth" "enabled" false (.Values.server | default dict) -}}true{{- end -}}
+{{- end -}}
+
+{{- define "orbital.readAuthBasicSecret" -}}
+{{- dig "readAuth" "basic" "existingSecret" "" (.Values.server | default dict) -}}
+{{- end -}}
+
+{{- define "orbital.ingressEnabled" -}}
+{{- if dig "enabled" false (.Values.ingress | default dict) -}}true{{- end -}}
+{{- end -}}
+
+{{- define "orbital.accessValidate" -}}
+{{- $ing := .Values.ingress | default dict -}}
+{{- if and (include "orbital.readAuthEnabled" .) (not (include "orbital.readAuthBasicSecret" .)) (not (dig "auth" "existingSecret" "" (.Values.server | default dict))) -}}
+{{- fail "server.readAuth.enabled=true needs a credential: set server.readAuth.basic.existingSecret (an EXISTING Secret with keys username and password, password at least 16 characters) and/or server.auth.existingSecret (the X-Orbital-Auth token an SSO proxy injects). See docs/control-room-access.md." -}}
+{{- end -}}
+{{- if include "orbital.ingressEnabled" . -}}
+{{- if not (include "orbital.readAuthEnabled" .) -}}
+{{- fail "ingress.enabled=true requires server.readAuth.enabled=true: an Ingress must never expose the control room without read auth. See docs/control-room-access.md." -}}
+{{- end -}}
+{{- if not $ing.host -}}
+{{- fail "ingress.enabled=true needs ingress.host (the public hostname)." -}}
+{{- end -}}
+{{- $np := $ing.networkPolicy | default dict -}}
+{{- if not $np.namespaceSelector -}}
+{{- fail "ingress.enabled=true needs ingress.networkPolicy.namespaceSelector (labels of the ingress controller's namespace, e.g. kubernetes.io/metadata.name: traefik); an empty selector would match ALL namespaces." -}}
+{{- end -}}
+{{- if not $np.podSelector -}}
+{{- fail "ingress.enabled=true needs ingress.networkPolicy.podSelector (labels of the ingress controller pods, e.g. app.kubernetes.io/name: traefik); only those pods may reach the server port." -}}
+{{- end -}}
+{{- if and (not $ing.tls) (not $ing.tlsTerminatedUpstream) -}}
+{{- fail "ingress.enabled=true needs ingress.tls (Basic credentials over plain HTTP leak). If TLS ends at a load balancer in front of the controller, say so explicitly with ingress.tlsTerminatedUpstream=true." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

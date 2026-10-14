@@ -1,4 +1,6 @@
-import { Controller, Get, Optional } from '@nestjs/common';
+import { Controller, Get, Optional, Res } from '@nestjs/common';
+import type { Response } from 'express';
+import { AUTH_LOCAL, readAuthConfigFromEnv } from '../auth/read-auth.js';
 import { ClustersService } from '../cluster/clusters.service.js';
 import { VerdictStoreService } from '../verdict-store.service.js';
 import { ApiServerCheckService } from './api-server-check.service.js';
@@ -28,7 +30,10 @@ export class HealthController {
   ) {}
 
   @Get()
-  check() {
+  check(@Res({ passthrough: true }) res?: Response) {
+    // Read auth on (ADR 0015): kubelet probes carry no credentials, so /health stays 200, but an unauthenticated caller
+    // gets only the liveness answer. ReadAuthMiddleware stamps res.locals for authenticated requests.
+    if (readAuthConfigFromEnv(process.env).enabled && !res?.locals?.[AUTH_LOCAL]) return { status: 'ok' as const };
     const orchestratorHealth = this.store.getOrchestratorHealth();
     // REM-FIX MEDIUM (recheck of 44fcdb5, finding 5): surface
     // VerdictStoreService.getChainIntegrity() (JsonlAuditStore.verifyChain(), previously never
