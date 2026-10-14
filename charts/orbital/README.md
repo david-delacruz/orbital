@@ -91,9 +91,24 @@ without it gets Helm's raw `error calling lookup ... forbidden`; set `network.ap
 deprecated; setting it together with `network.apiServer.cidrs` fails the render. If your control plane
 IPs change (for example EKS), run `helm upgrade` again. A wrong value is loud: `GET /health` carries
 `apiServer: {state, hint}` (always HTTP 200), the orchestrator logs `ERROR: Kubernetes API server
-unreachable`, and the control room shows a banner. On Cilium, ipBlock rules may not match the API
-server's reserved identity: use Cilium `policy-cidr-match-mode: nodes`, or an operator-owned
-`CiliumNetworkPolicy` with `toEntities: [kube-apiserver]` (unproven here).
+unreachable`, and the control room shows a banner. On Cilium the ipBlock rules do not match the API
+server's reserved identity: with the default Cilium settings (tested: kind, Cilium 1.20.2) the pod cannot reach the
+API server and `/health` says so. A chart-side fix is pending a decision (ADR 0012, "Amendment 2026-10-14");
+the candidates are Cilium `policy-cidr-match-mode: nodes` or an operator-owned `CiliumNetworkPolicy` with
+`toEntities: [kube-apiserver]`, neither proven here yet.
+
+## Scheduling
+
+By default the pods have no placement constraint. To land them on a worker pool, tolerate a tainted one, or pin an
+architecture, set `nodeSelector`, `tolerations` and `affinity` (the orchestrator pod: orchestrator + server) and
+`remediation.nodeSelector`, `remediation.tolerations` and `remediation.affinity` (the remediation-executor pod, only
+when `remediation.enabled=true`). Empty values render nothing. Per-cloud examples are in
+[docs/managed-cloud-checklist.md](../../docs/managed-cloud-checklist.md).
+
+```bash
+helm install orbital ... --set-string 'nodeSelector.kubernetes\.io/arch=arm64' \
+  --set-json 'tolerations=[{"key":"dedicated","operator":"Equal","value":"orbital","effect":"NoSchedule"}]'
+```
 
 ## Watch scope
 

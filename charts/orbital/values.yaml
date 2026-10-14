@@ -29,8 +29,9 @@ imagePullSecrets: []
 
 # Pod scheduling for the orchestrator pod (orchestrator + server containers). Empty = no constraint, nothing rendered.
 # Use these to place the pod on a worker pool or to tolerate a tainted one (docs/managed-cloud-checklist.md).
-# The evidence-log PVC binds to the node the pod first lands on when the StorageClass is WaitForFirstConsumer
-# with node-local storage (kind's default `standard`): keep the same constraints across upgrades.
+# With node-local storage (kind's default `standard` class creates a PV with a nodeAffinity to the node the pod first
+# landed on, observed by scripts/check-env-kind.sh E5) the pod can only ever run on that node: moving it to another
+# node needs a new volume.
 nodeSelector: {}   # e.g. { kubernetes.io/arch: arm64 }
 tolerations: []    # e.g. [{ key: dedicated, operator: Equal, value: orbital, effect: NoSchedule }]
 affinity: {}       # a standard Kubernetes affinity block

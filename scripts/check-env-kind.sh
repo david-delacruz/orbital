@@ -6,6 +6,8 @@
 # exercised ACROSS nodes.     bash scripts/check-env-kind.sh kindnet | calico | cilium
 #
 # ORBITAL_KIND_WORKERS=<n>   worker nodes (default 2, minimum 2: E4 needs two distinct workers).
+# ORBITAL_ENV_CONTINUE=1     evidence mode: if E2 fails, record it, run the scenarios that do not need API-server access
+#                            (E4, E5, E7), then exit non-zero. Default: stop at the first failure.
 #
 # No real key and no real model provider: the Anthropic endpoint is an in-cluster wire stub (orbital-evals-stub,
 # STUB_KIND=anthropic) and its API key is a random throwaway that is never printed.
@@ -48,6 +50,7 @@ CP=$NAME-control-plane
 W1=$NAME-worker
 W2=$NAME-worker2
 ENFORCEMENT_SKIPPED=0
+E2_FAILED=0
 
 kh_init
 
@@ -69,6 +72,19 @@ diagnose() {
     echo "--- cilium status ---"
     kc -n kube-system exec ds/cilium -c cilium-agent -- cilium status 2>&1 | head -40 || true
     kc -n kube-system get pods -l k8s-app=cilium -o wide 2>&1 || true
+    echo "--- cilium-config: policy-cidr-match-mode (empty = default), enable-policy ---"
+    kc -n kube-system get cm cilium-config -o jsonpath='policy-cidr-match-mode={.data.policy-cidr-match-mode} enable-policy={.data.enable-policy}' 2>&1 || true
+    echo
+    echo "--- control: a pod in a namespace WITHOUT a NetworkPolicy -> API server ClusterIP (HTTP status = reachable, ERR = blocked) ---"
+    kc -n team-a run api-control --image="orbital-orchestrator-server:$TAG" --image-pull-policy=IfNotPresent --restart=Never \
+      --env=NODE_TLS_REJECT_UNAUTHORIZED=0 --command -- node -e "fetch('https://$CIP/version',{signal:AbortSignal.timeout(8000)}).then(r=>console.log('HTTP '+r.status),e=>console.log('ERR '+(e.cause&&e.cause.code||e.message)))" 2>&1 || true
+    sleep 15
+    kc -n team-a logs api-control 2>&1 || true
+    ocpod=$(kc -n kube-system get pod -l k8s-app=cilium --field-selector "spec.nodeName=$(pod_node orchestrator)" -o name 2>/dev/null | head -1)
+    echo "--- cilium agent on the orchestrator's node ($ocpod): policy drops for 6 s (the orchestrator retries the API call) ---"
+    kc -n kube-system exec "$ocpod" -c cilium-agent -- timeout 6 cilium-dbg monitor -t drop 2>&1 | head -30 || true
+    echo "--- cilium identities (reserved:kube-apiserver?) ---"
+    kc -n kube-system exec "$ocpod" -c cilium-agent -- cilium-dbg identity list 2>&1 | head -20 || true
   fi
 }
 
@@ -178,8 +194,19 @@ contains "$(k get deploy orchestrator -o jsonpath='{.spec.template.spec.containe
 apiserver_node_ip=$(kc get node "$CP" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')
 echo "observe: control-plane node IP $apiserver_node_ip; EndpointSlice $EP; ClusterIP $CIP; orchestrator on $(pod_node orchestrator)"
 [ "$(pod_node orchestrator)" != "$CP" ] || { echo "FAIL E2: the orchestrator is on the control-plane node, so the API traffic is not cross-node"; exit 1; }
-until_ok 120 E2-health health_has '"state":"ok"' || { echo "FAIL E2: /health apiServer never reached ok on $CNI (see diagnostics: this is the ADR 0012 / OD-5 evidence)"; exit 1; }
-echo "ok: E2"
+if until_ok 120 E2-health health_has '"state":"ok"'; then
+  echo "ok: E2"
+elif [ "${ORBITAL_ENV_CONTINUE:-0}" = 1 ]; then
+  # Evidence mode: record the E2 failure and run the scenarios that do not need API-server access, so one run shows what
+  # else works on this CNI. E3 (wrong CIDR) and the API-dependent restores are skipped; the run still exits non-zero.
+  E2_FAILED=1
+  echo "FAILED: E2 (/health apiServer never reached ok on $CNI; ORBITAL_ENV_CONTINUE=1, continuing with E4-E5-E7)"
+  echo "observe: API-server egress: NetworkPolicy allows $cidrs but the pod cannot reach the API server on $CNI"
+  diagnose
+else
+  echo "FAIL E2: /health apiServer never reached ok on $CNI (see diagnostics: this is the ADR 0012 / OD-5 evidence)"
+  exit 1
+fi
 
 # ---- E6 (part 1) observations
 case "$CNI" in
@@ -190,27 +217,31 @@ esac
 echo "observe: Kubernetes $(kc get node "$CP" -o jsonpath='{.status.nodeInfo.kubeletVersion}') (kind node image $(docker inspect -f '{{.Config.Image}}' "$CP" | sed 's/@sha256:.*//'))"
 
 # ---- E3 a wrong CIDR is loud (needs an enforcing CNI to bite)
-up --set 'network.apiServer.cidrs={192.0.2.1/32}'
-if until_ok 120 E3-unreachable health_has '"state":"unreachable"'; then
-  contains "$(api /health)" 'network.apiServer.cidrs' E3-hint
-  echo "ok: E3"
+if [ "$E2_FAILED" = 1 ]; then
+  echo "SKIPPED: E3 (E2 failed: the API server is already unreachable, so a wrong CIDR proves nothing)"
 else
-  case "$CNI" in
-    calico | cilium) echo "FAIL E3: $CNI did not enforce the wrong CIDR (apiServer never reported unreachable)"; exit 1 ;;
-  esac
-  ENFORCEMENT_SKIPPED=1
-  echo "SKIPPED-ENFORCEMENT: E3 ($CNI did not enforce NetworkPolicy)"
+  up --set 'network.apiServer.cidrs={192.0.2.1/32}'
+  if until_ok 120 E3-unreachable health_has '"state":"unreachable"'; then
+    contains "$(api /health)" 'network.apiServer.cidrs' E3-hint
+    echo "ok: E3"
+  else
+    case "$CNI" in
+      calico | cilium) echo "FAIL E3: $CNI did not enforce the wrong CIDR (apiServer never reported unreachable)"; exit 1 ;;
+    esac
+    ENFORCEMENT_SKIPPED=1
+    echo "SKIPPED-ENFORCEMENT: E3 ($CNI did not enforce NetworkPolicy)"
+  fi
+  up
+  until_ok 120 E3-restored health_has '"state":"ok"'
+  echo "ok: E3-restored"
 fi
-up
-until_ok 120 E3-restored health_has '"state":"ok"'
-echo "ok: E3-restored"
 
 # ---- E4 remediation across nodes + NetworkPolicy ingress isolation
 up --set remediation.enabled=true --set-string "remediation.nodeSelector.kubernetes\\.io/hostname=$W2"
 k wait --for=condition=Available deploy/remediation-executor --timeout=180s >/dev/null
 eq "$(pod_node remediation-executor)" "$W2" E4-executor-on-worker2
 eq "$(pod_node orchestrator)" "$W1" E4-orchestrator-on-worker1
-until_ok 120 E4-health health_has '"state":"ok"'
+if [ "$E2_FAILED" != 1 ]; then until_ok 120 E4-health health_has '"state":"ok"'; fi
 eq "$(fetch_from orchestrator orchestrator "http://orbital-remediation-internal:8090/")" 'HTTP 404' E4-orchestrator-reaches-executor-cross-node
 audit=$(fetch_from remediation-executor remediation-executor "http://orbital-orchestrator-internal:9091/")
 case "$audit" in HTTP\ *) echo "ok: E4-executor-reaches-orchestrator-audit-callback-cross-node ($audit)" ;; *) echo "FAIL E4: executor -> orchestrator audit port: $audit"; exit 1 ;; esac
@@ -262,18 +293,22 @@ eq "$(digest_first "$before")" "$before_sum" E5-existing-entries-byte-identical
 echo "ok: E5 (entries before=$before, after=$after)"
 
 # ---- E6 (part 2) ClusterIP-only is an observation, never a failure
-up --set remediation.enabled=false --set "network.apiServer.cidrs={$CIP/32}"
-state=timeout
-for _ in $(seq 1 25); do
-  body=$(api /health 2>/dev/null || true)
-  if grep -qF '"state":"ok"' <<<"$body" && ! grep -qF '"apiServer":{"state":"pending"' <<<"$body"; then state=ok; break; fi
-  if grep -qF '"apiServer":{"state":"unreachable"' <<<"$body"; then state=unreachable; break; fi
-  sleep 3
-done
-echo "observe: $CNI clusterIP-only => $state"
-up
-until_ok 120 E6-restored health_has '"state":"ok"'
-echo "ok: E6"
+if [ "$E2_FAILED" = 1 ]; then
+  echo "SKIPPED: E6 ClusterIP-only observation (E2 failed)"
+else
+  up --set remediation.enabled=false --set "network.apiServer.cidrs={$CIP/32}"
+  state=timeout
+  for _ in $(seq 1 25); do
+    body=$(api /health 2>/dev/null || true)
+    if grep -qF '"state":"ok"' <<<"$body" && ! grep -qF '"apiServer":{"state":"pending"' <<<"$body"; then state=ok; break; fi
+    if grep -qF '"apiServer":{"state":"unreachable"' <<<"$body"; then state=unreachable; break; fi
+    sleep 3
+  done
+  echo "observe: $CNI clusterIP-only => $state"
+  up
+  until_ok 120 E6-restored health_has '"state":"ok"'
+  echo "ok: E6"
+fi
 
 # ---- E7 Pod Security restricted: both Deployments are admitted and become Available
 kc create namespace "$PSA_NS" >/dev/null
@@ -285,6 +320,10 @@ kc -n "$PSA_NS" wait --for=condition=Available deploy/orchestrator deploy/remedi
 eq "$(kc get namespace "$PSA_NS" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}')" restricted E7-namespace-enforces-restricted
 echo "ok: E7"
 
+if [ "$E2_FAILED" = 1 ]; then
+  echo "check-env-kind[$CNI]: FAILED E2 (API-server egress); the other scenarios that ran passed"
+  exit 1
+fi
 if [ "$ENFORCEMENT_SKIPPED" = "1" ]; then
   echo "check-env-kind[$CNI]: all scenarios passed (SKIPPED-ENFORCEMENT)"
 else
