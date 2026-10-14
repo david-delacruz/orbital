@@ -308,6 +308,48 @@
               "type": "string"
             }
           }
+        },
+        "readAuth": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "basic": {
+              "type": "object",
+              "properties": {
+                "existingSecret": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "className": { "type": "string" },
+        "host": {
+          "type": "string",
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
+        },
+        "annotations": { "type": "object" },
+        "tls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "secretName": { "type": "string" },
+              "hosts": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
+        "tlsTerminatedUpstream": { "type": "boolean" },
+        "networkPolicy": {
+          "type": "object",
+          "properties": {
+            "namespaceSelector": { "type": "object" },
+            "podSelector": { "type": "object" }
+          }
         }
       }
     },

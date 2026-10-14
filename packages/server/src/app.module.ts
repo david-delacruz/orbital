@@ -1,8 +1,9 @@
 import { StatusController } from './status/status.controller.js';
-import { Module } from '@nestjs/common';
-import { APP_GUARD } from '@nestjs/core';
+import { Module, type MiddlewareConsumer, type NestModule } from '@nestjs/common';
+import { APP_GUARD, HttpAdapterHost } from '@nestjs/core';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { join } from 'node:path';
+import type { NextFunction, Request, Response } from 'express';
 import { VerdictsController } from './verdicts/verdicts.controller.js';
 import { ApplyController } from './verdicts/apply.controller.js';
 import { ApprovalsController } from './approvals/approvals.controller.js';
@@ -11,6 +12,7 @@ import { HealthController } from './health/health.controller.js';
 import { ApiServerCheckService } from './health/api-server-check.service.js';
 import { MetaController } from './meta/meta.controller.js';
 import { MutationAuthGuard } from './auth/mutation-auth.guard.js';
+import { ReadAuthMiddleware } from './auth/read-auth.middleware.js';
 import { VerdictStoreService } from './verdict-store.service.js';
 import { ScanController, ORCHESTRATOR_CLIENT, createOrchestratorClient } from './scan/scan.controller.js';
 import { ClusterController, CLUSTER_READER } from './cluster/cluster.controller.js';
@@ -85,4 +87,16 @@ import { ClusterReaderRegistry, CLUSTER_REGISTRY } from './cluster/cluster-reade
     { provide: APP_GUARD, useClass: MutationAuthGuard },
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  constructor(private readonly adapterHost: HttpAdapterHost) {}
+
+  // Opt-in read auth (ADR 0015) on EVERY request, including the static UI and the SSE stream. It is mounted PATHLESS on the
+  // HTTP adapter, before the router and ServeStatic: a Nest forRoutes('{*splat}') mount never matches a request target
+  // without a leading slash (`GET * HTTP/1.1`, `GET *api/x`), which ServeStatic's SPA fallback then answered with
+  // index.html. It lives in AppModule (not main.ts) so the integration tests exercise the wiring production runs. A no-op
+  // unless ORBITAL_READ_AUTH=on.
+  configure(_consumer: MiddlewareConsumer): void {
+    const readAuth = new ReadAuthMiddleware();
+    this.adapterHost.httpAdapter.use((req: Request, res: Response, next: NextFunction) => readAuth.use(req, res, next));
+  }
+}

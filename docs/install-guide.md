@@ -122,6 +122,10 @@ kubectl --context kind-orbital-demo port-forward -n orbital svc/orbital-server 1
 Then open `http://localhost:18080`. `GET /api/verdicts` lists verdicts directly if you'd rather
 check via `curl`.
 
+To reach the control room on a hostname, add login (HTTP Basic, or an SSO proxy that injects the
+`X-Orbital-Auth` header) and an opt-in Ingress, see [control-room-access.md](control-room-access.md)
+(design: [ADR 0015](decisions/0015-control-room-access.md)). All of it is off by default.
+
 ## 5a. First run
 
 Right after install the control room says what Orbital is doing, not "all clear". Read it from the

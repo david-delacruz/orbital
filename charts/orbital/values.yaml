@@ -144,9 +144,36 @@ server:
     # Create it out-of-band (never from a file in git), e.g.
     #   kubectl -n <ns> create secret generic orbital-api-auth --from-literal=token="$(openssl rand -hex 32)"
     existingSecret: ""
+  # Opt-in read auth for the whole control room: the UI, /api/* and the SSE stream (ADR 0015). Off by default.
+  # When on, every request except GET/HEAD /health must carry either HTTP Basic credentials (the Secret below) or
+  # the X-Orbital-Auth token (server.auth.existingSecret, e.g. injected by an SSO proxy). A valid Basic login also
+  # authorizes same-origin apply/approve requests. Required by ingress.enabled.
+  readAuth:
+    enabled: false
+    basic:
+      # Name of an EXISTING Secret with keys `username` and `password` (password at least 16 characters; a shorter
+      # one makes the server reject every request). Create it out-of-band, never from a file in git, e.g.
+      #   openssl rand -hex 16 | kubectl -n <ns> create secret generic orbital-read-auth \
+      #     --from-literal=username=orbital --from-file=password=/dev/stdin
+      existingSecret: ""
   resources:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { cpu: 500m, memory: 512Mi }
+
+# Opt-in Ingress for the control room (ADR 0015, docs/control-room-access.md). Off by default: nothing is exposed.
+# Rendering fails unless server.readAuth.enabled=true, host is set, BOTH networkPolicy selectors are set, and tls is
+# set (or tlsTerminatedUpstream=true). The selectors open the orchestrator pod's NetworkPolicy ingress to the named
+# ingress-controller pods only.
+ingress:
+  enabled: false
+  className: ""
+  host: ""
+  annotations: {}
+  tls: []                       # [{ secretName: orbital-tls, hosts: [orbital.example.com] }]
+  tlsTerminatedUpstream: false  # true = TLS ends at a load balancer in front of the controller (explicit statement)
+  networkPolicy:
+    namespaceSelector: {}       # e.g. { kubernetes.io/metadata.name: traefik }
+    podSelector: {}             # e.g. { app.kubernetes.io/name: traefik }
 
 models:
   # Optional. Leave local.baseUrl empty to run triage on the BYO model (cluster data then goes to
