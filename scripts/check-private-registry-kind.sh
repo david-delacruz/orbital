@@ -179,18 +179,30 @@ echo "ok: R1 (no pull secret: ImagePullBackOff/ErrImagePull, refused as unauthor
 
 # R2: a wrong token is denied and creates no Secret; the right one (stdin only) makes the pod Available
 wrong_rc=0
-wrong_out=$(printf %s "$WRONG" | ORBITAL_PULL_USER=$USERNAME bash scripts/customer/create-pull-secret.sh \
-  --context "$CTX" --namespace "$NS" --server "$HOSTREG" --plain-http 2>&1) || wrong_rc=$?
+# (the helper takes the kube context by name; KUBECONFIG points every helper call at the lane's temp kubeconfig)
+wrong_out=$(printf %s "$WRONG" | KUBECONFIG="$KC" ORBITAL_PULL_USER=$USERNAME bash scripts/customer/create-pull-secret.sh \
+  --context "$CTX" --namespace "$NS" --server "$HOSTREG" --repository orbital --plain-http 2>&1) || wrong_rc=$?
 eq "$wrong_rc" 1 R2-wrong-token-exit
 eq "$wrong_out" denied R2-wrong-token-denied
 if kc -n "$NS" get secret ghcr-pull >/dev/null 2>&1; then echo "FAIL R2: a Secret was created for a denied token"; exit 1; fi
 echo "ok: R2-denied-creates-no-secret"
-# the helper takes the kube context by name; KUBECONFIG points its two kubectl calls at the lane's temp kubeconfig
+# a valid login without Read on the package (here: a repository the user cannot read) is denied too
+noread_rc=0
+noread_out=$(printf %s "$PASS" | KUBECONFIG="$KC" ORBITAL_PULL_USER=$USERNAME bash scripts/customer/create-pull-secret.sh \
+  --context "$CTX" --namespace "$NS" --server "$HOSTREG" --repository not-granted --plain-http 2>&1) || noread_rc=$?
+eq "$noread_rc" 1 R2-no-package-read-exit
+eq "$noread_out" denied R2-no-package-read-denied
 good_out=$(printf %s "$PASS" | KUBECONFIG="$KC" ORBITAL_PULL_USER=$USERNAME bash scripts/customer/create-pull-secret.sh \
-  --context "$CTX" --namespace "$NS" --server "$HOSTREG" --plain-http 2>&1)
+  --context "$CTX" --namespace "$NS" --server "$HOSTREG" --repository orbital --plain-http 2>&1)
 eq "$(head -n1 <<<"$good_out")" ok R2-helper-ok
 lacks "$good_out" "$PASS" R2-helper-output-has-no-token
 eq "$(kc -n "$NS" get secret ghcr-pull -o jsonpath='{.type}')" kubernetes.io/dockerconfigjson R2-secret-type
+# server-side apply: no last-applied annotation carrying the credential
+eq "$(kc -n "$NS" get secret ghcr-pull -o jsonpath='{.metadata.annotations}')" "" R2-no-last-applied-annotation
+# rotation: running the helper again updates the same Secret in place
+good2=$(printf %s "$PASS" | KUBECONFIG="$KC" ORBITAL_PULL_USER=$USERNAME bash scripts/customer/create-pull-secret.sh \
+  --context "$CTX" --namespace "$NS" --server "$HOSTREG" --repository orbital --plain-http 2>&1)
+eq "$(head -n1 <<<"$good2")" ok R2-rotation-rerun-ok
 h upgrade orbital charts/orbital -n "$NS" --reuse-values --set 'imagePullSecrets[0].name=ghcr-pull' >/dev/null
 k wait --for=condition=Available deploy/orchestrator --timeout=240s >/dev/null
 echo "ok: R2 (helper-made pull secret: orchestrator Available)"

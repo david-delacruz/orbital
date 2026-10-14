@@ -43,8 +43,9 @@ part of the chart; see `docs/customer-install.md` in the repository), which read
 lands on a command line or in shell history, and reference the Secret:
 
 ```bash
+read -rs TOKEN   # paste a classic PAT with only read:packages; not echoed, not in the shell history
 export ORBITAL_PULL_USER=<github-user>
-printf %s "$TOKEN" | bash create-pull-secret.sh --context <kube-context> --namespace orbital   # TOKEN: classic PAT, read:packages only
+printf %s "$TOKEN" | bash create-pull-secret.sh --context <kube-context> --namespace orbital
 helm install ... --set 'imagePullSecrets[0].name=ghcr-pull'
 ```
 

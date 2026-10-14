@@ -26,9 +26,11 @@ holds the pull credential (OD-2), and how the token reaches the cluster without 
 - **DD4 "Inherit access from source repository" is disabled on both packages.** Otherwise anyone with read access to
   `volkz/orbital` would read the packages, and the packages' access list would not be the single source of truth.
 - **DD5 The token travels over stdin only.** `scripts/customer/create-pull-secret.sh` reads the user from
-  `ORBITAL_PULL_USER` and the token from stdin; there is no token flag. It validates the credential against the
-  registry with `curl --config -` (credentials on stdin), builds the `dockerconfigjson` in-process and gives it to
-  `kubectl create secret ... --from-file=.dockerconfigjson=/dev/stdin --dry-run=client -o yaml | kubectl apply -f -`.
+  `ORBITAL_PULL_USER` and the token from stdin; there is no token flag. It proves, with `curl --config -`
+  (credentials on stdin), that the credential is valid and has Read on the image package (a pull-scoped token for
+  `volkz/orbital`, then an authenticated `tags/list`), refuses a terminal on stdin, builds the `dockerconfigjson` in-process and gives it to
+  `kubectl create secret ... --from-file=.dockerconfigjson=/dev/stdin --dry-run=client -o yaml | kubectl apply --server-side --field-manager=orbital-pull-secret --force-conflicts -f -`
+  (server-side, so no last-applied annotation holds the credential).
   It never prints the token or the JSON. `scripts/customer/create-pull-secret.test.sh` proves, with stub `kubectl` and
   `curl`, that the token appears on no argv, in no stdout and in no stderr.
 - **DD6 The helper ships outside the chart.** `scripts/check-chart-package.sh` allows only chart files in the

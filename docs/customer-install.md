@@ -13,6 +13,11 @@ else. This page is delivered with `create-pull-secret.sh` as the install kit (AD
 
 Keep the token out of command lines: shell history and `ps` show arguments. Every step below sends it on stdin.
 
+Two tools store the token on disk when you log in: `helm registry login` writes it (base64, not encrypted) to Helm's
+registry config file, and `docker login` / `cosign login` write it to `~/.docker/config.json` (or your credential
+helper). Each login step below is followed by a logout; run it as soon as you no longer need that login, and treat any
+machine where you skipped it as holding a live token.
+
 ## 1. Create a token with only `read:packages`
 
 GitHub, Settings, Developer settings, Personal access tokens, **Tokens (classic)**. Select the single scope
@@ -38,6 +43,9 @@ helm show values oci://ghcr.io/volkz/charts/orbital --version X.Y.Z
 
 An `unauthorized` or `denied` answer here means the user is not granted yet or the token lacks `read:packages`.
 
+If you stop here, remove the stored token: `helm registry logout ghcr.io`. (Step 5 needs the login again; log in
+again with step 2 right before it.)
+
 ## 4. Create the image pull secret
 
 ```bash
@@ -45,9 +53,11 @@ kubectl create namespace orbital
 printf %s "$TOKEN" | bash create-pull-secret.sh --context <your-kube-context> --namespace orbital
 ```
 
-The helper checks the credential against the registry first and prints only `ok` or `denied`. It needs
-`--context` and `--namespace` explicitly, creates the Secret `ghcr-pull`, and never prints the token. Use `--name`
-to change the Secret name and `--server` for a mirror registry.
+The helper first proves, against the registry, that the token is valid **and** that your user can read the Orbital
+image package (it asks for a pull token scoped to `volkz/orbital` and lists that repository's tags; override the
+repository with `--repository`). It prints only `ok` or `denied`. It needs `--context` and `--namespace` explicitly,
+refuses to read the token from a terminal, creates the Secret `ghcr-pull` with a server-side apply, and never prints
+the token. Use `--name` to change the Secret name and `--server` for a mirror registry.
 
 ## 5. Install
 
@@ -59,6 +69,8 @@ helm install orbital oci://ghcr.io/volkz/charts/orbital --version X.Y.Z -n orbit
 `orbital-values.yaml` is the file from the README quickstart (model Service, or the SaaS provider values). The pull
 secret applies to every Orbital pod, including the optional remediation executor.
 
+Remove the Helm login now: `helm registry logout ghcr.io`.
+
 ## 6. Optional: verify the signature
 
 Images and the chart are signed with cosign (keyless). The signatures live in the same private registry, so log in
@@ -69,6 +81,8 @@ printf %s "$TOKEN" | cosign login ghcr.io -u "$ORBITAL_PULL_USER" --password-std
 cosign verify ghcr.io/volkz/orbital:X.Y.Z \
   --certificate-identity-regexp '^https://github.com/volkz/orbital/\.github/workflows/release\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
+docker logout ghcr.io      # removes what cosign login stored
+unset TOKEN
 ```
 
 ## 7. Open the UI
@@ -82,7 +96,7 @@ kubectl -n orbital port-forward svc/orbital-server 8080:80   # then open http://
 ## 8. Rotation and expiry
 
 Create a new token before the old one expires and run step 4 again with the same `--name`; the Secret is updated in
-place (`kubectl apply`). If a token expires, pods that are already running keep running. A pod that is rescheduled
+place (a server-side apply by the `orbital-pull-secret` field manager). If a token expires, pods that are already running keep running. A pod that is rescheduled
 onto a node that does not have the image cached fails with `ImagePullBackOff` until the Secret is refreshed.
 Delete the old token in GitHub when you rotate. If you stop using Orbital, delete the token and tell the maintainer
 so the grant is removed.
