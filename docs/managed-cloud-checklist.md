@@ -50,7 +50,7 @@ server a reserved identity may not match them.
 |---|---|---|
 | NetworkPolicy enforcement | GKE enforces NetworkPolicy when it is enabled on the cluster, or always with Dataplane V2, which is Cilium-based. [network policy](https://cloud.google.com/kubernetes-engine/docs/how-to/network-policy), [Dataplane V2](https://cloud.google.com/kubernetes-engine/docs/concepts/dataplane-v2) | unverified: vendor doc |
 | API server in the EndpointSlice | Read `default/kubernetes` as above. | unverified |
-| Does `ipBlock` match the API server | On Dataplane V2 (Cilium) this is the question in ADR 0012. The kind Cilium lane result is recorded in the ADR's matrix; it is a kind result, not a GKE one. | unverified here (see ADR 0012 for the kind result) |
+| Does `ipBlock` match the API server | On Dataplane V2 (Cilium) expect no: the chart then relies on its `CiliumNetworkPolicy` (`network.apiServer.ciliumEntities`, automatic when `cilium.io/v2` is served; set `true` for Argo CD or `helm template`). That policy is proven on kind with Cilium 1.20.2 (ADR 0012 D7), not on GKE. The offline render with the policy is covered by `check-managed-cloud-render.sh`. | verified here: offline render (policy renders); behaviour on GKE: unverified |
 | Storage class | `standard-rwo` (Persistent Disk CSI, the example fixture). [vendor doc](https://cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/gce-pd-csi-driver) | fixture renders: verified here: offline render; the class existing on your cluster: unverified |
 | Tainted pools | Spot and dedicated pools are tainted; use `tolerations` (example in the fixture). | fixture renders: verified here: offline render |
 | Pod Security | [vendor doc](https://cloud.google.com/kubernetes-engine/docs/how-to/podsecurityadmission) | unverified: vendor doc |
@@ -62,7 +62,7 @@ server a reserved identity may not match them.
 |---|---|---|
 | NetworkPolicy enforcement | The cluster must be created with a network policy engine (Azure NPM, Calico, or Azure CNI powered by Cilium); it cannot be assumed. [network policies](https://learn.microsoft.com/en-us/azure/aks/use-network-policies), [Azure CNI powered by Cilium](https://learn.microsoft.com/en-us/azure/aks/azure-cni-powered-by-cilium) | unverified: vendor doc |
 | API server in the EndpointSlice | Read `default/kubernetes` as above. | unverified |
-| Does `ipBlock` match the API server | Depends on the engine; with the Cilium engine see ADR 0012. | unverified |
+| Does `ipBlock` match the API server | Depends on the engine. With the Cilium engine the chart relies on its `CiliumNetworkPolicy` (same value and caveats as GKE above, ADR 0012 D7); the offline render with it is covered by `check-managed-cloud-render.sh`. | verified here: offline render (policy renders); behaviour on AKS: unverified |
 | Storage class | `managed-csi` (Azure Disk CSI, the example fixture). [vendor doc](https://learn.microsoft.com/en-us/azure/aks/azure-csi-disk-storage-provision) | fixture renders: verified here: offline render; the class existing on your cluster: unverified |
 | Pod Security | [vendor doc](https://learn.microsoft.com/en-us/azure/aks/use-psa) | unverified: vendor doc |
 | Kubernetes versions | [vendor doc](https://learn.microsoft.com/en-us/azure/aks/supported-kubernetes-versions) | unverified: vendor doc |

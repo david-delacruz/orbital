@@ -69,9 +69,9 @@ upgrades to 0.4.0. Nothing is tagged or published by this change.
 |---|---|
 | kindnet | Proven (kind v0.29, kindnetd `v20250512-df8de77b`, Kubernetes v1.33.1, 1 control-plane + 2 workers, 2026-10-14): enforces NetworkPolicy; the auto-detected `/32` rules reach the API server from a worker; a wrong CIDR is reported unreachable. Enforcement still depends on the kind version; the lane prints `SKIPPED-ENFORCEMENT` instead of failing on a kindnet that does not enforce. |
 | Calico | Proven (kind v0.29, Calico v3.29.3, Kubernetes v1.33.1, 1 control-plane + 2 workers, 2026-10-14): `scripts/check-env-kind.sh calico` E1-E7 pass; API-server egress works from a worker with the auto-detected ClusterIP and node-IP `/32` rules, a wrong CIDR is reported unreachable, cross-node pod-to-pod rules hold. |
-| Cilium | **Fails by default** (kind v0.29, Cilium chart 1.20.2, Kubernetes v1.33.1, 1 control-plane + 2 workers, 2026-10-14). With the auto-detected rules (`10.96.0.1/32` and the control-plane node IP `/32` on 443 and 6443) the pod cannot reach the API server: `/health` reports `apiServer: unreachable`, and the Cilium agent drops the traffic with `Policy denied` towards identity `kube-apiserver` (reserved identity 7), not towards the node IP. A pod in a namespace without a NetworkPolicy reaches the same API server (HTTP 200), so the data path is fine. Cross-node ingress isolation (E4), evidence-log survival (E5) and Pod Security `restricted` (E7) pass on Cilium. Fix: undecided, see "Amendment 2026-10-14". Candidate overrides already named here: Cilium `policy-cidr-match-mode: nodes`, or a `CiliumNetworkPolicy` with `toEntities: [kube-apiserver]`. |
+| Cilium | **Proven with the shipped `CiliumNetworkPolicy`** (kind v0.29, Cilium chart 1.20.2, Kubernetes v1.33.1, 1 control-plane + 2 workers, 2026-10-14): `scripts/check-env-kind.sh cilium` passes E1-E7. The ipBlock rules alone fail on Cilium (below); the chart now also renders a `CiliumNetworkPolicy` (`toEntities: [kube-apiserver]`, TCP 443 and 6443) automatically when the cluster serves `cilium.io/v2`, and E2b shows that switching it off (`network.apiServer.ciliumEntities=false`) brings the failure back. Evidence of the failure without it: (kind v0.29, Cilium chart 1.20.2, Kubernetes v1.33.1, 1 control-plane + 2 workers, 2026-10-14). With the auto-detected rules (`10.96.0.1/32` and the control-plane node IP `/32` on 443 and 6443) the pod cannot reach the API server: `/health` reports `apiServer: unreachable`, and the Cilium agent drops the traffic with `Policy denied` towards identity `kube-apiserver` (reserved identity 7), not towards the node IP. A pod in a namespace without a NetworkPolicy reaches the same API server (HTTP 200), so the data path is fine. Cross-node ingress isolation (E4), evidence-log survival (E5) and Pod Security `restricted` (E7) pass on Cilium. See "Amendment 2026-10-14". The alternative named earlier (Cilium `policy-cidr-match-mode: nodes`) is not used and not proven. |
 | k3s flannel / kube-router | OVH CP-NODEIP evidence: the node IP `/32` works; auto-detect renders that IP. |
-| EKS / GKE / AKS | Documented, unproven: [docs/managed-cloud-checklist.md](../managed-cloud-checklist.md) lists what to check per cloud; the example values render and pass `kubeconform -strict` offline (`scripts/check-managed-cloud-render.sh`), and nothing has run on a managed cloud. Endpoints may move; the self-check reports it and `helm upgrade` re-detects. GKE Dataplane V2 and AKS Azure CNI powered by Cilium are Cilium-based: expect the Cilium row until it is resolved. |
+| EKS / GKE / AKS | Documented, unproven: [docs/managed-cloud-checklist.md](../managed-cloud-checklist.md) lists what to check per cloud; the example values render and pass `kubeconform -strict` offline (`scripts/check-managed-cloud-render.sh`), and nothing has run on a managed cloud. Endpoints may move; the self-check reports it and `helm upgrade` re-detects. GKE Dataplane V2 and AKS Azure CNI powered by Cilium are Cilium-based: the Cilium row (D7) applies to them, unproven on those clouds. |
 
 ## Rejected alternatives
 
@@ -105,7 +105,7 @@ sha256 `b2afd87b7f75f875f92a14559f14f59b7babbb479d968e3fd625a20bf30ec20e`, the d
 from the verified file, no Helm repo state), Calico v3.29.3 (commit and manifest sha256 as in
 `scripts/lib/kind-harness.sh`), kind node image `kindest/node:v1.33.1`. The matrix rows above carry the results.
 
-**Evidence, Cilium 1.20.2 (E2 fails).** The orchestrator's NetworkPolicy `orbital-orchestrator-egress` allowed
+**Evidence, Cilium 1.20.2 without the CiliumNetworkPolicy (E2 fails).** The orchestrator's NetworkPolicy `orbital-orchestrator-egress` allowed
 `10.96.0.1/32` (the `kubernetes` ClusterIP) and `172.24.0.3/32` (the control-plane node, the only EndpointSlice address)
 on TCP 443 and 6443. The orchestrator ran on a worker (`172.24.0.2`), the third node was `172.24.0.5`. Its `/health`
 stayed `apiServer: unreachable` and the orchestrator logged `ERROR: Kubernetes API server unreachable`. On the
@@ -118,8 +118,19 @@ namespace with no NetworkPolicy fetched `https://10.96.0.1/version` with HTTP 20
 the risk the matrix row named. The chart's own wrong-CIDR self-check (D4) did report the failure loudly, which is the
 designed behaviour.
 
-**Decision pending (OD-5).** Whether and how the chart fixes this on Cilium is not decided here. The two candidates
-are (a) an opt-in `network.apiServer.ciliumEntities` value rendering a `CiliumNetworkPolicy` with
-`toEntities: [kube-apiserver]`, only when `cilium.io/v2` is in `.Capabilities.APIVersions`, or (b) documentation only:
-Cilium `policy-cidr-match-mode: nodes`. Neither is implemented or proven by this amendment; it will be completed with
-a "Proven" row after `scripts/check-env-kind.sh cilium` passes E2-E7 with the chosen fix.
+**D7 Cilium: an additive `CiliumNetworkPolicy` (OD-5, decided option a).** `network.apiServer.ciliumEntities` is
+unset by default, which means automatic: when the cluster serves `cilium.io/v2` (`.Capabilities.APIVersions`), the
+chart renders `<release>-apiserver-egress`, a `CiliumNetworkPolicy` that allows egress to
+`toEntities: [kube-apiserver]` on TCP 443 and 6443 for the orchestrator pod, and for the remediation executor when
+`remediation.enabled=true` (both read the API; no other pod gets it). `true` forces it (for example `helm template` for
+a Cilium cluster, which cannot see the CRD, or Argo CD) and `false` never renders it. The value is read with `dig`, so
+`helm upgrade --reuse-values` from a release without the key renders and means automatic. The policy is additive: the
+`ipBlock` rules in the NetworkPolicies, the detection (D1-D4) and the self-check are unchanged, so every other CNI
+renders and behaves as before, and a render without the CRD is byte-identical to the previous chart. Cilium unions
+the two kinds of policy. No extra RBAC is needed for Orbital's runtime roles (it never reads policies); the Helm user
+needs permission to create `ciliumnetworkpolicies.cilium.io`. Proven by `scripts/check-env-kind.sh cilium` (E2 passes;
+E2b: with `ciliumEntities=false` the same cluster reports the API server unreachable again; E3 keeps the wrong-CIDR
+negative by switching the policy off for that step). Rejected: documentation only (`policy-cidr-match-mode: nodes`),
+because it changes a cluster-wide Cilium setting the chart does not own and a default install would still fail.
+Note: a pod that already holds API connections keeps them when a policy is removed, and a pod that has reported
+unreachable re-checks slowly, so the lane restarts the pod around the policy toggle.

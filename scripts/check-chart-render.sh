@@ -1061,6 +1061,45 @@ for bad in 'nodeSelector=[]' 'tolerations={}' 'affinity=[]' 'remediation.nodeSel
 done
 echo "ok: sched-schema-types"
 
+# --- Cilium API-server egress (plan P3 T3.5, OD-5 option 1, ADR 0012): CiliumNetworkPolicy toEntities kube-apiserver ---
+# Auto-enabled when .Capabilities.APIVersions has cilium.io/v2 (helm template: --api-versions); network.apiServer.ciliumEntities
+# true/false overrides. Additive: the ipBlock rules of the NetworkPolicies stay. Default render (no CRD) is unchanged.
+cnp() { yq ea -o=json -I=0 "select(.kind == \"CiliumNetworkPolicy\") | $2" <<<"$1"; }
+out=$(render)
+mustnot 'CiliumNetworkPolicy' "$out"
+CIL=(--api-versions cilium.io/v2)
+out=$(render "${CIL[@]}")
+eqn "$(grep -c '^kind: CiliumNetworkPolicy' <<<"$out" || true)" 1 "cilium: one CiliumNetworkPolicy when the CRD is present"
+eqn "$(cnp "$out" '.apiVersion')" '"cilium.io/v2"' "cilium: apiVersion"
+eqn "$(cnp "$out" '.spec.endpointSelector.matchExpressions[0].values')" '["orchestrator"]' "cilium: scoped to the orchestrator pod only"
+eqn "$(cnp "$out" '.spec.egress[0].toEntities')" '["kube-apiserver"]' "cilium: toEntities kube-apiserver"
+eqn "$(cnp "$out" '[.spec.egress[0].toPorts[0].ports[] | .port + "/" + .protocol]')" '["443/TCP","6443/TCP"]' "cilium: ports 443 and 6443 TCP"
+must 'ipBlock: { cidr: "10.96.0.1/32" }' "$out"
+echo "ok: cilium-auto-enabled-by-capability"
+out=$(render "${CIL[@]}" --set remediation.enabled=true)
+eqn "$(cnp "$out" '.spec.endpointSelector.matchExpressions[0].values')" '["orchestrator","remediation-executor"]' "cilium: remediation executor covered when enabled"
+echo "ok: cilium-remediation-pod"
+out=$(render "${CIL[@]}" --set network.apiServer.ciliumEntities=false)
+mustnot 'CiliumNetworkPolicy' "$out"
+echo "ok: cilium-explicit-false"
+out=$(render --set network.apiServer.ciliumEntities=true)
+must 'kind: CiliumNetworkPolicy' "$out"
+echo "ok: cilium-explicit-true-without-crd"
+# --reuse-values from a release with no such key (null removes it) still renders, and means auto
+out=$(render "${CIL[@]}" --set network.apiServer.ciliumEntities=null)
+must 'kind: CiliumNetworkPolicy' "$out"
+out=$(render --set network.apiServer.ciliumEntities=null)
+mustnot 'CiliumNetworkPolicy' "$out"
+out=$(render "${CIL[@]}" --set network.apiServer=null --set network.kubernetesServiceCIDR=10.96.0.1/32)
+must 'kind: CiliumNetworkPolicy' "$out"
+echo "ok: cilium-old-values-render"
+if render --set-string network.apiServer.ciliumEntities=maybe >/dev/null 2>&1; then echo "FAIL: expected schema error for ciliumEntities=maybe"; exit 1; fi
+echo "ok: cilium-schema"
+# non-Cilium clusters: the NetworkPolicy ipBlock rules and their detection are untouched by the CRD being absent
+out=$(render)
+must 'ipBlock: { cidr: "10.96.0.1/32" }' "$out"
+echo "ok: cilium-noncilium-unchanged"
+
 if [ "$SKIPPED" = "1" ]; then
   echo "check-chart-render: all assertions passed (1 skipped: notes-saas)"
 else

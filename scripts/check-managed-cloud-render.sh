@@ -52,6 +52,15 @@ for row in "eks:gp3:arm64:192.0.2.10/32" "gke:standard-rwo:amd64:198.51.100.10/3
   done
 done
 
+# GKE Dataplane V2 and AKS Azure CNI powered by Cilium are Cilium-based: with the CRD present the chart renders the
+# CiliumNetworkPolicy by itself (ADR 0012); offline it is forced on. kubeconform has no schema for the CRD, so skip that kind.
+for cloud in gke aks; do
+  helm template orbital "$CHART" -n orbital -f "$FIXTURES/$cloud.yaml" --api-versions cilium.io/v2 > "$T/$cloud-cilium.yaml" || fail "$cloud: helm template with cilium.io/v2 failed"
+  eqj "$(yqr 'select(.kind == "CiliumNetworkPolicy") | .spec.egress[0].toEntities' "$cloud-cilium")" '["kube-apiserver"]' "$cloud: CiliumNetworkPolicy rendered when cilium.io/v2 is served"
+  kubeconform -strict -summary -skip CiliumNetworkPolicy -kubernetes-version 1.34.0 < "$T/$cloud-cilium.yaml" > "$T/kc.out" 2>&1 || { cat "$T/kc.out"; fail "$cloud: kubeconform failed with the CiliumNetworkPolicy"; }
+  echo "ok: $cloud: kubeconform -strict with CiliumNetworkPolicy skipped ($(tail -1 "$T/kc.out"))"
+done
+
 eqj "$(yqr 'select(.kind == "Deployment" and .metadata.name == "orchestrator") | .spec.template.spec.tolerations[0].key' gke)" '"dedicated"' "gke: toleration for a tainted pool"
 
 echo "check-managed-cloud-render: all checks passed"

@@ -91,11 +91,15 @@ without it gets Helm's raw `error calling lookup ... forbidden`; set `network.ap
 deprecated; setting it together with `network.apiServer.cidrs` fails the render. If your control plane
 IPs change (for example EKS), run `helm upgrade` again. A wrong value is loud: `GET /health` carries
 `apiServer: {state, hint}` (always HTTP 200), the orchestrator logs `ERROR: Kubernetes API server
-unreachable`, and the control room shows a banner. On Cilium the ipBlock rules do not match the API
-server's reserved identity: with the default Cilium settings (tested: kind, Cilium 1.20.2) the pod cannot reach the
-API server and `/health` says so. A chart-side fix is pending a decision (ADR 0012, "Amendment 2026-10-14");
-the candidates are Cilium `policy-cidr-match-mode: nodes` or an operator-owned `CiliumNetworkPolicy` with
-`toEntities: [kube-apiserver]`, neither proven here yet.
+unreachable`, and the control room shows a banner.
+
+On Cilium the ipBlock rules alone do not match the API server (Cilium gives it the reserved `kube-apiserver`
+identity), so the chart also renders a `CiliumNetworkPolicy` (`toEntities: [kube-apiserver]`, TCP 443 and 6443) for the
+orchestrator pod and, when enabled, the remediation executor. `network.apiServer.ciliumEntities` is unset by default =
+automatic: it renders when the cluster serves `cilium.io/v2`. Set `true` to force it (offline renders such as
+`helm template` or Argo CD cannot see the CRD; the Helm user then needs permission to create
+`ciliumnetworkpolicies.cilium.io`) or `false` to never render it. The ipBlock rules stay for every other CNI.
+Proven on kind with Cilium 1.20.2 (ADR 0012, D7).
 
 ## Scheduling
 

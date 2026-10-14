@@ -239,6 +239,7 @@
         "apiServer": {
           "type": "object",
           "properties": {
+            "ciliumEntities": { "type": ["boolean", "null"] },
             "cidrs": {
               "type": "array",
               "items": {

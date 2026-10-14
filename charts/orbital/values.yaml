@@ -292,6 +292,12 @@ network:
   # each + /32 (IPv6: /128). Re-run helm upgrade if your control plane IPs change (for example EKS).
   apiServer:
     cidrs: []
+    # Cilium only (ADR 0012 amendment): Cilium sees the API server as the reserved `kube-apiserver` identity, which the
+    # ipBlock rules above do not match, so the default policy blocks it. Unset (default) = automatic: when the cluster
+    # serves cilium.io/v2 the chart also renders a CiliumNetworkPolicy allowing egress to `toEntities: [kube-apiserver]`
+    # (TCP 443 and 6443) for the orchestrator pod (and the remediation executor when enabled). The ipBlock rules stay.
+    # true = always render it (for example helm template for a Cilium cluster, which cannot see the CRD); false = never.
+    # ciliumEntities: true
   # Deprecated single-value form; when set it is used as-is, alone (and apiServer.cidrs must be empty).
   kubernetesServiceCIDR: ""
   dns:

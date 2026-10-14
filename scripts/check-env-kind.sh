@@ -208,6 +208,28 @@ else
   exit 1
 fi
 
+# ---- E2b Cilium: the CiliumNetworkPolicy (auto-enabled by cilium.io/v2) is what lets the pod reach the API server.
+# With it switched off the ipBlock rules alone are not enough on Cilium (ADR 0012 amendment): the original failure.
+CILIUM_OFF=()
+if [ "$CNI" = "cilium" ]; then
+  CILIUM_OFF=(--set network.apiServer.ciliumEntities=false)
+  if [ "$E2_FAILED" != 1 ]; then
+    eq "$(k get ciliumnetworkpolicy orbital-apiserver-egress -o jsonpath='{.spec.egress[0].toEntities[0]}')" kube-apiserver E2b-cnp-rendered-by-capability
+    up "${CILIUM_OFF[@]}"
+    # Removing a policy does not cut connections that are already established (the pod keeps its API client sockets
+    # open), and this upgrade changes nothing in the pod spec: restart so every API connection is new and evaluated.
+    k rollout restart deploy/orchestrator >/dev/null
+    k rollout status deploy/orchestrator --timeout=180s >/dev/null
+    until_ok 120 E2b-unreachable-without-cnp health_has '"state":"unreachable"' || { echo "FAIL E2b: Cilium reached the API server with ciliumEntities=false, so the CiliumNetworkPolicy is not what fixes E2"; exit 1; }
+    up
+    # (the policy is back, but a pod that already reported unreachable re-checks on a slow cadence: restart it)
+    k rollout restart deploy/orchestrator >/dev/null
+    k rollout status deploy/orchestrator --timeout=180s >/dev/null
+    until_ok 120 E2b-restored health_has '"state":"ok"'
+    echo "ok: E2b"
+  fi
+fi
+
 # ---- E6 (part 1) observations
 case "$CNI" in
   calico) echo "observe: CNI calico $CALICO_VERSION (commit $CALICO_COMMIT)" ;;
@@ -220,7 +242,8 @@ echo "observe: Kubernetes $(kc get node "$CP" -o jsonpath='{.status.nodeInfo.kub
 if [ "$E2_FAILED" = 1 ]; then
   echo "SKIPPED: E3 (E2 failed: the API server is already unreachable, so a wrong CIDR proves nothing)"
 else
-  up --set 'network.apiServer.cidrs={192.0.2.1/32}'
+  # (on Cilium the CiliumNetworkPolicy would let the pod through whatever the CIDR says, so it is off for this negative)
+  up ${CILIUM_OFF[@]+"${CILIUM_OFF[@]}"} --set 'network.apiServer.cidrs={192.0.2.1/32}'
   if until_ok 120 E3-unreachable health_has '"state":"unreachable"'; then
     contains "$(api /health)" 'network.apiServer.cidrs' E3-hint
     echo "ok: E3"

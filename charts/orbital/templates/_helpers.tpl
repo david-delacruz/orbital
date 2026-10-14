@@ -479,6 +479,21 @@ Both 1 and 2 set fails. Reads are made with dig so values from older releases re
 {{- end -}}
 {{- end -}}
 
+{{/*
+Whether to render the CiliumNetworkPolicy for API-server egress (ADR 0012 amendment): prints "true" or nothing.
+network.apiServer.ciliumEntities true/false wins; unset or null (a release from before this key, --reuse-values) means
+auto: on when the cluster serves cilium.io/v2. Read with dig so a missing network or apiServer map still renders.
+*/}}
+{{- define "orbital.ciliumApiServer" -}}
+{{- $net := .Values.network | default dict -}}
+{{- $v := dig "apiServer" "ciliumEntities" nil $net -}}
+{{- if kindIs "bool" $v -}}
+{{- if $v }}true{{ end -}}
+{{- else if .Capabilities.APIVersions.Has "cilium.io/v2" -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{- define "orbital.apiServerCIDRsCSV" -}}
 {{- (include "orbital.apiServer" . | fromJson).cidrs | join "," -}}
 {{- end -}}

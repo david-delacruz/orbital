@@ -1,0 +1,29 @@
+{{- if include "orbital.ciliumApiServer" . }}
+# Cilium evaluates the API server as the reserved `kube-apiserver` identity, which the ipBlock rules of the
+# NetworkPolicies do not select (ADR 0012, amendment 2026-10-14). This additive policy allows egress to that entity on
+# the API-server ports for the pods that read the cluster. Cilium unions it with the Kubernetes NetworkPolicies, so the
+# ipBlock rules stay as they are for every other CNI.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-apiserver-egress
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "orbital.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values:
+          - orchestrator
+          {{- if .Values.remediation.enabled }}
+          - remediation-executor
+          {{- end }}
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - { port: "443", protocol: TCP }
+            - { port: "6443", protocol: TCP }
+{{- end }}
