@@ -11,7 +11,7 @@
 #
 # Variables (set before kh_init): NAME (cluster name), CTX (default kind-$NAME), NS (default orbital),
 # CNI (kindnet|calico|cilium, default kindnet), WORKERS (0 = single node; N adds N `role: worker` nodes).
-# Variables the library owns: KC (the temp kubeconfig), CFG, CALICO_FILE, PREV_CTX, PREV_SUM, USER_KC, CTX_CHANGED.
+# Variables the library owns: KC (the temp kubeconfig), CFG, CALICO_FILE, CILIUM_FILE, PREV_CTX, PREV_SUM, USER_KC, CTX_CHANGED.
 #
 # Safety: the cluster lives in its OWN kubeconfig file (kind create/delete --kubeconfig), so the user's
 # ~/.kube/config and current-context are never written. Every kubectl/helm call (kc, k, h) passes explicit
@@ -38,14 +38,19 @@ KH_LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CALICO_VERSION=v3.29.3
 CALICO_COMMIT=b5d7d74c111d943251b61827ea88d9e5518f823b
 CALICO_SHA256=9a575859428b822a224dedafc4238555b6b0f910f2abf12983f20f871860914e
-# Cilium is installed from its Helm chart (no cilium CLI needed). Pinned on 2026-10-14, the newest release returned by
-# `helm search repo cilium/cilium --versions` (repo https://helm.cilium.io). To move, change this one constant.
+# Cilium is installed from its Helm chart (no cilium CLI needed). Pinned on 2026-10-14 to the newest release listed in
+# https://helm.cilium.io/index.yaml (1.20.2); the .tgz is downloaded and kept only when its sha256 matches (the same
+# digest the index lists for it), then installed from the local file so no Helm repo state is involved. To move to
+# another release, change CILIUM_CHART_VERSION and CILIUM_CHART_SHA256 together (the digest is on the version's
+# `digest:` line in index.yaml).
 CILIUM_CHART_VERSION=1.20.2
-CILIUM_CHART_REPO=https://helm.cilium.io
+CILIUM_CHART_SHA256=b2afd87b7f75f875f92a14559f14f59b7babbb479d968e3fd625a20bf30ec20e
+CILIUM_CHART_URL=https://helm.cilium.io/cilium-$CILIUM_CHART_VERSION.tgz
 
 CTX_CHANGED=0
 CFG=""
 CALICO_FILE=""
+CILIUM_FILE=""
 KC=""
 
 kc() { kubectl --kubeconfig "$KC" --context "$CTX" "$@"; }
@@ -121,9 +126,11 @@ kh_install_calico() {
 }
 
 kh_install_cilium() {
-  h upgrade --install cilium cilium/cilium --repo "$CILIUM_CHART_REPO" --version "$CILIUM_CHART_VERSION" \
+  CILIUM_FILE=$(mktemp)
+  fetch_verified "$CILIUM_CHART_URL" "$CILIUM_CHART_SHA256" "$CILIUM_FILE"
+  h upgrade --install cilium "$CILIUM_FILE" \
     -n kube-system --set image.pullPolicy=IfNotPresent --set ipam.mode=kubernetes --set operator.replicas=1 --wait --timeout 8m
-  echo "cilium chart version: $CILIUM_CHART_VERSION"
+  echo "cilium chart version: $CILIUM_CHART_VERSION (sha256 verified)"
 }
 
 # kh_create_cluster: create the cluster on the temp kubeconfig, install the CNI, wait for every node to be Ready.
@@ -150,6 +157,7 @@ kh_cleanup() {
   rm -f "$KC"
   if [ -n "$CFG" ]; then rm -f "$CFG"; fi
   if [ -n "$CALICO_FILE" ]; then rm -f "$CALICO_FILE"; fi
+  if [ -n "$CILIUM_FILE" ]; then rm -f "$CILIUM_FILE"; fi
   after=$(kubectl config current-context 2>/dev/null || true)
   after_sum=$(shasum -a 256 "$USER_KC" 2>/dev/null | cut -d' ' -f1 || true)
   if [ "$after" != "$PREV_CTX" ] || [ "$after_sum" != "$PREV_SUM" ]; then

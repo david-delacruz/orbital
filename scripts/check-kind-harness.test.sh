@@ -43,9 +43,12 @@ EOF
 cat > "$T/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 # a download whose sha256 cannot match the pin: fetch_verified must reject it
+# (the cilium chart URL is served a fixed body so a test can pin its digest)
+body="not the calico manifest"
+for a in "$@"; do case "$a" in *cilium-*.tgz) body="fake cilium chart" ;; esac; done
 prev=""
 for a in "$@"; do
-  [ "$prev" = "-o" ] && echo "not the calico manifest" > "$a"
+  [ "$prev" = "-o" ] && echo "$body" > "$a"
   prev=$a
 done
 EOF
@@ -144,15 +147,27 @@ grep -qE '^CALICO_COMMIT=b5d7d74c111d943251b61827ea88d9e5518f823b$' "$LIB" || fa
 grep -qE '^CALICO_SHA256=9a575859428b822a224dedafc4238555b6b0f910f2abf12983f20f871860914e$' "$LIB" || fail "CALICO_SHA256 pin changed"
 ok "calico pins match check-scope-kind.sh"
 
-# 10. cilium: Helm chart at the pinned version, against the temp kubeconfig; no cilium CLI needed
+# 10. cilium: the chart .tgz is fetched verified (version + sha256 pinned) and installed from the local file against the
+# temp kubeconfig; no cilium CLI and no Helm repo state needed. (The earlier `helm install cilium/cilium --repo URL`
+# form failed with "chart not found" / "no cached repo found": found by the first real cilium run of check-env-kind.sh.)
 reset
-CNI=cilium WORKERS=2 run 'kh_init; kh_create_cluster; kh_cleanup' >/dev/null 2>&1 || fail "cilium create failed"
+rc=0
+CNI=cilium WORKERS=2 run 'kh_init; trap kh_cleanup EXIT; kh_create_cluster' >"$T/out" 2>&1 || rc=$?
+[ "$rc" -ne 0 ] || fail "a cilium chart with a wrong sha256 was accepted"
+grep -qF "sha256 mismatch" "$T/out" || fail "the cilium sha256 mismatch was not reported"
+if grep -qF "upgrade --install cilium" "$T/helm.log" 2>/dev/null; then fail "helm installed a cilium chart that failed verification"; fi
 grep -qE '^CILIUM_CHART_VERSION=[0-9]+\.[0-9]+\.[0-9]+$' "$LIB" || fail "CILIUM_CHART_VERSION is not a pinned x.y.z constant"
+grep -qE '^CILIUM_CHART_SHA256=[0-9a-f]{64}$' "$LIB" || fail "CILIUM_CHART_SHA256 is not a pinned sha256"
+grep -qF 'CILIUM_CHART_URL=https://helm.cilium.io/cilium-$CILIUM_CHART_VERSION.tgz' "$LIB" || fail "CILIUM_CHART_URL is not the versioned helm.cilium.io tarball"
+FAKE_SHA=$(printf 'fake cilium chart\n' | shasum -a 256 | cut -d' ' -f1)
+reset
+CNI=cilium WORKERS=2 run "kh_init; CILIUM_CHART_SHA256=$FAKE_SHA; kh_create_cluster; kh_cleanup" >/dev/null 2>&1 || fail "cilium create failed"
 VER=$(sed -n 's/^CILIUM_CHART_VERSION=//p' "$LIB")
-grep -qE "^--kubeconfig [^ ]+ --kube-context kind-kh-test upgrade --install cilium cilium/cilium --repo https://helm.cilium.io --version $VER .*--wait" "$T/helm.log" || fail "cilium was not installed from the pinned chart: $(cat "$T/helm.log")"
+grep -qE "^--kubeconfig [^ ]+ --kube-context kind-kh-test upgrade --install cilium [^ ]+ -n kube-system .*--wait" "$T/helm.log" || fail "cilium was not installed from the verified chart file: $(cat "$T/helm.log")"
+if grep -qF -- "--repo" "$T/helm.log"; then fail "cilium install must not depend on Helm repo state (--repo)"; fi
 grep -qF "disableDefaultCNI: true" "$T/kind-config.yaml" || fail "cilium config does not disable the default CNI"
 [ "$(grep -c 'role: worker' "$T/kind-config.yaml")" = 2 ] || fail "cilium config lost the workers"
-ok "kh_install_cilium installs the pinned Helm chart"
+ok "kh_install_cilium is pinned $VER: a wrong digest aborts, the verified chart installs from a local file"
 
 # 11. assertion helpers: pass silently-ish, fail loudly and non-zero
 run 'contains "abc" b t1; lacks "abc" z t2; eq 1 1 t3' >"$T/out" 2>&1 || fail "assertion helpers failed on true assertions"
