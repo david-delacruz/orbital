@@ -27,6 +27,14 @@ image:
 # (kubectl create secret docker-registry ghcr-pull --docker-server=ghcr.io ...).
 imagePullSecrets: []
 
+# Pod scheduling for the orchestrator pod (orchestrator + server containers). Empty = no constraint, nothing rendered.
+# Use these to place the pod on a worker pool or to tolerate a tainted one (docs/managed-cloud-checklist.md).
+# The evidence-log PVC binds to the node the pod first lands on when the StorageClass is WaitForFirstConsumer
+# with node-local storage (kind's default `standard`): keep the same constraints across upgrades.
+nodeSelector: {}   # e.g. { kubernetes.io/arch: arm64 }
+tolerations: []    # e.g. [{ key: dedicated, operator: Equal, value: orbital, effect: NoSchedule }]
+affinity: {}       # a standard Kubernetes affinity block
+
 orchestrator:
   scheduleIntervalMs: 3600000  # hourly; each tick calls the model, and unchanged input is skipped anyway
   maxUsdPerRun: 5
@@ -69,6 +77,10 @@ remediation:
   # remediation-service.yaml, reached only from the orchestrator/server Pod per
   # remediation-networkpolicy.yaml's ingress rule).
   port: 8090
+  # Scheduling for the remediation-executor pod only (same shape as the top-level keys; empty = nothing rendered).
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
   resources:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { cpu: 500m, memory: 512Mi }

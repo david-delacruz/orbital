@@ -1021,6 +1021,46 @@ printf 'server: { port: 3000 }\n' > "$TMPDIR_/old-server-values.yaml"
 helm template orbital "$CHART" -n orbital -f "$V" -f "$TMPDIR_/old-server-values.yaml" --set ingress=null --set server.readAuth=null >/dev/null
 echo "ok: access-old-values-render"
 
+# --- scheduling values (plan P3, T3.1): nodeSelector / tolerations / affinity, orchestrator pod and remediation pod ---
+# Defaults render nothing (byte-identical default render); set values land under the right pod spec only; values from a
+# release older than this feature (keys absent, e.g. helm upgrade --reuse-values) still render.
+SCHED_DEF=$(render --set remediation.enabled=true)
+for key in nodeSelector tolerations affinity; do mustnot "$key:" "$SCHED_DEF"; done
+echo "ok: sched-defaults-render-nothing"
+
+pod() { yq ea -o=json -I=0 "select(.kind == \"Deployment\" and .metadata.name == \"$2\") | .spec.template.spec | $3" <<<"$1"; }
+SCHED_SET=(--set-string 'nodeSelector.kubernetes\.io/hostname=w1'
+  --set-json 'tolerations=[{"key":"dedicated","operator":"Equal","value":"orbital","effect":"NoSchedule"}]'
+  --set-json 'affinity={"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"kubernetes.io/arch","operator":"In","values":["amd64"]}]}]}}}')
+out=$(render "${SCHED_SET[@]}" --set remediation.enabled=true)
+eqn "$(pod "$out" orchestrator '.nodeSelector')" '{"kubernetes.io/hostname":"w1"}' "orchestrator nodeSelector"
+eqn "$(pod "$out" orchestrator '.tolerations')" '[{"effect":"NoSchedule","key":"dedicated","operator":"Equal","value":"orbital"}]' "orchestrator tolerations"
+eqn "$(pod "$out" orchestrator '.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].values[0]')" '"amd64"' "orchestrator affinity"
+for key in nodeSelector tolerations affinity; do eqn "$(pod "$out" remediation-executor ".$key")" 'null' "top-level $key must not reach the remediation pod"; done
+echo "ok: sched-orchestrator-only"
+
+RSET=(--set-string 'remediation.nodeSelector.kubernetes\.io/hostname=w2'
+  --set-json 'remediation.tolerations=[{"key":"dedicated","operator":"Exists"}]'
+  --set-json 'remediation.affinity={"podAntiAffinity":{"preferredDuringSchedulingIgnoredDuringExecution":[{"weight":1,"podAffinityTerm":{"topologyKey":"kubernetes.io/hostname","labelSelector":{"matchLabels":{"app":"orchestrator"}}}}]}}')
+out=$(render "${RSET[@]}" --set remediation.enabled=true)
+eqn "$(pod "$out" remediation-executor '.nodeSelector')" '{"kubernetes.io/hostname":"w2"}' "remediation nodeSelector"
+eqn "$(pod "$out" remediation-executor '.tolerations')" '[{"key":"dedicated","operator":"Exists"}]' "remediation tolerations"
+eqn "$(pod "$out" remediation-executor '.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].weight')" '1' "remediation affinity"
+for key in nodeSelector tolerations affinity; do eqn "$(pod "$out" orchestrator ".$key")" 'null' "remediation.$key must not reach the orchestrator pod"; done
+echo "ok: sched-remediation-only"
+
+# keys absent (a release from before this feature, helm upgrade --reuse-values): renders, and renders nothing
+out=$(render --set remediation.enabled=true --set nodeSelector=null --set tolerations=null --set affinity=null \
+  --set remediation.nodeSelector=null --set remediation.tolerations=null --set remediation.affinity=null)
+for key in nodeSelector tolerations affinity; do mustnot "$key:" "$out"; done
+echo "ok: sched-old-values-render"
+
+# the schema rejects wrong types instead of rendering a pod the API server would refuse
+for bad in 'nodeSelector=[]' 'tolerations={}' 'affinity=[]' 'remediation.nodeSelector=[]' 'remediation.tolerations={}' 'remediation.affinity=[]'; do
+  if render --set-json "$bad" >/dev/null 2>&1; then echo "FAIL: expected schema type error for $bad"; exit 1; fi
+done
+echo "ok: sched-schema-types"
+
 if [ "$SKIPPED" = "1" ]; then
   echo "check-chart-render: all assertions passed (1 skipped: notes-saas)"
 else

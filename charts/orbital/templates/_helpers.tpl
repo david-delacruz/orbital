@@ -242,6 +242,24 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{/*
+Pod scheduling constraints (plan P3). Argument: a map that may carry nodeSelector, tolerations and affinity (the chart
+root for the orchestrator pod, .Values.remediation for the executor pod). Every key is read with a missing-key-safe
+lookup and rendered only when non-empty, so values from a release older than this feature (helm upgrade
+--reuse-values) still render and the default render is unchanged. Output is indented 0; callers nindent it.
+*/}}
+{{- define "orbital.scheduling" -}}
+{{- with .nodeSelector }}
+nodeSelector: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .tolerations }}
+tolerations: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .affinity }}
+affinity: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/*
 REM-FIX MEDIUM (recheck of 44fcdb5): heartbeat staleness threshold (whole minutes, for the
 orchestrator's exec-type liveness/readiness probes' `find -mmin -N`) derived from
 .Values.orchestrator.scheduleIntervalMs -- previously hardcoded to `3`, so an operator raising
