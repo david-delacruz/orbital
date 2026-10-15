@@ -88,11 +88,11 @@ log and a control-room banner.
 
 | CNI / environment | Status |
 |---|---|
-| kind (kindnet) | works; NetworkPolicy enforcement depends on the kind version |
-| Calico | proven on kind (`scripts/check-scope-kind.sh calico`): the endpoint IP is required after DNAT, auto-detect renders it |
-| Cilium | unproven; may need `policy-cidr-match-mode: nodes` or a `CiliumNetworkPolicy` with `toEntities: [kube-apiserver]` |
+| kind (kindnet) | proven on kind, 1 control-plane + 2 workers (`scripts/check-env-kind.sh kindnet`); NetworkPolicy enforcement depends on the kind version |
+| Calico | proven on kind, single node and 1 + 2 nodes (`scripts/check-scope-kind.sh calico`, `scripts/check-env-kind.sh calico`): the endpoint IP is required after DNAT, auto-detect renders it |
+| Cilium | proven on kind, Cilium 1.20.2, 1 + 2 nodes (`scripts/check-env-kind.sh cilium`). ipBlock rules alone do not match Cilium's `kube-apiserver` identity, so the chart also renders a `CiliumNetworkPolicy` automatically when `cilium.io/v2` is served (`network.apiServer.ciliumEntities`: unset = auto, `true` forces it for offline renders such as Argo CD, `false` disables it); ADR 0012 D7 |
 | k3s (flannel / kube-router) | the node IP `/32` works (OVH evidence); auto-detect renders it |
-| EKS / GKE / AKS | unproven; endpoints can move, run `helm upgrade` again if they do |
+| EKS / GKE / AKS | unproven; see [managed-cloud-checklist.md](managed-cloud-checklist.md); endpoints can move, run `helm upgrade` again if they do |
 
 ### SaaS model (no local SLM)
 

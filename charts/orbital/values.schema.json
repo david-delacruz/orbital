@@ -194,6 +194,9 @@
       "type": "object",
       "properties": {
         "enabled": { "type": "boolean" },
+        "nodeSelector": { "type": "object" },
+        "tolerations": { "type": "array", "items": { "type": "object" } },
+        "affinity": { "type": "object" },
         "rbac": {
           "type": "object",
           "properties": {
@@ -236,6 +239,7 @@
         "apiServer": {
           "type": "object",
           "properties": {
+            "ciliumEntities": { "type": ["boolean", "null"] },
             "cidrs": {
               "type": "array",
               "items": {
@@ -391,6 +395,9 @@
           }
         }
       }
-    }
+    },
+    "nodeSelector": { "type": "object" },
+    "tolerations": { "type": "array", "items": { "type": "object" } },
+    "affinity": { "type": "object" }
   }
 }

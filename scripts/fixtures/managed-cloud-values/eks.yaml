@@ -1,0 +1,16 @@
+# Example values for Amazon EKS (docs/managed-cloud-checklist.md). Offline-render fixture: the IPs are RFC 5737
+# documentation addresses, NOT a real cluster. On a real cluster list the addresses of the `kubernetes` EndpointSlice:
+#   kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes -o jsonpath='{.items[*].endpoints[*].addresses}'
+# EKS control-plane ENI addresses can change; re-run `helm upgrade` (or update this list) after a control-plane change.
+models:
+  byo:
+    provider: anthropic
+    existingSecret: orbital-model-key   # an EXISTING Secret with the key `api-key`
+network:
+  apiServer:
+    cidrs: ["192.0.2.10/32", "192.0.2.11/32"]   # one /32 per control-plane ENI (EKS shows two or more)
+evidenceLog:
+  persistence:
+    storageClassName: gp3               # EBS CSI; the in-tree gp2 default is not available on every new cluster
+nodeSelector:
+  kubernetes.io/arch: arm64             # Graviton node group; the release image is multi-arch (amd64 + arm64)

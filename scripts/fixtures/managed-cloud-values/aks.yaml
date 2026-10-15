@@ -1,0 +1,16 @@
+# Example values for Azure AKS (docs/managed-cloud-checklist.md). Offline-render fixture: the IPs are RFC 5737
+# documentation addresses, NOT a real cluster. On a real cluster list the addresses of the `kubernetes` EndpointSlice:
+#   kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes -o jsonpath='{.items[*].endpoints[*].addresses}'
+# NetworkPolicy needs the cluster created with a network policy engine (Azure NPM, Calico, or Azure CNI powered by Cilium).
+models:
+  byo:
+    provider: anthropic
+    existingSecret: orbital-model-key   # an EXISTING Secret with the key `api-key`
+network:
+  apiServer:
+    cidrs: ["203.0.113.10/32"]          # the API server address the nodes reach
+evidenceLog:
+  persistence:
+    storageClassName: managed-csi       # Azure Disk CSI
+nodeSelector:
+  kubernetes.io/arch: amd64

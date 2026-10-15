@@ -46,6 +46,9 @@ spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- with include "orbital.scheduling" (dict "nodeSelector" .Values.nodeSelector "tolerations" .Values.tolerations "affinity" .Values.affinity) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       volumes:
         {{- if .Values.evidenceLog.persistence.enabled }}
         - { name: evidence-log, persistentVolumeClaim: { claimName: "{{ .Release.Name }}-evidence-log" } }

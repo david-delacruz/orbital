@@ -242,6 +242,24 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{/*
+Pod scheduling constraints (plan P3). Argument: a map that may carry nodeSelector, tolerations and affinity (the chart
+root for the orchestrator pod, .Values.remediation for the executor pod). Every key is read with a missing-key-safe
+lookup and rendered only when non-empty, so values from a release older than this feature (helm upgrade
+--reuse-values) still render and the default render is unchanged. Output is indented 0; callers nindent it.
+*/}}
+{{- define "orbital.scheduling" -}}
+{{- with .nodeSelector }}
+nodeSelector: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .tolerations }}
+tolerations: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .affinity }}
+affinity: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/*
 REM-FIX MEDIUM (recheck of 44fcdb5): heartbeat staleness threshold (whole minutes, for the
 orchestrator's exec-type liveness/readiness probes' `find -mmin -N`) derived from
 .Values.orchestrator.scheduleIntervalMs -- previously hardcoded to `3`, so an operator raising
@@ -458,6 +476,21 @@ Both 1 and 2 set fails. Reads are made with dig so values from older releases re
 {{- fail "Cannot detect the Kubernetes API server address: helm template, helm lint, --dry-run=client and Argo CD cannot read the cluster, and nothing was found for Service default/kubernetes. Set network.apiServer.cidrs to the ClusterIP and the endpoint IPs, each + /32 (IPv6 /128): kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}' ; kubectl get endpointslice kubernetes -n default -o jsonpath='{.endpoints[*].addresses[*]}'. Or run helm install/upgrade against the cluster so they are detected (ADR 0012)." -}}
 {{- end -}}
 {{- dict "source" "auto" "cidrs" $found.cidrs "ports" $found.ports | toJson -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Whether to render the CiliumNetworkPolicy for API-server egress (ADR 0012 amendment): prints "true" or nothing.
+network.apiServer.ciliumEntities true/false wins; unset or null (a release from before this key, --reuse-values) means
+auto: on when the cluster serves cilium.io/v2. Read with dig so a missing network or apiServer map still renders.
+*/}}
+{{- define "orbital.ciliumApiServer" -}}
+{{- $net := .Values.network | default dict -}}
+{{- $v := dig "apiServer" "ciliumEntities" nil $net -}}
+{{- if kindIs "bool" $v -}}
+{{- if $v }}true{{ end -}}
+{{- else if .Capabilities.APIVersions.Has "cilium.io/v2" -}}
+true
 {{- end -}}
 {{- end -}}
 

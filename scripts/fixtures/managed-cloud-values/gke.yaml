@@ -1,0 +1,18 @@
+# Example values for Google GKE (docs/managed-cloud-checklist.md). Offline-render fixture: the IPs are RFC 5737
+# documentation addresses, NOT a real cluster. On a real cluster list the addresses of the `kubernetes` EndpointSlice:
+#   kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes -o jsonpath='{.items[*].endpoints[*].addresses}'
+# GKE Dataplane V2 is Cilium-based: see ADR 0012 (CNI matrix) before relying on an ipBlock rule to reach the API server.
+models:
+  byo:
+    provider: anthropic
+    existingSecret: orbital-model-key   # an EXISTING Secret with the key `api-key`
+network:
+  apiServer:
+    cidrs: ["198.51.100.10/32"]         # the control-plane endpoint the nodes reach
+evidenceLog:
+  persistence:
+    storageClassName: standard-rwo      # Persistent Disk CSI, balanced
+nodeSelector:
+  kubernetes.io/arch: amd64
+tolerations:                            # example for a tainted pool; drop it on an untainted one
+  - { key: dedicated, operator: Equal, value: orbital, effect: NoSchedule }
