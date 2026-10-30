@@ -97,6 +97,10 @@ export interface RunConfig {
   /** Read-only check that the Kubernetes API answers (GET /version). `unreachable` or `unauthorized`
    *  fast-fails every kind with a fixed cause instead of waiting out the investigation timeout. */
   kubeProbe?: () => Promise<KubeApiProbe>;
+  /** Fairness memory (ADR 0011 amendment): per `<cluster>|<orbit>|<namespace>`, the kinds the per-run budget
+   *  deferred last run, which the next run visits first. Defaults to a process-wide in-memory map (lost on
+   *  restart); tests inject their own. */
+  budgetDeferrals?: Map<string, string[]>;
   /** Multi-namespace scope (ADR 0011). Absent = legacy single namespace `namespace`, behaviour
    *  unchanged (bare input-gate keys, one tick per run with its namespace). When set, `namespace` is
    *  unused: the orbit run visits `resolve()`d namespaces in least-recently-visited order inside ONE
@@ -118,6 +122,14 @@ export interface RunConfig {
      *  started (the first one always is) and the rest are deferred in rotation order. */
     maxRunMs?: number;
   };
+}
+
+const PROCESS_BUDGET_DEFERRALS = new Map<string, string[]>();
+
+/** `kinds` with the previously budget-deferred ones first; otherwise the declared order (stable). */
+function deferredFirst(kinds: readonly string[], deferred: readonly string[] | undefined): string[] {
+  if (!deferred || deferred.length === 0) return [...kinds];
+  return [...kinds.filter((k) => deferred.includes(k)), ...kinds.filter((k) => !deferred.includes(k))];
 }
 
 export interface RunResult {
@@ -293,8 +305,10 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
   const nowMs = config.nowMs ?? Date.now;
   const runStartMs = nowMs();
   let halted = false; // the run budget halted, or the API is known to be blocked: start no more namespaces
-  // Multi-namespace only (ADR 0011 D-budget-deferral): the per-run spend cap ended the run early. That is a
-  // normal deferral, not a failure: nothing is appended or delivered for the work left, only counted.
+  // ADR 0011 D-budget-deferral (legacy mode too, per the amendment): the per-run spend cap ended the run early.
+  // That is a normal deferral, not a verdict: nothing is appended or delivered for the work left, only counted
+  // (legacy mode still lists the kind as failed 'budget' in the tick, so investigation-health sees repeats).
+  const budgetDeferrals = config.budgetDeferrals ?? PROCESS_BUDGET_DEFERRALS;
   let budgetHalted = false;
   let budgetSkippedKinds = 0;
 
@@ -329,7 +343,9 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
     let modelCalls = 0;
     const gate = scope ? scopedGate(clusterGate, ns) : clusterGate;
 
-    for (const kind of orbit.investigationKinds) {
+    const deferralKey = `${clusterId}|${orbit.kind}|${ns}`;
+    const deferredKinds: string[] = [];
+    for (const kind of deferredFirst(orbit.investigationKinds, budgetDeferrals.get(deferralKey))) {
       if (aborted()) break;
       let inconclusiveVerdict: Verdict | undefined;
       let inconclusiveReason: RunResult['inconclusive'][number]['reason'] | undefined;
@@ -346,17 +362,15 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
           kind, ns, 'budget', nowFn(), FAILURE_CAUSE.dailyCap, !!scope, clusterId,
         );
         inconclusiveReason = 'budget';
-      } else if (budgetCheck.halt && scope) {
-        // Defer this kind (and, as the spend only grows, the rest of this namespace) to the next tick.
+      } else if (budgetCheck.halt) {
+        // Defer this kind (and, as the spend only grows, the rest of this namespace) to the next tick, and
+        // remember it so the next run visits it first. Legacy mode keeps reporting it as a failed 'budget' kind.
         halted = true;
         budgetHalted = true;
         budgetSkippedKinds++;
+        deferredKinds.push(kind);
+        if (!scope) tickFailed.push({ kind, reason: 'budget', cause: null });
         continue;
-      } else if (budgetCheck.halt) {
-        halted = true;
-        inconclusiveVerdict = buildInconclusiveVerdict(kind, ns, 'budget', nowFn(), undefined, !!scope, clusterId);
-        inconclusiveReason = 'budget';
-        tickFailed.push({ kind, reason: 'budget', cause: null });
       } else if (kubeBlockedCause) {
         // The API server is known to be unreachable/unauthorised: say so now instead of waiting out
         // the investigation timeout, and do not remember this input as handled. In a multi-namespace
@@ -428,6 +442,9 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
     }
 
     if (aborted()) break; // abandoned: leave the rotation untouched
+
+    if (deferredKinds.length > 0) budgetDeferrals.set(deferralKey, deferredKinds);
+    else budgetDeferrals.delete(deferralKey);
 
     for (const [key, count] of Object.entries(nsTally) as Array<[keyof ResourceTally, number]>) {
       tally[key] = (tally[key] ?? 0) + count;

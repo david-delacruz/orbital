@@ -111,14 +111,28 @@ UI filled with records that meant "ran out of budget, will continue". Now, on a 
   namespace halted part-way is still stamped visited, so it moves to the back of the rotation and the others get their turn.
   Simulated with N=20, K=10, cap $0.3125 and no input-gate hits (worst case): every namespace is billed within 2, 5, 10,
   10, 20 and 20 ticks for $0.01, $0.04, $0.08 (and $0.15), $0.30 and $1.00 per call, never more than N ticks.
-- Unchanged: **legacy single-namespace mode** (budget halts still append Inconclusive records and deliver them, byte for
-  byte); the **daily cap** (announced once, then silent, with its own state); and genuine model, timeout, context and
+- Unchanged: ~~legacy single-namespace mode~~ (superseded, see the 2026-10-30 amendment below); the **daily cap** (announced once, then silent, with its own state); and genuine model, timeout, context and
   Kubernetes failures, which still produce Inconclusive records.
 
 Rejected: raising the per-run cap (the cap is the cost bound, D6/D7); keeping the records but suppressing delivery (the
 evidence log and UI would still fill with non-events); a dedicated verdict status for deferrals (schema change for no gain).
 Known limit: when a model call alone exceeds the cap, only the first kind of each namespace runs per tick, so later kinds of
 a namespace whose inputs keep changing wait until the cap or the call cost allows; the status text says coverage is partial.
+
+### Amendment 2026-10-30: legacy mode defers too, and deferred kinds go first
+
+Production evidence: legacy single-namespace mode with `maxUsdPerRun` 0.40 on a 2h schedule starved the last kind
+(`service-account-cluster-admin`) every run: ~20 Inconclusive `budget` verdicts in 16 days and the kind was never
+investigated. Fixed in `triggerRun`:
+
+- A per-run budget halt without `scope` now defers the kind exactly like scope mode: no Inconclusive verdict, no delivery,
+  counted in the one-line log (`deferred 0 namespace(s) and M kind(s)`). The tick still lists it as
+  `failed: [{ kind, reason: 'budget', cause: null }]` in legacy mode, so investigation-health keeps reporting a degraded
+  pipeline when this repeats (scope mode still does not count it as failed).
+- Fairness: per `<cluster>|<orbit>|<namespace>` the kinds deferred by budget are remembered in process
+  (`RunConfig.budgetDeferrals`, default a module-level map, lost on restart) and visited FIRST on the next run, other kinds
+  in declared order. A run that defers nothing clears the entry. No kind is starved forever.
+- Unchanged: the daily cap, kube-blocked, timeout, context and error Inconclusive paths, the repeat guard and severity.
 
 ## Rejected alternatives
 
