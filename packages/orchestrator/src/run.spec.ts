@@ -110,7 +110,7 @@ describe('triggerRun', () => {
     expect(result.deliveryFailures.map((f) => f.investigationKind)).toEqual(['kind-hit']);
   });
 
-  test('budget-exhausted: remaining kinds end Inconclusive with the budget reason, run does not throw, chain stays valid', async () => {
+  test('budget-exhausted: remaining kinds are deferred (no Inconclusive verdict), run does not throw, chain stays valid', async () => {
     const { store, filePath } = fakeStore();
     filePathsToClean.push(filePath);
     const kinds = ['kind-a', 'kind-b', 'kind-c'];
@@ -127,11 +127,14 @@ describe('triggerRun', () => {
       maxUsdPerRun: 0, // halts before the very first investigation
     });
 
-    expect(result.inconclusive).toHaveLength(3);
-    expect(result.inconclusive.every((i) => i.reason === 'budget')).toBe(true);
+    expect(result.inconclusive).toEqual([]);
+    expect(result.delivered).toEqual([]);
     expect(runInvestigation).not.toHaveBeenCalled();
+    const stored: unknown[] = [];
+    for await (const e of store.read()) stored.push(e);
+    expect(stored).toEqual([]); // a budget deferral appends nothing
     const chain = await store.verifyChain();
-    expect(chain.valid).toBe(true); // every Inconclusive verdict still went through appendVerdict()
+    expect(chain.valid).toBe(true);
   });
 
   test('investigation throws: produces exactly one Inconclusive verdict with reason "error", run continues to next kind', async () => {

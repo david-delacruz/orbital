@@ -155,16 +155,59 @@ describe('multi-namespace per-run budget halt is a deferral (ADR 0011 D-budget-d
     expect(line).toMatch(/^\[orchestrator\] workloads run budget reached; deferred \d+ namespace\(s\) and \d+ kind\(s\) to the next tick$/);
   });
 
-  test('legacy single-namespace mode still appends an Inconclusive budget verdict and delivers it', async () => {
-    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  test('legacy single-namespace mode defers too: no Inconclusive verdict, no delivery, tick still lists the kind as failed budget', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const h = harness({ namespaces: [], callUsd: 0.5, maxUsdPerRun: 0.3, multi: false });
     const result = await triggerRun(h.config);
-    expect(result.inconclusive).toEqual([{ investigationKind: 'kind-b', verdictId: expect.stringMatching(/^VRD-inconclusive-kind-b-/), reason: 'budget' }]);
-    expect(verdictEntries(h.entries)).toHaveLength(1);
-    expect(h.deliveries).toHaveLength(1);
+    expect(result.inconclusive).toEqual([]);
+    expect(result.delivered).toEqual([]);
+    expect(verdictEntries(h.entries)).toEqual([]);
+    expect(h.deliveries).toEqual([]);
     const [tick] = ticksOf(h.entries);
     expect(tick!.scope).toBeUndefined();
     expect(tick!.failed).toEqual([{ kind: 'kind-b', reason: 'budget', cause: null }]);
+    expect(log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('run budget reached'))).toEqual([
+      '[orchestrator] workloads run budget reached; deferred 0 namespace(s) and 1 kind(s) to the next tick',
+    ]);
+  });
+
+  test('a kind deferred by budget is visited first on the next run, then the usual order', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const budgetDeferrals = new Map<string, string[]>();
+    const visits: string[] = [];
+    const orbit = (): RunConfig['orbit'] => ({
+      kind: 'workloads', investigationKinds: KINDS,
+      runInvestigation: async (kind, ctx) => { visits.push(kind); await ctx.verdictClient.chat({ messages: [] }); return null; },
+    });
+    const first = harness({ namespaces: [], callUsd: 0.5, maxUsdPerRun: 0.3, multi: false, over: { budgetDeferrals, orbit: orbit() } });
+    await triggerRun(first.config);
+    expect(visits).toEqual(['kind-a']); // kind-b starved
+    visits.length = 0;
+    const second = harness({ namespaces: [], callUsd: 0.5, maxUsdPerRun: 0.3, multi: false, over: { budgetDeferrals, orbit: orbit() } });
+    await triggerRun(second.config);
+    expect(visits).toEqual(['kind-b']); // visited first; now kind-a is the one deferred
+    visits.length = 0;
+    const third = harness({ namespaces: [], callUsd: 0.5, maxUsdPerRun: 0.3, multi: false, over: { budgetDeferrals, orbit: orbit() } });
+    await triggerRun(third.config);
+    expect(visits).toEqual(['kind-a']);
+  });
+
+  test('a run that defers nothing clears the memory, restoring the declared order', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const budgetDeferrals = new Map<string, string[]>();
+    const visits: string[] = [];
+    const orbit: RunConfig['orbit'] = {
+      kind: 'workloads', investigationKinds: KINDS,
+      runInvestigation: async (kind) => { visits.push(kind); return null; },
+    };
+    budgetDeferrals.set('local|workloads|legacy-ns', ['kind-b']);
+    const h = harness({ namespaces: [], callUsd: 0.01, multi: false, over: { budgetDeferrals, orbit } });
+    await triggerRun(h.config);
+    expect(visits).toEqual(['kind-b', 'kind-a']);
+    expect([...budgetDeferrals.values()].flat()).toEqual([]);
+    visits.length = 0;
+    await triggerRun(harness({ namespaces: [], callUsd: 0.01, multi: false, over: { budgetDeferrals, orbit } }).config);
+    expect(visits).toEqual(['kind-a', 'kind-b']);
   });
 
   test('the DAILY cap still announces once with an Inconclusive record in multi mode', async () => {
