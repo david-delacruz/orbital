@@ -9,9 +9,10 @@
 #                                 a wrong token is `denied` (exit 1) and creates nothing
 #   R3 OCI chart               -> `helm install oci://...` fails without `helm registry login`, succeeds after
 #                                 `helm registry login --insecure [--plain-http] --password-stdin`; the Helm registry config is a temp file
-#   R4 bootstrap, Helm         -> scripts/customer/orbital-bootstrap.sh (both secrets on stdin) creates the namespace, the
-#                                 pull and model-key Secrets and installs the OCI chart: orchestrator Available, no secret
-#                                 in its output, the values file or the Helm release values
+#   R4 bootstrap, Helm         -> scripts/customer/orbital-bootstrap.sh --with-samples (both secrets on stdin) creates the
+#                                 namespace, the pull, model-key and login Secrets and the samples, and installs the OCI
+#                                 chart: orchestrator Available, no secret in its output, the values file or the Helm
+#                                 release values
 #   R5 bootstrap, Argo CD      -> --argocd creates the repository Secret and writes the Application; its valuesObject,
 #                                 rendered offline the way Argo CD renders it (no lookup) and applied, is Available too
 #
@@ -254,15 +255,18 @@ BOOT=(--context "$CTX" --github-user "$USERNAME" --namespace orbital-boot --regi
 export ORBITAL_BOOTSTRAP_PLAIN_HTTP=1 ORBITAL_IMAGE_PATH=orbital ORBITAL_CHART_PATH=charts
 mkdir -p "$TMP/boot-helm" "$TMP/boot-argo"
 r4_out=$(printf '%s\n%s\n' "$PASS" "$MODEL_KEY" | KUBECONFIG="$KC" bash scripts/customer/orbital-bootstrap.sh "${BOOT[@]}" \
-  --out-dir "$TMP/boot-helm" 2>&1) || { echo "FAIL R4: bootstrap failed"; redact <<<"${r4_out//$MODEL_KEY/<redacted>}"; exit 1; }
+  --with-samples --out-dir "$TMP/boot-helm" 2>&1) || { echo "FAIL R4: bootstrap failed"; redact <<<"${r4_out//$MODEL_KEY/<redacted>}"; exit 1; }
 eq "$(tail -n1 <<<"$r4_out")" ok R4-bootstrap-ok
 lacks "$r4_out" "$PASS" R4-output-has-no-token
 lacks "$r4_out" "$MODEL_KEY" R4-output-has-no-model-key
 lacks "$(cat "$TMP/boot-helm/orbital-values.yaml")" "$MODEL_KEY" R4-values-have-no-model-key
 lacks "$(h get values orbital -n orbital-boot -a -o yaml)" "$MODEL_KEY" R4-release-values-have-no-model-key
 eq "$(kc -n orbital-boot get secret orbital-model-key -o jsonpath='{.data.api-key}' | base64 -d)" "$MODEL_KEY" R4-model-key-secret
+eq "$(kc -n orbital-boot get secret orbital-read-auth -o jsonpath='{.data.username}' | base64 -d)" orbital R4-login-secret
+eq "$(kc -n orbital-boot get secret orbital-read-auth -o jsonpath='{.data.password}' | base64 -d | wc -c | tr -d ' ')" 32 R4-login-password-length
+eq "$(kc get namespace orbital-samples -o jsonpath='{.metadata.labels.orbital\.dev/sample}')" true R4-samples-applied
 kc -n orbital-boot wait --for=condition=Available deploy/orchestrator --timeout=240s >/dev/null
-echo "ok: R4 (bootstrap, Helm path: one command to an Available orchestrator)"
+echo "ok: R4 (bootstrap, Helm path: one command to an Available orchestrator, with read auth and the samples)"
 
 # R5: the Argo CD path. No Argo CD runs here: the namespace stands in for it, and the Application's valuesObject is
 # rendered offline (helm template cannot lookup, exactly like Argo CD's repo server) and applied.

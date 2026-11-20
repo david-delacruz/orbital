@@ -7,12 +7,12 @@ else. This page is delivered with `create-pull-secret.sh` as the install kit (AD
 ## Fast path
 
 `orbital-bootstrap.sh` (in the kit, next to `create-pull-secret.sh`) does steps 2 to 5 in one command for an Anthropic
-key: it asks for the token (step 1) and the key without echoing them, creates the namespace and both Secrets, installs
-the chart and waits for the pods. With `--argocd` it registers the chart in Argo CD and writes an Application instead
+key: it asks for the token (step 1) and the key without echoing them, creates the namespace, both Secrets and a
+control-room login, installs the chart and waits for the pods (`--with-samples` also adds harmless sample incidents). With `--argocd` it registers the chart in Argo CD and writes an Application instead
 ([`install-argocd.md`](install-argocd.md)). The steps below are the same install by hand.
 
 ```bash
-bash orbital-bootstrap.sh --context <your-kube-context> --github-user <your-github-user>
+bash orbital-bootstrap.sh --context <your-kube-context> --github-user <your-github-user> --with-samples
 ```
 
 ## Prerequisites

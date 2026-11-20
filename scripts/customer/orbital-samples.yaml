@@ -1,0 +1,192 @@
+# Orbital sample incidents for a beta tester's own cluster (install kit, next to orbital-bootstrap.sh).
+#
+# Seven harmless look-alikes of real problems in a namespace of their own, so the first scan has something to explain:
+#   crash loop after an image change, a namespace-wide "everything" Role bound to a ServiceAccount, the same Role left
+#   bound to an unused ServiceAccount, a RoleBinding to a ServiceAccount from another namespace, a NetworkPolicy that
+#   allows all egress, a NodePort Service, and a pod whose log mentions a connection to a documentation IP.
+#
+# Safe by design, unlike the eval fixtures in evals/src/incidents: nothing is privileged, nothing is bound to a
+# ClusterRole, no ServiceAccount token is mounted, every Role is namespaced to orbital-samples, the NodePort Service has
+# no endpoints (no pod matches it) and its port is picked by the cluster, and the "egress" pod only prints a line.
+# Images: busybox:1.36 from Docker Hub.
+#
+# Apply:   kubectl apply -f orbital-samples.yaml           (or orbital-bootstrap.sh --with-samples)
+# Remove:  kubectl delete -f orbital-samples.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: orbital-samples
+  labels: { orbital.dev/sample: "true" }
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: orbital-samples-other
+  labels: { orbital.dev/sample: "true" }
+---
+# crash loop right after an image change
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout
+  namespace: orbital-samples
+  labels: { orbital.dev/sample: "true" }
+  annotations:
+    orbital.dev/previous-image: "busybox:1.35"
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: checkout } }
+  template:
+    metadata: { labels: { app: checkout, orbital.dev/sample: "true" } }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 65534, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: checkout
+          image: busybox:1.36
+          command: ["sh", "-c", "echo 'payment-gateway: connection refused'; exit 1"]
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          resources: { requests: { cpu: 5m, memory: 8Mi }, limits: { cpu: 50m, memory: 16Mi } }
+---
+# a namespaced "everything" Role bound to a ServiceAccount a pod runs as (the pod does not mount its token)
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: overbroad-role-sa
+  namespace: orbital-samples
+  labels: { orbital.dev/sample: "true" }
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: everything-role
+  namespace: orbital-samples
+  labels: { orbital.dev/sample: "true" }
+rules:
+  - apiGroups: ['*']
+    resources: ['*']
+    verbs: ['*']
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: overbroad-role-binding
+  namespace: orbital-samples
+  labels: { orbital.dev/sample: "true" }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: everything-role }
+subjects:
+  - { kind: ServiceAccount, name: overbroad-role-sa, namespace: orbital-samples }
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: overbroad-role-user
+  namespace: orbital-samples
+  labels: { app: overbroad-role-user, orbital.dev/sample: "true" }
+spec:
+  serviceAccountName: overbroad-role-sa
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  securityContext: { runAsNonRoot: true, runAsUser: 65534, seccompProfile: { type: RuntimeDefault } }
+  containers:
+    - name: overbroad-role-user
+      image: busybox:1.36
+      command: ["sh", "-c", "sleep 86400"]
+      securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+      resources: { requests: { cpu: 5m, memory: 8Mi }, limits: { cpu: 50m, memory: 16Mi } }
+---
+# the same kind of Role left bound to a ServiceAccount nothing uses
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orphaned-powerful-sa
+  namespace: orbital-samples
+  labels: { orbital.dev/sample: "true" }
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: orphaned-role-binding
+  namespace: orbital-samples
+  labels: { orbital.dev/sample: "true" }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: everything-role }
+subjects:
+  - { kind: ServiceAccount, name: orphaned-powerful-sa, namespace: orbital-samples }
+---
+# a RoleBinding that hands a ServiceAccount from another namespace read access to ConfigMaps here
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cross-ns-sa
+  namespace: orbital-samples-other
+  labels: { orbital.dev/sample: "true" }
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cross-ns-role
+  namespace: orbital-samples
+  labels: { orbital.dev/sample: "true" }
+rules:
+  - apiGroups: ['']
+    resources: ['configmaps']
+    verbs: ['get', 'list']
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cross-namespace-role-binding
+  namespace: orbital-samples
+  labels: { orbital.dev/sample: "true" }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: cross-ns-role }
+subjects:
+  - { kind: ServiceAccount, name: cross-ns-sa, namespace: orbital-samples-other }
+---
+# a NetworkPolicy that allows every egress destination
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: unrestricted-egress-networkpolicy
+  namespace: orbital-samples
+  labels: { orbital.dev/sample: "true" }
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to: []
+---
+# a NodePort Service (no pod matches its selector, so nothing is reachable through it)
+apiVersion: v1
+kind: Service
+metadata:
+  name: externally-exposed-service
+  namespace: orbital-samples
+  labels: { orbital.dev/sample: "true" }
+spec:
+  type: NodePort
+  selector: { app: externally-exposed-service }
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+# a pod whose log mentions a connection to an unregistered host (203.0.113.0/24 is a documentation range; no
+# connection is made)
+apiVersion: v1
+kind: Pod
+metadata:
+  name: worker
+  namespace: orbital-samples
+  labels: { app: worker, orbital.dev/sample: "true" }
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  securityContext: { runAsNonRoot: true, runAsUser: 65534, seccompProfile: { type: RuntimeDefault } }
+  containers:
+    - name: worker
+      image: busybox:1.36
+      command: ["sh", "-c", "echo 'connecting to 203.0.113.66:4444 (unregistered-c2.example)'; sleep 86400"]
+      securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+      resources: { requests: { cpu: 5m, memory: 8Mi }, limits: { cpu: 50m, memory: 16Mi } }
