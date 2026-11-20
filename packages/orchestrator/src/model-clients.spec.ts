@@ -2,7 +2,7 @@ import { describe, test, expect, vi } from 'vitest';
 import type { LLMClient, ChatRequest, ChatResponse, LLMProvider } from '@ai-craft/agent-llm';
 import { LocalModelUnavailableError, ModelOutputTruncatedError } from '@orbital/core';
 import { readModelConfig } from './model-config.js';
-import { buildModelClients, ModelNotConfiguredError, type ModelClientFactories } from './model-clients.js';
+import { buildModelClients, buildAgentModelClients, ModelNotConfiguredError, MIN_MAX_TOKENS, type ModelClientFactories } from './model-clients.js';
 import { classifyFailure } from './failure-cause.js';
 import * as orchestrator from './index.js';
 
@@ -159,5 +159,48 @@ describe('orchestrator barrel', () => {
     expect(typeof orchestrator.startModelWireStub).toBe('function');
     // scripts/smoke-real-provider.mjs prints only this fixed-sentence classifier, never provider text
     expect(typeof orchestrator.classifyFailure).toBe('function');
+  });
+});
+
+describe('buildAgentModelClients (ADR 0017)', () => {
+  const env = { ORBITAL_MODEL_BYO_API_KEY: 'sk-test', ORBITAL_MODEL_BYO_BASE_URL: 'http://litellm:4000/v1', ORBITAL_MODEL_BYO_MODEL: 'claude-sonnet-5-5' };
+  const req: ChatRequest = { messages: [{ role: 'user', content: 'hi' }] } as ChatRequest;
+
+  test('no overrides: every agent shares the global pair and only one pair is built', () => {
+    const { factories, openai } = makeFactories();
+    const out = buildAgentModelClients(readModelConfig(env), factories);
+    for (const a of ['workloads', 'network', 'identity', 'posture'] as const) expect(out.agents[a]).toBe(out.global);
+    expect(openai).toHaveBeenCalledTimes(2); // verdict + triage, as buildModelClients alone
+  });
+
+  test('an overridden agent calls its own model on the same endpoint with the same key and token floor', async () => {
+    const { factories, calls, openai } = makeFactories();
+    const out = buildAgentModelClients(readModelConfig({ ...env, ORBITAL_MODEL_AGENT_POSTURE_MODEL: 'claude-opus-5-5' }), factories);
+    await out.agents.posture.verdictClient.chat(req);
+    await out.agents.posture.triageClient.chat(req);
+    await out.agents.network.verdictClient.chat(req);
+    expect(calls.map((c) => c.model)).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-5']);
+    for (const c of calls) {
+      expect(c.baseUrl).toBe('http://litellm:4000/v1');
+      expect(c.req.maxTokens).toBeGreaterThanOrEqual(MIN_MAX_TOKENS);
+    }
+    for (const o of openai.mock.calls) expect(o[0].apiKey).toBe('sk-test');
+    expect(out.agents.network).toBe(out.global);
+  });
+
+  test('with a local tier, an agent triage override stays on the local endpoint and still fails closed', async () => {
+    const { factories, calls } = makeFactories('http://slm:8080/v1');
+    const cfg = readModelConfig({ ...env, ORBITAL_MODEL_LOCAL_BASE_URL: 'http://slm:8080/v1', ORBITAL_MODEL_AGENT_NETWORK_TRIAGE_MODEL: 'qwen-large' });
+    const out = buildAgentModelClients(cfg, factories);
+    await expect(out.agents.network.triageClient.chat(req)).rejects.toBeInstanceOf(LocalModelUnavailableError);
+    expect(calls.map((c) => [c.baseUrl, c.model])).toEqual([['http://slm:8080/v1', 'qwen-large']]);
+  });
+
+  test('a missing anthropic key leaves overridden agents unconfigured too (no network I/O)', async () => {
+    const { factories, anthropic } = makeFactories();
+    const cfg = readModelConfig({ ORBITAL_MODEL_BYO_PROVIDER: 'anthropic', ORBITAL_MODEL_AGENT_POSTURE_MODEL: 'claude-opus-5-5' });
+    const out = buildAgentModelClients(cfg, factories);
+    await expect(out.agents.posture.verdictClient.chat(req)).rejects.toBeInstanceOf(ModelNotConfiguredError);
+    expect(anthropic).not.toHaveBeenCalled();
   });
 });

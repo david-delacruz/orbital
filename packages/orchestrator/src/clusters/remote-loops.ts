@@ -103,6 +103,8 @@ export interface AssembleRemoteDeps {
    *  scope, namespace, registry, orbit, budget and API probe are replaced for the remote cluster. */
   shared: Partial<RunConfig> & Pick<RunConfig, 'triageClient' | 'verdictClient' | 'store'>;
   createRotation: (statePath: string) => Scope['rotation'];
+  /** Per-agent model clients (ADR 0017); an orbit missing here keeps the shared clients. */
+  agentClients?: Partial<Record<RemoteOrbit, Pick<RunConfig, 'triageClient' | 'verdictClient'>>>;
   buildKubeConfig?: (cfg: RemoteClusterConfig) => KubeConfig;
   buildRegistries?: (kc: KubeConfig) => ReturnType<typeof buildOrbitRegistries>;
   createProbeCore?: (kc: KubeConfig) => { listNamespacedPod(args: { namespace: string; limit: number }): Promise<unknown> };
@@ -143,6 +145,7 @@ export function assembleRemoteCluster(cfg: RemoteClusterConfig, deps: AssembleRe
     ...plan,
     config: {
       ...deps.shared,
+      ...deps.agentClients?.[plan.orbit],
       namespace: fields.namespace,
       scope: fields.scope,
       maxUsdPerRun: fields.maxUsdPerRun,

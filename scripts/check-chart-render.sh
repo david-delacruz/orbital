@@ -31,6 +31,19 @@ must 'secretKeyRef: { name: "orbital-model-keys", key: "byo-api-key" }' "$out"
 must 'secretKeyRef: { name: "orbital-model-keys", key: "local-api-key" }' "$out"
 echo "ok: default-refs-unchanged"
 
+# 2b. per-agent models (ADR 0017): no override renders no agent env; an override renders only its own lines
+mustnot 'ORBITAL_MODEL_AGENT_' "$out"
+out=$(render --set models.agents.posture.model=claude-opus-5-5 --set models.agents.network.triageModel=gpt-mini)
+must '- { name: ORBITAL_MODEL_AGENT_POSTURE_MODEL, value: "claude-opus-5-5" }' "$out"
+must '- { name: ORBITAL_MODEL_AGENT_NETWORK_TRIAGE_MODEL, value: "gpt-mini" }' "$out"
+mustnot 'ORBITAL_MODEL_AGENT_POSTURE_TRIAGE_MODEL' "$out"
+mustnot 'ORBITAL_MODEL_AGENT_WORKLOADS_' "$out"
+# --reuse-values from a release that predates models.agents still renders
+out=$(render --set models.agents=null)
+mustnot 'ORBITAL_MODEL_AGENT_' "$out"
+if render --set models.agents.billing.model=x >/dev/null 2>&1; then echo "FAIL: expected schema error for unknown agent"; exit 1; fi
+echo "ok: per-agent-models"
+
 # 3. explicit-wins
 out=$(render --set-string models.byo.apiKey=real-byo-123)
 must "byo-api-key: \"$(printf %s real-byo-123 | base64)\"" "$out"

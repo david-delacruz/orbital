@@ -2,12 +2,25 @@
  *
  *  Env contract (rendered by charts/orbital/templates/deployment.yaml):
  *  ORBITAL_MODEL_BYO_{PROVIDER,MODEL,TRIAGE_MODEL,BASE_URL,API_KEY,PRICE_IN,PRICE_OUT},
- *  ORBITAL_MODEL_LOCAL_{BASE_URL,MODEL,API_KEY}, ORBITAL_MODEL_FALLBACK.
+ *  ORBITAL_MODEL_LOCAL_{BASE_URL,MODEL,API_KEY}, ORBITAL_MODEL_FALLBACK,
+ *  ORBITAL_MODEL_AGENT_<WORKLOADS|NETWORK|IDENTITY|POSTURE>_{MODEL,TRIAGE_MODEL} (per-agent overrides, ADR 0017).
  *  Empty strings mean "unset": the chart always renders some of these variables, possibly empty.
  *  The API key is never echoed by anything exported here (see describeModelConfig). */
 
 export const BYO_PROVIDERS = ['anthropic', 'openai', 'openai-compatible'] as const;
 export type ByoProvider = (typeof BYO_PROVIDERS)[number];
+
+/** The agents (orbits) whose models can be chosen one by one (ADR 0017). */
+export const MODEL_AGENTS = ['workloads', 'network', 'identity', 'posture'] as const;
+export type ModelAgent = (typeof MODEL_AGENTS)[number];
+
+/** A per-agent override. An unset field falls back to the global field of the same name. */
+export interface AgentModelOverride {
+  /** Verdict model on the BYO endpoint. */
+  model?: string;
+  /** Triage model: the local endpoint's model when a local tier exists, otherwise the BYO triage model. */
+  triageModel?: string;
+}
 
 export class ModelConfigError extends Error {
   override name = 'ModelConfigError';
@@ -26,6 +39,8 @@ export interface ModelConfig {
   local?: { baseUrl: string; model: string; apiKey: string };
   fallback: 'byo' | 'fail';
   triageTier: 'local' | 'byo';
+  /** Only agents with at least one override are present. */
+  agents: Partial<Record<ModelAgent, AgentModelOverride>>;
 }
 
 const ANTHROPIC_DEFAULT_MODEL = 'claude-sonnet-5-5';
@@ -94,7 +109,17 @@ export function readModelConfig(env: Env): ModelConfig {
       }
     : undefined;
 
+  const agents: ModelConfig['agents'] = {};
+  for (const agent of MODEL_AGENTS) {
+    const prefix = `ORBITAL_MODEL_AGENT_${agent.toUpperCase()}_`;
+    const agentModel = read(env, `${prefix}MODEL`);
+    const agentTriage = read(env, `${prefix}TRIAGE_MODEL`);
+    if (!agentModel && !agentTriage) continue;
+    agents[agent] = { ...(agentModel ? { model: agentModel } : {}), ...(agentTriage ? { triageModel: agentTriage } : {}) };
+  }
+
   return {
+    agents,
     byo: {
       provider, model, triageModel, apiKey, keyState,
       ...(byoBaseUrl ? { baseUrl: byoBaseUrl } : {}),
@@ -115,6 +140,33 @@ function hostOf(baseUrl: string | undefined): string {
   } catch {
     return 'invalid-url';
   }
+}
+
+/** The effective configuration of one agent: the global config with that agent's overrides applied.
+ *  An agent with no override gets `cfg` back unchanged (same object). The triage override lands on
+ *  the tier triage actually runs on: the local endpoint's model with a local tier, the BYO triage
+ *  model without one. The local tier's emergency fallback uses the agent's verdict model. */
+export function resolveAgentModelConfig(cfg: ModelConfig, agent: ModelAgent): ModelConfig {
+  const o = cfg.agents[agent];
+  if (!o) return cfg;
+  return {
+    ...cfg,
+    byo: {
+      ...cfg.byo,
+      model: o.model ?? cfg.byo.model,
+      triageModel: !cfg.local && o.triageModel ? o.triageModel : cfg.byo.triageModel,
+    },
+    local: cfg.local && o.triageModel ? { ...cfg.local, model: o.triageModel } : cfg.local,
+  };
+}
+
+/** One log line per agent that overrides a model; empty when none does. Never includes a key. */
+export function describeAgentModels(cfg: ModelConfig): string[] {
+  return MODEL_AGENTS.filter((a) => cfg.agents[a]).map((agent) => {
+    const r = resolveAgentModelConfig(cfg, agent);
+    const triage = r.local ? `local/${r.local.model}` : `${r.byo.provider}/${r.byo.triageModel}`;
+    return `models[${agent}]: verdict=${r.byo.provider}/${r.byo.model}; triage=${triage}`;
+  });
 }
 
 /** One log line naming what is configured. Never includes the key, only its state. */

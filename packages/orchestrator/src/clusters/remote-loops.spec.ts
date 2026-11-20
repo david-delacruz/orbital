@@ -103,7 +103,11 @@ describe('assembleRemoteCluster', () => {
   const kc = { fake: 'kubeconfig' } as unknown as KubeConfig;
   const registries = { workloads: { r: 'w' }, network: { r: 'n' }, identity: { r: 'i' }, posture: { r: 'p' } } as never;
 
-  function setup(cfg: RemoteClusterConfig, listPods: () => Promise<unknown> = async () => ({ items: [] })) {
+  function setup(
+    cfg: RemoteClusterConfig,
+    listPods: () => Promise<unknown> = async () => ({ items: [] }),
+    agentClients?: Parameters<typeof assembleRemoteCluster>[1]['agentClients'],
+  ) {
     const { store, entries } = memoryStore();
     const global = new DailyBudget({ maxUsd: 10 });
     const client = fakeLLMClient();
@@ -113,6 +117,7 @@ describe('assembleRemoteCluster', () => {
     const out = assembleRemoteCluster(cfg, {
       env: {}, store, dailyBudget: global, staggerMs: 1000,
       shared: { namespace: 'local-ns', triageClient: client, verdictClient: client, store, registry: {} as never, kubeProbe: async () => 'ok' },
+      ...(agentClients ? { agentClients } : {}),
       buildKubeConfig, buildRegistries, createProbeCore: () => ({ listNamespacedPod }),
       readExpiry: () => null, createRotation: () => ({ order: (_o: string, n: string[]) => n, markVisited: () => {} }),
     });
@@ -138,6 +143,17 @@ describe('assembleRemoteCluster', () => {
     }
     expect(out.entries[0]!.config.orbit).toBeUndefined(); // workloads uses the default dispatcher
     expect(out.entries.slice(1).map((e) => e.config.orbit!.kind)).toEqual(['network', 'identity', 'posture']);
+  });
+
+  test('per-agent model clients (ADR 0017) replace the shared pair only for the agents that have one', () => {
+    const networkTriage = fakeLLMClient();
+    const networkVerdict = fakeLLMClient();
+    const { out } = setup(cluster(), undefined, { network: { triageClient: networkTriage, verdictClient: networkVerdict } });
+    const [workloads, network, identity] = out.entries;
+    expect(network!.config.triageClient).toBe(networkTriage);
+    expect(network!.config.verdictClient).toBe(networkVerdict);
+    expect(workloads!.config.verdictClient).not.toBe(networkVerdict);
+    expect(identity!.config.triageClient).toBe(workloads!.config.triageClient);
   });
 
   test('a multi-namespace cluster gets a list scope on every entry and the clamped per-run cap', () => {
