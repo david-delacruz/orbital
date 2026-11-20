@@ -73,7 +73,7 @@ must '- { protocol: TCP, port: 4000 }' "$out"
 must '# Named model gateway open-router (ADR 0017), external endpoint' "$out"
 must '# Named model gateway ant (ADR 0017), external endpoint' "$out"
 mustnot '# Named model gateway mesh (ADR 0017), external endpoint' "$out"
-eqn "$(count 'except:' "$out")" 3 "gateway external rules carry the except list (byo external is off here)"
+eqn "$(count 'except:' "$out")" 2 "both gateway external rules carry the except list (byo external is off here)"
 echo "ok: named-gateways"
 out=$(render --set-string models.gateways.gw1.apiKey=gw-secret-1 --set models.gateways.gw1.provider=openai --set models.agents.identity.gateway=gw1 --set models.agents.identity.model=gpt-5)
 must "gw-gw1-api-key: \"$(printf %s gw-secret-1 | base64)\"" "$out"
