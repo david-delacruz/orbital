@@ -18,8 +18,8 @@ import { startScheduler, type SchedulerHandle } from './scheduler.js';
 import { optionalNumericEnv } from './load-config.js';
 import { touchHeartbeat, DEFAULT_HEARTBEAT_PATH } from './heartbeat.js';
 import { NETWORK_ORBIT, IDENTITY_ORBIT, POSTURE_ORBIT } from './orbit-registry.js';
-import { readModelConfig, describeModelConfig } from './model-config.js';
-import { buildModelClients } from './model-clients.js';
+import { readModelConfig, describeModelConfig, describeAgentModels } from './model-config.js';
+import { buildAgentModelClients } from './model-clients.js';
 import { registerModelPricing } from './model-pricing.js';
 import { createNamespaceLister } from './scope/namespace-lister.js';
 import { RotationStore } from './scope/rotation-store.js';
@@ -211,8 +211,9 @@ export function createInternalAuditListener(
 async function main(): Promise<void> {
   const modelConfig = readModelConfig(process.env);
   registerModelPricing(modelConfig.byo.pricing ? { model: modelConfig.byo.model, ...modelConfig.byo.pricing } : undefined);
-  const { triageClient, verdictClient, notes } = buildModelClients(modelConfig);
+  const { global: { triageClient, verdictClient }, agents: agentClients, notes } = buildAgentModelClients(modelConfig);
   console.log(`[orchestrator] ${describeModelConfig(modelConfig)}`);
+  for (const line of describeAgentModels(modelConfig)) console.log(`[orchestrator] ${line}`);
   for (const n of notes) console.warn(`[orchestrator] ${n}`);
   if (modelConfig.byo.keyState !== 'set' && modelConfig.byo.provider !== 'openai-compatible') {
     console.error(
@@ -291,19 +292,23 @@ async function main(): Promise<void> {
     slack: slackWebhookUrl ? { webhookUrl: slackWebhookUrl, uiBaseUrl: process.env.ORBITAL_UI_BASE_URL } : undefined,
     webhook: webhookUrl ? { url: webhookUrl } : undefined,
   };
-  const workloadsRunConfig: RunConfig = { ...sharedRunConfigFields, registry: buildWorkloadsRegistry() };
+  // Per-agent models (ADR 0017): each orbit runs on its own client pair; without overrides they are the global pair.
+  const workloadsRunConfig: RunConfig = { ...sharedRunConfigFields, ...agentClients.workloads, registry: buildWorkloadsRegistry() };
   const networkRunConfig: RunConfig = {
     ...sharedRunConfigFields,
+    ...agentClients.network,
     registry: buildNetworkRegistry(),
     orbit: { ...NETWORK_ORBIT, runInvestigation: runNetworkInvestigation },
   };
   const identityRunConfig: RunConfig = {
     ...sharedRunConfigFields,
+    ...agentClients.identity,
     registry: buildIdentityRegistry(),
     orbit: { ...IDENTITY_ORBIT, runInvestigation: runIdentityInvestigation },
   };
   const postureRunConfig: RunConfig = {
     ...sharedRunConfigFields,
+    ...agentClients.posture,
     registry: buildPostureRegistry(),
     orbit: { ...POSTURE_ORBIT, runInvestigation: runPostureInvestigation },
   };
@@ -315,7 +320,7 @@ async function main(): Promise<void> {
   const remoteEntries: RemoteLoopEntry[] = [];
   for (const cfg of remoteClusters) {
     const assembled = assembleRemoteCluster(cfg, {
-      env: process.env, store, dailyBudget, staggerMs, shared: sharedRunConfigFields,
+      env: process.env, store, dailyBudget, staggerMs, shared: sharedRunConfigFields, agentClients,
       createRotation: (statePath) => new RotationStore({ statePath }),
     });
     clusterGates.push(assembled.gate);

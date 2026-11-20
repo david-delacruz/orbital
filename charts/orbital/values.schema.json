@@ -226,6 +226,16 @@
         },
         "byo": {
           "$ref": "#/definitions/byoModel"
+        },
+        "agents": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "workloads": { "type": "object", "additionalProperties": false, "properties": { "model": { "type": "string" }, "triageModel": { "type": "string" } } },
+            "network": { "type": "object", "additionalProperties": false, "properties": { "model": { "type": "string" }, "triageModel": { "type": "string" } } },
+            "identity": { "type": "object", "additionalProperties": false, "properties": { "model": { "type": "string" }, "triageModel": { "type": "string" } } },
+            "posture": { "type": "object", "additionalProperties": false, "properties": { "model": { "type": "string" }, "triageModel": { "type": "string" } } }
+          }
         }
       }
     },

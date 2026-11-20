@@ -118,6 +118,16 @@ spec:
               valueFrom:
                 secretKeyRef: { name: {{ include "orbital.modelKeySecretName" (dict "root" $ "tier" "byo") | quote }}, key: {{ include "orbital.modelKeySecretKey" (dict "root" $ "tier" "byo") | quote }} }
             - { name: ORBITAL_MODEL_FALLBACK, value: "{{ .Values.models.byo.fallback }}" }
+            {{- range $agent := list "workloads" "network" "identity" "posture" }}
+            {{- with (index ($.Values.models.agents | default dict) $agent) }}
+            {{- if .model }}
+            - { name: ORBITAL_MODEL_AGENT_{{ upper $agent }}_MODEL, value: {{ .model | quote }} }
+            {{- end }}
+            {{- if .triageModel }}
+            - { name: ORBITAL_MODEL_AGENT_{{ upper $agent }}_TRIAGE_MODEL, value: {{ .triageModel | quote }} }
+            {{- end }}
+            {{- end }}
+            {{- end }}
             - { name: ORBITAL_SCHEDULE_INTERVAL_MS, value: "{{ .Values.orchestrator.scheduleIntervalMs }}" }
             - { name: ORBITAL_MAX_USD_PER_RUN, value: "{{ .Values.orchestrator.maxUsdPerRun }}" }
             - { name: ORBITAL_MAX_USD_PER_DAY, value: "{{ .Values.orchestrator.maxUsdPerDay }}" }

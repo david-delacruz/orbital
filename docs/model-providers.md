@@ -58,6 +58,40 @@ models:
       port: 4000
 ```
 
+## Per-agent models
+
+Each agent (orbit) can run on its own model. Leave a field empty to use the global setting.
+
+```yaml
+models:
+  byo:
+    baseUrl: http://litellm.orbital.svc.cluster.local:4000/v1
+    model: claude-sonnet-5-5          # default verdict model for every agent
+    triageModel: claude-haiku-5-5     # default triage model (no local tier)
+  agents:
+    posture:
+      model: claude-opus-5-5          # posture verdicts on Opus
+    network:
+      triageModel: gpt-5-mini         # any model name your LiteLLM config routes
+```
+
+Rules (ADR 0017):
+
+- Only the model name changes. Every agent uses the same `models.byo` endpoint, key and egress
+  rule, so the NetworkPolicy and Secrets are unchanged. Behind LiteLLM this is enough to mix
+  providers per agent: LiteLLM routes by model name.
+- `model` replaces the verdict model for that agent. `triageModel` replaces the model on the tier
+  triage actually runs on: `models.local.model` when `models.local.baseUrl` is set (triage never
+  moves off the local endpoint, and still fails closed), otherwise `models.byo.triageModel`.
+- The per-run cost cap is checked against the agent's own verdict model. Models Orbital has no
+  price for are estimated at agent-llm's fallback rate; `models.byo.pricing` prices only the
+  global `models.byo.model`.
+- The startup log prints one `models[<agent>]` line per agent that has an override, and the install
+  NOTES list them.
+- Valid agents are `workloads`, `network`, `identity` and `posture`; any other key fails the render.
+
+Different endpoints or keys per agent (named gateways) are a planned follow-up.
+
 ## Hybrid: local triage, SaaS verdict
 
 Set `models.local.*` as above and `models.byo.provider=anthropic` (no `baseUrl`). Triage stays in
