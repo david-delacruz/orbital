@@ -9,7 +9,10 @@
 #   2. the model API key (Anthropic by default; --provider openai --model <id> for OpenAI)
 # Then it:
 #   - creates the namespace, the image pull Secret (through create-pull-secret.sh, which first proves the token can
-#     read the Orbital image) and the model key Secret `orbital-model-key`
+#     read the Orbital image), the model key Secret `orbital-model-key` and the control-room login Secret
+#     `orbital-read-auth` (user `orbital`, a random password, kept on rerun; read auth also enables "Scan all")
+#   - --with-samples: applies orbital-samples.yaml (harmless sample incidents in namespace orbital-samples) before the
+#     install, so the first scan has something to explain
 #   - writes the values file (no secrets in it), and
 #   - helm mode: logs Helm in to the registry, runs `helm upgrade --install --wait`, logs Helm out again
 #   - --argocd: creates the Argo CD repository Secret for the OCI chart, detects the API server addresses (Argo CD
@@ -32,7 +35,7 @@ usage() {
   cat >&2 <<'EOF'
 usage: orbital-bootstrap.sh --context <ctx> --github-user <user> [--namespace orbital] [--provider anthropic|openai]
                             [--model <id>] [--argocd [--argocd-namespace argocd] [--apply]] [--out-dir .]
-                            [--version X.Y.Z] [--registry ghcr.io]
+                            [--version X.Y.Z] [--registry ghcr.io] [--with-samples]
   --context           kubectl context to install into (required, never defaulted)
   --github-user       the GitHub user the maintainer granted Read on the Orbital packages (required)
   --namespace         release namespace (default orbital)
@@ -44,6 +47,8 @@ usage: orbital-bootstrap.sh --context <ctx> --github-user <user> [--namespace or
   --out-dir           where to write orbital-values.yaml / orbital-application.yaml (default: current directory)
   --version           chart version (default the version this kit was released with)
   --registry          registry host for a mirror of the Orbital image and chart (default ghcr.io)
+  --with-samples      also apply orbital-samples.yaml (sample incidents in namespace orbital-samples; remove them with
+                      kubectl delete -f orbital-samples.yaml)
 Secrets: prompted without echo on a terminal, or two lines on stdin (GitHub token, then model key).
 EOF
   exit 2
@@ -52,7 +57,7 @@ die_usage() { echo "error: $1" >&2; usage; }
 die() { echo "error: $1" >&2; exit 1; }
 step() { printf '\n==> %s\n' "$1" >&2; }
 
-CONTEXT="" GH_USER="" NAMESPACE=orbital PROVIDER=anthropic MODEL="" ARGOCD=0 ARGO_NS=argocd APPLY=0 OUT_DIR=.
+CONTEXT="" GH_USER="" NAMESPACE=orbital PROVIDER=anthropic MODEL="" ARGOCD=0 ARGO_NS=argocd APPLY=0 OUT_DIR=. SAMPLES=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --context | --github-user | --namespace | --provider | --model | --argocd-namespace | --out-dir | --version | --registry)
@@ -72,6 +77,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --argocd) ARGOCD=1; shift ;;
     --apply) APPLY=1; shift ;;
+    --with-samples) SAMPLES=1; shift ;;
     -h | --help) usage ;;
     *) die_usage "unknown argument '$1'" ;;
   esac
@@ -97,6 +103,7 @@ esac
 [ "$APPLY" = 0 ] || [ "$ARGOCD" = 1 ] || die_usage "--apply only goes with --argocd"
 [ -d "$OUT_DIR" ] || die_usage "--out-dir $OUT_DIR is not a directory"
 [ -f "$HERE/create-pull-secret.sh" ] || die "create-pull-secret.sh must sit next to this script (install kit)"
+[ "$SAMPLES" = 0 ] || [ -f "$HERE/orbital-samples.yaml" ] || die "--with-samples needs orbital-samples.yaml next to this script (install kit)"
 
 for bin in kubectl curl; do command -v "$bin" >/dev/null 2>&1 || die "'$bin' not found on PATH"; done
 if [ "$ARGOCD" = 0 ]; then command -v helm >/dev/null 2>&1 || die "'helm' (3.8+) not found on PATH (or use --argocd)"; fi
@@ -137,6 +144,23 @@ printf '%s' "$MODEL_KEY" |
   "${K[@]}" -n "$NAMESPACE" create secret generic orbital-model-key --from-file=api-key=/dev/stdin --dry-run=client -o yaml |
   "${K[@]}" -n "$NAMESPACE" apply --server-side --field-manager=orbital-bootstrap --force-conflicts -f - >&2
 
+# The control-room login. Kept when it already exists, so a rerun never changes a password someone uses.
+if "${K[@]}" -n "$NAMESPACE" get secret orbital-read-auth >/dev/null 2>&1; then
+  step "Control-room login Secret orbital-read-auth exists; kept"
+else
+  step "Control-room login Secret orbital-read-auth (user orbital, random password)"
+  # 32 characters from the kernel's random source; the server needs at least 16.
+  { LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32 || true; } |
+    "${K[@]}" -n "$NAMESPACE" create secret generic orbital-read-auth --from-literal=username=orbital \
+      --from-file=password=/dev/stdin --dry-run=client -o yaml |
+    "${K[@]}" -n "$NAMESPACE" apply --server-side --field-manager=orbital-bootstrap -f - >&2
+fi
+
+if [ "$SAMPLES" = 1 ]; then
+  step "Sample incidents in namespace orbital-samples (remove: kubectl --context $CONTEXT delete -f orbital-samples.yaml)"
+  "${K[@]}" apply --server-side --field-manager=orbital-bootstrap -f "$HERE/orbital-samples.yaml" >&2
+fi
+
 # --- values --------------------------------------------------------------------------------------------------------
 # The API server addresses: helm install detects them itself; an Argo CD render cannot (ADR 0012), so they are written
 # into the values. ClusterIP plus every endpoint address of default/kubernetes, /32 (IPv6 /128).
@@ -157,6 +181,7 @@ values_body() {
   [ -z "$MODEL" ] || printf '%s    model: %s\n' "$p" "$MODEL"
   printf '%s    existingSecret: orbital-model-key\n' "$p"
   printf '%simagePullSecrets:\n%s  - name: ghcr-pull\n' "$p" "$p"
+  printf '%sserver:\n%s  readAuth:\n%s    enabled: true\n%s    basic:\n%s      existingSecret: orbital-read-auth\n' "$p" "$p" "$p" "$p" "$p"
   if [ "$REGISTRY/$IMAGE_PATH" != ghcr.io/volkz/orbital ]; then
     printf '%simage:\n%s  repository: %s\n' "$p" "$p" "$REGISTRY/$IMAGE_PATH"
   fi
@@ -217,6 +242,9 @@ cat >&2 <<EOF
 
 Open the control room:
   kubectl --context $CONTEXT -n $NAMESPACE port-forward svc/orbital-server 8080:80   # then http://localhost:8080
+Log in as orbital. The password:
+  kubectl --context $CONTEXT -n $NAMESPACE get secret orbital-read-auth -o jsonpath='{.data.password}' | base64 -d; echo
 The first scan starts when the pod starts; the status panel says what Orbital is doing until the first verdict.
+"Scan all" in the control room starts another one (the daily spend cap still applies).
 EOF
 echo ok

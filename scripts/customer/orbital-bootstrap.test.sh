@@ -42,6 +42,7 @@ case " $* " in
   *" get svc kubernetes "*) printf '10.96.0.1' ;;
   *" get endpointslice "*) printf '172.18.0.2 172.18.0.2 fd00::1' ;;
   *" get namespace "*) exit "${KUBECTL_NS_RC:-0}" ;;
+  *" get secret orbital-read-auth"*) exit "${KUBECTL_READAUTH_RC:-1}" ;;
   *" create "*) cat > "$f"; echo "kind: Secret # marker" ;;
   *" apply "*) cat > "$f"; echo applied ;;
 esac
@@ -112,7 +113,20 @@ grep -qx '    provider: anthropic' "$V" && grep -qx '    existingSecret: orbital
 ! grep -q 'apiServer' "$V" || fail "helm values pin the API server (helm install detects it)"
 ! grep -q 'repository:' "$V" || fail "helm values override the image for the default registry"
 cp "$V" "$T/helm-values.yaml"
-ok "values file: anthropic, existingSecret, pull secret, API server left to auto-detection"
+grep -qx '  readAuth:' "$V" && grep -qx '      existingSecret: orbital-read-auth' "$V" || fail "values file does not turn on read auth"
+ok "values file: anthropic, existingSecret, pull secret, read auth, API server left to auto-detection"
+
+# the login Secret: user orbital, a 32-character password made in-process, on kubectl's stdin only
+grep -qE -- '^--context ctx-a -n orbital create secret generic orbital-read-auth --from-literal=username=orbital --from-file=password=/dev/stdin --dry-run=client -o yaml$' "$T/kubectl.argv" \
+  || fail "read-auth Secret not created with the password from stdin"
+pw=""
+for f in "$T"/kubectl.stdin.*; do
+  if grep -Eqx '[A-Za-z0-9]{32}' "$f" 2>/dev/null && [ "$(wc -c < "$f" | tr -d ' ')" = 32 ]; then pw=$(cat "$f"); fi
+done
+[ -n "$pw" ] || fail "no 32-character password reached kubectl's stdin"
+for f in "$T/out" "$T/err" "$T"/*.argv "$T"/out.d/*; do ! grep -qF -- "$pw" "$f" || fail "the password appears in $(basename "$f")"; done
+! grep -qF -- 'orbital-samples' "$T/kubectl.argv" || fail "samples applied without --with-samples"
+ok "the login Secret gets a random 32-character password over stdin; it is printed nowhere"
 
 grep -qE -- "^registry login ghcr.io -u octo-tester --password-stdin$" "$T/helm.argv" || fail "helm registry login not via --password-stdin"
 [ "$(cat "$T/helm.stdin.login")" = "$FAKE_TOKEN" ] || fail "helm login stdin is not exactly the token"
@@ -120,6 +134,14 @@ grep -qE -- "^--kube-context ctx-a upgrade --install orbital oci://ghcr.io/volkz
   || fail "helm upgrade --install call is not as expected: $(cat "$T/helm.argv")"
 grep -qE -- '^registry logout ghcr.io$' "$T/helm.argv" || fail "helm registry logout not run"
 ok "helm logs in over stdin, installs the pinned OCI chart with --wait, and logs out"
+
+# 1b. rerun with an existing login Secret keeps it; --with-samples applies the samples before the install
+KUBECTL_READAUTH_RC=0 run_b "$(printf '%s\n%s\n' "$FAKE_TOKEN" "$FAKE_KEY")" --context ctx-a --github-user u --with-samples
+[ "$RC" = 0 ] || fail "rerun/samples: exit $RC ($ERR)"
+! grep -qF -- 'create secret generic orbital-read-auth' "$T/kubectl.argv" || fail "an existing login Secret was replaced"
+grep -qE -- "^--context ctx-a apply --server-side --field-manager=orbital-bootstrap -f $PWD/scripts/customer/orbital-samples.yaml$" "$T/kubectl.argv" \
+  || fail "--with-samples did not apply orbital-samples.yaml"
+ok "an existing login Secret is kept; --with-samples applies the sample incidents"
 
 # 2. options: openai + model, namespace, mirror registry
 run_b "$(printf '%s\n%s\n' "$FAKE_TOKEN" "$FAKE_KEY")" --context c --github-user u --namespace obs --provider openai --model gpt-5 --registry mirror.example:5000

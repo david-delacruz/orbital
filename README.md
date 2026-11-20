@@ -48,16 +48,23 @@ From source:
 
 You need a cluster whose CNI enforces NetworkPolicy, `kubectl` with a context for it, Helm 3.8+ (not needed for Argo
 CD), an Anthropic API key, and a GitHub user the maintainer has granted Read on the two Orbital packages, with a classic
-token that has only `read:packages`. The install kit is two scripts: `orbital-bootstrap.sh` and `create-pull-secret.sh`
-(`scripts/customer/`), kept in the same folder.
+token that has only `read:packages`. The install kit is `orbital-bootstrap.sh`, `create-pull-secret.sh` and
+`orbital-samples.yaml` (`scripts/customer/`), kept in the same folder.
 
 **With Helm.** One command creates the namespace, the image pull Secret and the model key Secret, then installs the
 chart and waits for the pods. It asks for the token and the key without echoing them:
 
 ```bash
-bash orbital-bootstrap.sh --context <kube-context> --github-user <github-user>
-kubectl -n orbital port-forward svc/orbital-server 8080:80   # then open http://localhost:8080
+bash orbital-bootstrap.sh --context <kube-context> --github-user <github-user> --with-samples
+kubectl -n orbital port-forward svc/orbital-server 8080:80   # then open http://localhost:8080 and log in as orbital
+kubectl -n orbital get secret orbital-read-auth -o jsonpath='{.data.password}' | base64 -d; echo   # the password
 ```
+
+`--with-samples` adds seven harmless sample incidents in a namespace of their own (`orbital-samples`: a crash loop, an
+over-broad Role, a cross-namespace binding, open egress and more; nothing privileged, nothing cluster-wide), so the
+first scan has something to explain. Remove them with `kubectl delete -f orbital-samples.yaml`. The control room is
+behind a login (user `orbital`, a random password the script stores in the Secret `orbital-read-auth`), which also
+turns on "Scan all".
 
 **With Argo CD.** The same command with `--argocd` also registers the OCI chart repository in Argo CD and writes
 `orbital-application.yaml` (no secrets in it) with the API server addresses filled in. Commit it to your GitOps
@@ -68,7 +75,8 @@ bash orbital-bootstrap.sh --context <kube-context> --github-user <github-user> -
 ```
 
 The first scan starts as soon as the pod is up, and the control room's status panel says what Orbital is doing until
-the first verdict. Cluster data (pod specs, events, RBAC objects, pod logs with best-effort secret redaction) is sent to
+the first verdict. On a cluster with many namespaces, the daily spend cap can leave some for later scans; "Scan all"
+continues with the ones not visited yet. Cluster data (pod specs, events, RBAC objects, pod logs with best-effort secret redaction) is sent to
 the model provider; to keep triage in the cluster, see [`docs/model-providers.md`](docs/model-providers.md). OpenAI
 works with `--provider openai --model <id>`.
 

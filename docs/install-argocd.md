@@ -23,8 +23,10 @@ bash orbital-bootstrap.sh --context <kube-context> --github-user <github-user> -
 
 It asks for the token and the key without echoing them (or reads them from stdin, one per line), then:
 
-- creates the namespace `orbital`, the image pull Secret `ghcr-pull` (after proving the token can read the image) and
-  the model key Secret `orbital-model-key`;
+- creates the namespace `orbital`, the image pull Secret `ghcr-pull` (after proving the token can read the image),
+  the model key Secret `orbital-model-key` and the control-room login Secret `orbital-read-auth` (user `orbital`, a
+  random password; kept when it exists);
+- with `--with-samples`, applies `orbital-samples.yaml` (harmless sample incidents in `orbital-samples`);
 - creates the Argo CD repository Secret `orbital-ghcr-charts` in `argocd`;
 - reads the API server addresses from `default/kubernetes` and writes `orbital-application.yaml`.
 
@@ -56,6 +58,11 @@ spec:
             existingSecret: orbital-model-key
         imagePullSecrets:
           - name: ghcr-pull
+        server:
+          readAuth:
+            enabled: true
+            basic:
+              existingSecret: orbital-read-auth
         network:
           apiServer:
             cidrs: ["10.96.0.1/32", "172.18.0.2/32"]   # from default/kubernetes; rerun the bootstrap if they change
