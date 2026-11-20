@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Orbital-Beta-Evaluation
 // Ported from shield@5186f7666df26fb4437b401290150366676e3019:packages/hitl/src/index.spec.ts
 /**
  * packages/hitl/src/index.spec.ts

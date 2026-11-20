@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Orbital-Beta-Evaluation
 // Ported from ai-craft@991d840ae5fc06bd9ab7295e74169176751d1713:packages/agent-loop/src/budget.ts
 import type { AuthMode, Usage } from '@ai-craft/agent-llm';
 import { lookupProfile } from '@ai-craft/agent-llm';
