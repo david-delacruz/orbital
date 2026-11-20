@@ -26,7 +26,7 @@
     "overrides": {
       "jsondiffpatch": ">=0.7.6",
       "esbuild": ">=0.28.1",
-      "multer": ">=2.3.0 <3.0.0",
+      "multer": ">=2.5.0 <3.0.0",
       "@ai-craft/agent-probe>@ai-craft/agent-llm": "0.1.1",
       "@ai-craft/agent-probe>@ai-craft/agent-observer": "0.1.0"
     }
