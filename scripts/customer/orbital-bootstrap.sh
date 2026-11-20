@@ -175,7 +175,11 @@ if [ "$ARGOCD" = 0 ]; then
 
   step "helm upgrade --install orbital $ORBITAL_VERSION (waits until the pods are ready)"
   LOGIN_TLS=()
-  [ "$PLAIN_HTTP" != 1 ] || LOGIN_TLS=(--insecure)
+  if [ "$PLAIN_HTTP" = 1 ]; then
+    # test-only plain-http registry: --insecure alone keeps https on Helm 3.18+; --plain-http exists only on newer Helm
+    LOGIN_TLS=(--insecure)
+    if helm registry login --help 2>/dev/null | grep -q -- '--plain-http'; then LOGIN_TLS+=(--plain-http); fi
+  fi
   printf '%s' "$TOKEN" | helm registry login "$REGISTRY" "${LOGIN_TLS[@]}" -u "$GH_USER" --password-stdin >&2 || die "helm registry login failed"
   trap 'helm registry logout "$REGISTRY" >/dev/null 2>&1 || true' EXIT
   helm --kube-context "$CONTEXT" upgrade --install orbital "oci://$CHART_REPO/orbital" --version "$ORBITAL_VERSION" "${HELM_TLS[@]}" \

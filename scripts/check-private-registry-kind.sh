@@ -8,7 +8,7 @@
 #   R2 helper-made pull secret -> scripts/customer/create-pull-secret.sh (token on stdin) makes the pod Available;
 #                                 a wrong token is `denied` (exit 1) and creates nothing
 #   R3 OCI chart               -> `helm install oci://...` fails without `helm registry login`, succeeds after
-#                                 `helm registry login --insecure --password-stdin`; the Helm registry config is a temp file
+#                                 `helm registry login --insecure [--plain-http] --password-stdin`; the Helm registry config is a temp file
 #   R4 bootstrap, Helm         -> scripts/customer/orbital-bootstrap.sh (both secrets on stdin) creates the namespace, the
 #                                 pull and model-key Secrets and installs the OCI chart: orchestrator Available, no secret
 #                                 in its output, the values file or the Helm release values
@@ -73,7 +73,10 @@ pull_unauthorized() {
   msgs=$(k get events --field-selector reason=Failed -o jsonpath='{range .items[*]}{.message}{"\n"}{end}')
   grep -Eqi '401|unauthorized|authorization failed|authentication required' <<<"$msgs" && ! grep -qi 'connection refused' <<<"$msgs"
 }
-helm_login() { printf %s "$PASS" | h registry login "$HOSTREG" --insecure -u "$USERNAME" --password-stdin >/dev/null; }
+# --insecure alone keeps https on Helm 3.18+ (it only skips TLS verification); --plain-http exists only on newer Helm.
+LOGIN_HTTP=(--insecure)
+if helm registry login --help 2>/dev/null | grep -q -- '--plain-http'; then LOGIN_HTTP+=(--plain-http); fi
+helm_login() { printf %s "$PASS" | h registry login "$HOSTREG" "${LOGIN_HTTP[@]}" -u "$USERNAME" --password-stdin >/dev/null; }
 
 diagnose() {
   echo "--- diagnostics (throwaway cluster only) ---"
@@ -115,8 +118,18 @@ docker create --name "$REG" -p 127.0.0.1::5000 \
   -e REGISTRY_AUTH=htpasswd -e REGISTRY_AUTH_HTPASSWD_REALM=orbital -e REGISTRY_AUTH_HTPASSWD_PATH=/htpasswd \
   "$REGISTRY_IMAGE" >/dev/null
 docker cp "$TMP/htpasswd" "$REG:/htpasswd"
+# Join the kind network before start: `docker network connect` on a running container drops its published host port on
+# Docker Desktop. kind creates the network if it is missing, but the cluster does not exist yet, so create it here.
+docker network inspect kind >/dev/null 2>&1 || docker network create kind >/dev/null
+docker network connect kind "$REG"
 docker start "$REG" >/dev/null
-PORT=$(docker port "$REG" 5000/tcp | head -n1 | sed 's/.*://')
+# Docker Desktop publishes the ephemeral host port a moment after start.
+PORT=""
+for _ in $(seq 1 15); do
+  PORT=$(docker port "$REG" 5000/tcp 2>/dev/null | head -n1 | sed 's/.*://' || true)
+  [ -n "$PORT" ] && break
+  sleep 1
+done
 case "$PORT" in "" | *[!0-9]*) echo "FAIL: could not read the registry port"; exit 1 ;; esac
 HOSTREG=127.0.0.1:$PORT
 anon=000
@@ -143,7 +156,6 @@ EOF
 } > "$CFG"
 kind create cluster --name "$NAME" --kubeconfig "$KC" --config "$CFG" --wait 60s
 kc wait --for=condition=Ready nodes --all --timeout=300s >/dev/null
-docker network connect kind "$REG"
 NODES=$(kind get nodes --name "$NAME")
 for node in $NODES; do
   docker exec "$node" mkdir -p "/etc/containerd/certs.d/$HOSTREG"
@@ -264,6 +276,8 @@ lacks "$(cat "$APP")" "$PASS" R5-application-has-no-token
 eq "$(kc -n argocd get secret orbital-ghcr-charts -o jsonpath='{.metadata.labels.argocd\.argoproj\.io/secret-type}')" repository R5-repo-secret-label
 eq "$(kc -n argocd get secret orbital-ghcr-charts -o jsonpath='{.data.enableOCI}' | base64 -d)" true R5-repo-secret-oci
 yq '.spec.source.helm.valuesObject' "$APP" > "$TMP/argo-values.yaml"
+# the bootstrap logged Helm out after R4 and the --argocd path never logs in; Argo CD reads with its repository Secret
+helm_login
 h template orbital "oci://$HOSTREG/charts/orbital" --version "$(yq '.spec.source.targetRevision' "$APP")" --plain-http \
   -n orbital-boot -f "$TMP/argo-values.yaml" > "$TMP/argo-render.yaml"
 kc -n orbital-boot apply -f "$TMP/argo-render.yaml" >/dev/null
