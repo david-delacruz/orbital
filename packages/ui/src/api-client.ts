@@ -1,4 +1,5 @@
 import type { ClusterHealth, Verdict } from '@orbital/core';
+import type { FeedbackEntry, FeedbackRating } from '@orbital/core/verdict';
 import { CLUSTER_HEALTH_STATES, ClusterIdSchema } from '@orbital/core/verdict';
 
 export async function fetchVerdicts(): Promise<Verdict[]> {
@@ -368,3 +369,43 @@ export async function respondToApplyApproval(
   if (!res.ok) return { error: body.error! };
   return body as { accepted: true };
 }
+
+export type { FeedbackEntry, FeedbackRating };
+
+/** The current rating of one verdict (packages/server GET /api/feedback, ADR 0019); undefined if none or unreachable. */
+export async function fetchFeedbackFor(verdictId: string): Promise<FeedbackEntry | undefined> {
+  try {
+    const res = await fetch('/api/feedback');
+    if (!res.ok) return undefined;
+    const body: unknown = await res.json();
+    if (!Array.isArray(body)) return undefined;
+    return (body as FeedbackEntry[]).find((e) => e && e.verdictId === verdictId);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Rate a verdict. Never throws; the message on failure is a fixed sentence for people. */
+export async function sendFeedback(
+  verdictId: string,
+  rating: FeedbackRating,
+  note?: string,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  try {
+    const res = await fetch('/api/feedback', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ verdictId, rating, ...(note && note.trim() ? { note: note.trim() } : {}) }),
+    });
+    if (res.ok) return { ok: true };
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, message: 'Feedback needs the control-room login (server.readAuth), which this install does not have.' };
+    }
+    return { ok: false, message: 'Could not save the feedback: the Orbital orchestrator is not reachable.' };
+  } catch {
+    return { ok: false, message: 'Could not save the feedback: the Orbital server is not reachable.' };
+  }
+}
+
+/** Where the browser downloads every rating as one JSON file to send to the Orbital team. */
+export const FEEDBACK_EXPORT_URL = '/api/feedback/export';

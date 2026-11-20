@@ -11,6 +11,7 @@ import { fetchVerdictById, fetchMeta, applyVerdict, respondToApplyApproval, type
 import { isRemoteVerdict } from '../cluster-filter.js';
 import { formatRelativeTime } from '../format-relative-time.js';
 import { VerifyBlock } from '../components/VerifyBlock.js';
+import { FeedbackBlock } from '../components/FeedbackBlock.js';
 import './verdict-detail.css';
 
 // Local, UI-only phase for the Apply/Approve/Reject flow. 'idle'/'confirming' are client-only
@@ -431,6 +432,8 @@ export function VerdictDetail({ id, onBack, clusters = [] }: { id: string; onBac
           </section>
 
           <VerifyBlock verdict={verdict} />
+
+          <FeedbackBlock verdictId={verdict.id} />
 
           {/* Evidence */}
           <section aria-label="evidence" className="verdict-detail__section">

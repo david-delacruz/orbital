@@ -9,3 +9,4 @@ export * from './verdict-narrative-schema.js';
 export * from './cluster.js';
 export * from './subject.js';
 export * from './repeat-guard.js';
+export * from './feedback.js';

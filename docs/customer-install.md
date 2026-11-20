@@ -119,3 +119,11 @@ Argo CD by hand: the controller reads the chart from `oci://ghcr.io/volkz/charts
 credential, the same user name and token (keep it out of Git, for example with Sealed Secrets). Offline renders cannot
 detect the API server, so also set `network.apiServer.cidrs` (ADR 0012). The `imagePullSecrets` value still points at the
 Secret from step 4, created in the release namespace by your own tooling.
+
+## 10. Send us feedback
+
+Every verdict in the control room ends with **Was this verdict right?** Pick Useful, Not useful or Wrong and add a
+note if you like. Ratings stay in your cluster (`/data/feedback.jsonl` on the orchestrator volume) and nothing is sent
+anywhere. To share them, use **Download all feedback** (or `curl -u orbital:<password>
+http://localhost:8080/api/feedback/export -o orbital-feedback.json` through the port-forward), read the file and send
+it to us. Saving a rating needs the control-room login, which the bootstrap turns on.

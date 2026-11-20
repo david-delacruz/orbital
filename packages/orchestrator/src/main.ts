@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
 import {
-  ClusterIdSchema, auditHmacKeyFromEnv, DailyBudget, InputGate, RepeatIndex, SubjectDeliveryGate, JsonlAuditStore, createRunObserver, effectiveMaxUsdPerRun, formatScope, isMultiNamespace,
+  ClusterIdSchema, FeedbackInputSchema, auditHmacKeyFromEnv, DailyBudget, InputGate, RepeatIndex, SubjectDeliveryGate, JsonlAuditStore, createRunObserver, effectiveMaxUsdPerRun, formatScope, isMultiNamespace,
   parseWatchScopeEnv, resolveNamespaces, type AuditAppender, type ClusterHealth, type LiveNamespace,
 } from '@orbital/core';
 import { createKubeClients } from '@orbital/orbit-workloads';
@@ -23,6 +23,7 @@ import { buildAgentModelClients } from './model-clients.js';
 import { registerModelPricing } from './model-pricing.js';
 import { createNamespaceLister } from './scope/namespace-lister.js';
 import { RotationStore } from './scope/rotation-store.js';
+import { FeedbackStore } from './feedback/feedback-store.js';
 import { createApiServerCheck, createKubeProbe } from './kube-probe.js';
 import { envNumber } from './env-number.js';
 import { buildIdentityRegistry, buildNetworkRegistry, buildPostureRegistry, buildWorkloadsRegistry } from './orbit-registries.js';
@@ -110,6 +111,38 @@ function sendInternalListenerJson(res: ServerResponse, status: number, body: unk
   res.end(JSON.stringify(body));
 }
 
+/** GET /internal/feedback -> { latest, all }; POST /internal/feedback {verdictId, rating, note?} -> the stored entry
+ *  (ADR 0019). Called by the server container over localhost (same pod); the server has already checked that the
+ *  verdict exists and that the caller is authenticated. The body is validated again here. */
+async function handleFeedbackRoute(store: Pick<FeedbackStore, 'append' | 'readAll' | 'latest'>, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (req.method === 'GET') {
+    sendInternalListenerJson(res, 200, { latest: store.latest(), all: store.readAll() });
+    return;
+  }
+  if (req.method !== 'POST') {
+    sendInternalListenerJson(res, 405, { error: 'method_not_allowed' });
+    return;
+  }
+  let input;
+  try {
+    const parsed = FeedbackInputSchema.safeParse(await readJsonBody(req));
+    if (!parsed.success) {
+      sendInternalListenerJson(res, 400, { error: 'invalid_feedback' });
+      return;
+    }
+    input = parsed.data;
+  } catch {
+    sendInternalListenerJson(res, 400, { error: 'bad_request' });
+    return;
+  }
+  try {
+    sendInternalListenerJson(res, 200, store.append(input));
+  } catch (err) {
+    console.error('[orchestrator] feedback append failed:', err instanceof Error ? err.message : err);
+    sendInternalListenerJson(res, 500, { error: 'feedback_not_saved' });
+  }
+}
+
 const SCAN_REFUSAL_STATUS = { busy: 409, cooldown: 429, 'daily-cap': 429, 'unknown-orbit': 400, 'unknown-cluster': 400 } as const;
 
 /** GET /internal/scan -> status; POST /internal/scan {orbits?: string[], cluster?: string} -> start a scan. Called by
@@ -171,7 +204,7 @@ async function handleScanRoute(
 export function createInternalAuditListener(
   store: AuditAppender,
   scan?: Pick<ScanService, 'status' | 'request'>,
-  opts: { acceptAuditEvents?: boolean; clusters?: () => ClusterHealth[] } = {},
+  opts: { acceptAuditEvents?: boolean; clusters?: () => ClusterHealth[]; feedback?: Pick<FeedbackStore, 'append' | 'readAll' | 'latest'> } = {},
 ): Server {
   return createServer(async (req: IncomingMessage, res: ServerResponse) => {
     // GET /internal/clusters: the health of every REMOTE cluster (the server adds the local one). Only exists
@@ -182,6 +215,10 @@ export function createInternalAuditListener(
         return;
       }
       sendInternalListenerJson(res, 200, opts.clusters());
+      return;
+    }
+    if (opts.feedback && req.url === '/internal/feedback') {
+      await handleFeedbackRoute(opts.feedback, req, res);
       return;
     }
     if (scan && req.url === '/internal/scan') {
@@ -236,6 +273,7 @@ async function main(): Promise<void> {
       { accepted: false as const, reason: 'busy' as const, message: 'Orbital is still starting up.' },
   }, {
     acceptAuditEvents: process.env.ORBITAL_REMEDIATION_ENABLED === 'true',
+    feedback: new FeedbackStore({ path: process.env.ORBITAL_FEEDBACK_PATH || '/data/feedback.jsonl' }),
     // Only a process that was given remote clusters exposes the route; a plain install answers 404 as before.
     ...(process.env.ORBITAL_CLUSTERS_PATH ? { clusters: () => clusterGates.map((g) => g.health()) } : {}),
   });
