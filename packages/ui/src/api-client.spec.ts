@@ -5,6 +5,8 @@ import {
   applyVerdict,
   respondToApproval,
   respondToApplyApproval,
+  sendFeedback,
+  fetchFeedbackFor,
 } from './api-client.js';
 
 describe('api-client', () => {
@@ -304,5 +306,50 @@ describe('cluster-aware calls (ADR 0013)', () => {
     expect(fetchMock.mock.calls[1]![0]).toBe('/api/scope');
     expect(JSON.parse((fetchMock.mock.calls[2]![1] as RequestInit).body as string)).toEqual({ orbits: ['network'], cluster: 'remote-b' });
     expect(JSON.parse((fetchMock.mock.calls[3]![1] as RequestInit).body as string)).toEqual({});
+  });
+  test('sendFeedback() POSTs the rating with a trimmed note', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await sendFeedback('VRD-1', 'useful', '  spot on  ');
+    expect(result).toEqual({ ok: true });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/api/feedback');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ verdictId: 'VRD-1', rating: 'useful', note: 'spot on' });
+  });
+
+  test('sendFeedback() leaves out an empty note', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+    vi.stubGlobal('fetch', fetchMock);
+    await sendFeedback('VRD-1', 'wrong', '   ');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ verdictId: 'VRD-1', rating: 'wrong' });
+  });
+
+  test('sendFeedback() explains a 401 as the missing login', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 401 }));
+    const result = await sendFeedback('VRD-1', 'not-useful');
+    expect(result.ok).toBe(false);
+    expect(result.ok === false && result.message).toMatch(/server\.readAuth/);
+  });
+
+  test('sendFeedback() never throws when the network fails', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+    const result = await sendFeedback('VRD-1', 'useful');
+    expect(result.ok).toBe(false);
+  });
+
+  test('fetchFeedbackFor() returns the entry for that verdict only', async () => {
+    const entries = [
+      { verdictId: 'VRD-2', rating: 'wrong', at: '2026-11-20T10:00:00.000Z' },
+      { verdictId: 'VRD-1', rating: 'useful', at: '2026-11-20T09:00:00.000Z' },
+    ];
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => entries }));
+    expect(await fetchFeedbackFor('VRD-1')).toEqual(entries[1]);
+    expect(await fetchFeedbackFor('VRD-9')).toBeUndefined();
+  });
+
+  test('fetchFeedbackFor() returns undefined on an error status', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 502 }));
+    expect(await fetchFeedbackFor('VRD-1')).toBeUndefined();
   });
 });

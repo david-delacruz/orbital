@@ -6,6 +6,7 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as runModule from './run.js';
 import * as schedulerModule from './scheduler.js';
+import { FeedbackStore } from './feedback/feedback-store.js';
 import {
   runInitialAndSchedule, stopSchedulers, startOrbits, exitIfAllOrbitsFailed, createInternalAuditListener,
   buildScopeRunFields, reportApiServerAtStartup, startLoops, exitIfAllLoopsFailed, stopLoops,
@@ -752,5 +753,50 @@ describe('createInternalAuditListener cluster routes (ADR 0013)', () => {
     const res = await fetch(`${base}/internal/scan`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cluster: 'nope' }) });
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ reason: 'unknown-cluster' });
+  });
+});
+
+describe('createInternalAuditListener: /internal/feedback (ADR 0019)', () => {
+  let servers: Server[] = [];
+  afterEach(async () => {
+    await Promise.all(servers.map((s) => new Promise<void>((resolve) => s.close(() => resolve()))));
+    servers = [];
+  });
+
+  async function start(feedback?: FeedbackStore): Promise<string> {
+    const server = createInternalAuditListener({ append: vi.fn() } as never, undefined, feedback ? { feedback } : {});
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    return `http://localhost:${(server.address() as AddressInfo).port}`;
+  }
+  const post = (url: string, body: unknown) =>
+    fetch(`${url}/internal/feedback`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+  test('stores a valid rating and lists it', async () => {
+    const store = new FeedbackStore({ now: () => new Date('2026-11-20T10:00:00.000Z') });
+    const url = await start(store);
+    const res = await post(url, { verdictId: 'VRD-1', rating: 'wrong', note: 'that pod is a batch job' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ verdictId: 'VRD-1', rating: 'wrong', note: 'that pod is a batch job', at: '2026-11-20T10:00:00.000Z' });
+    const list = (await (await fetch(`${url}/internal/feedback`)).json()) as { latest: unknown[]; all: unknown[] };
+    expect(list.latest).toHaveLength(1);
+    expect(list.all).toHaveLength(1);
+  });
+
+  test('refuses an invalid body with 400 and stores nothing', async () => {
+    const store = new FeedbackStore();
+    const url = await start(store);
+    for (const body of [{ verdictId: 'VRD-1', rating: 'meh' }, { verdictId: 'VRD-1', rating: 'useful', extra: true }, { rating: 'useful' }]) {
+      expect((await post(url, body)).status).toBe(400);
+    }
+    const bad = await fetch(`${url}/internal/feedback`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{not json' });
+    expect(bad.status).toBe(400);
+    expect(store.readAll()).toEqual([]);
+    expect((await fetch(`${url}/internal/feedback`, { method: 'DELETE' })).status).toBe(405);
+  });
+
+  test('without a feedback store the route does not exist', async () => {
+    const url = await start();
+    expect((await post(url, { verdictId: 'VRD-1', rating: 'useful' })).status).toBe(404);
   });
 });

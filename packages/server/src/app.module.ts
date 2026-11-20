@@ -15,6 +15,7 @@ import { MutationAuthGuard } from './auth/mutation-auth.guard.js';
 import { ReadAuthMiddleware } from './auth/read-auth.middleware.js';
 import { VerdictStoreService } from './verdict-store.service.js';
 import { ScanController, ORCHESTRATOR_CLIENT, createOrchestratorClient } from './scan/scan.controller.js';
+import { FeedbackController, FEEDBACK_CLIENT, createFeedbackClient } from './feedback/feedback.controller.js';
 import { ClusterController, CLUSTER_READER } from './cluster/cluster.controller.js';
 import { KubeClusterReader, createClusterApis, type ClusterReader } from './cluster/cluster-reader.js';
 import { ScopeResolver, watchScopeFromEnv } from './cluster/scope-resolver.js';
@@ -33,7 +34,7 @@ import { ClusterReaderRegistry, CLUSTER_REGISTRY } from './cluster/cluster-reade
       exclude: ['/api/{*splat}', '/events', '/health'],
     }),
   ],
-  controllers: [VerdictsController, ApplyController, ApprovalsController, EventsController, HealthController, MetaController, ClusterController, ClustersController, ScanController, StatusController],
+  controllers: [VerdictsController, ApplyController, ApprovalsController, EventsController, HealthController, MetaController, ClusterController, ClustersController, ScanController, StatusController, FeedbackController],
   providers: [
     { provide: ApiServerCheckService, useFactory: () => new ApiServerCheckService() },
     {
@@ -84,6 +85,7 @@ import { ClusterReaderRegistry, CLUSTER_REGISTRY } from './cluster/cluster-reade
       inject: [SERVER_CLUSTERS, CLUSTER_READER],
     },
     { provide: ORCHESTRATOR_CLIENT, useFactory: () => createOrchestratorClient() },
+    { provide: FEEDBACK_CLIENT, useFactory: () => createFeedbackClient() },
     { provide: APP_GUARD, useClass: MutationAuthGuard },
   ],
 })
