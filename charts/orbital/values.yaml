@@ -263,22 +263,39 @@ models:
         cidrs: ["0.0.0.0/0"]
         except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8]
         additionalCIDRs: []
+  # Named gateways (ADR 0017): extra endpoints + keys that an agent can use instead of models.byo
+  # (models.agents.<agent>.gateway). Same fields and rules as models.byo; names are lower-case
+  # [a-z][a-z0-9-]*, and "byo"/"local" are reserved. An agent on a gateway sends its verdict input
+  # there, and its triage input too when there is no local tier. Example:
+  #   gateways:
+  #     openrouter:
+  #       provider: openai-compatible    # | anthropic (no baseUrl) | openai
+  #       baseUrl: https://openrouter.ai/api/v1
+  #       existingSecret: openrouter-key # Secret in this namespace; key existingSecretKey (api-key)
+  #       networkPolicy:
+  #         external: { mode: on }       # or podSelector + namespaceSelector + port for in-cluster
+  # external takes mode/port/cidrs/additionalCIDRs; the except list is models.byo's.
+  gateways: {}
   # Per-agent model choice (ADR 0017, docs/model-providers.md#per-agent-models). Empty = the global
-  # setting above (models.byo.model / triageModel, or models.local.model with a local tier). Every
-  # agent uses the same endpoints and keys; only the model name changes, so behind LiteLLM any model
-  # name its config routes works here. triageModel picks the model on whichever tier triage runs on:
+  # setting above (models.byo.model / triageModel, or models.local.model with a local tier).
+  # gateway: a name from models.gateways (empty or "byo" = models.byo); with a gateway other than
+  # an anthropic one, model is required. Behind LiteLLM any model name its config routes works. triageModel picks the model on whichever tier triage runs on:
   # the local endpoint when models.local.baseUrl is set (triage never moves off it), otherwise byo.
   agents:
     workloads:
+      gateway: ""
       model: ""
       triageModel: ""
     network:
+      gateway: ""
       model: ""
       triageModel: ""
     identity:
+      gateway: ""
       model: ""
       triageModel: ""
     posture:
+      gateway: ""
       model: ""
       triageModel: ""
 

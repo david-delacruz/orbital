@@ -44,6 +44,60 @@ mustnot 'ORBITAL_MODEL_AGENT_' "$out"
 if render --set models.agents.billing.model=x >/dev/null 2>&1; then echo "FAIL: expected schema error for unknown agent"; exit 1; fi
 echo "ok: per-agent-models"
 
+# 2c. named gateways (ADR 0017)
+out=$(render)
+mustnot 'ORBITAL_MODEL_GATEWAYS' "$out"
+mustnot 'ORBITAL_MODEL_GW_' "$out"
+GW=(--set models.gateways.open-router.baseUrl=https://openrouter.example/api/v1
+    --set models.gateways.open-router.networkPolicy.external.mode=on
+    --set models.gateways.ant.provider=anthropic --set models.gateways.ant.existingSecret=ant-key
+    --set models.gateways.mesh.baseUrl=http://litellm.ai.svc:4000/v1
+    --set models.gateways.mesh.networkPolicy.podSelector.app=litellm
+    --set models.gateways.mesh.networkPolicy.namespaceSelector.team=ai
+    --set models.gateways.mesh.networkPolicy.port=4000
+    --set models.agents.network.gateway=open-router --set models.agents.network.model=gpt-5
+    --set models.agents.posture.gateway=ant)
+out=$(render "${GW[@]}")
+must '- { name: ORBITAL_MODEL_GATEWAYS, value: "ant,mesh,open-router" }' "$out"
+must '- { name: ORBITAL_MODEL_GW_OPEN_ROUTER_PROVIDER, value: "openai-compatible" }' "$out"
+must '- { name: ORBITAL_MODEL_GW_OPEN_ROUTER_BASE_URL, value: "https://openrouter.example/api/v1" }' "$out"
+must 'secretKeyRef: { name: "orbital-model-keys", key: "gw-open-router-api-key" }' "$out"
+must 'secretKeyRef: { name: "ant-key", key: "api-key" }' "$out"
+must "gw-open-router-api-key: \"$STUB_B64\"" "$out"
+mustnot 'gw-ant-api-key:' "$out"
+mustnot 'ORBITAL_MODEL_GW_ANT_BASE_URL' "$out"
+must '- { name: ORBITAL_MODEL_AGENT_NETWORK_GATEWAY, value: "open-router" }' "$out"
+must '- { name: ORBITAL_MODEL_AGENT_POSTURE_GATEWAY, value: "ant" }' "$out"
+must '# Named model gateway mesh (ADR 0017), in-cluster endpoint.' "$out"
+must '- { protocol: TCP, port: 4000 }' "$out"
+must '# Named model gateway open-router (ADR 0017), external endpoint' "$out"
+must '# Named model gateway ant (ADR 0017), external endpoint' "$out"
+mustnot '# Named model gateway mesh (ADR 0017), external endpoint' "$out"
+eqn "$(count 'except:' "$out")" 2 "both gateway external rules carry the except list (byo external is off here)"
+echo "ok: named-gateways"
+out=$(render --set-string models.gateways.gw1.apiKey=gw-secret-1 --set models.gateways.gw1.provider=openai --set models.agents.identity.gateway=gw1 --set models.agents.identity.model=gpt-5)
+must "gw-gw1-api-key: \"$(printf %s gw-secret-1 | base64)\"" "$out"
+mustnot 'gw-secret-1' "$out"
+echo "ok: named-gateway-chart-key"
+# both models.byo and models.local on existingSecret: the Secret still exists for a chart-managed gateway key
+out=$(render --set models.byo.existingSecret=b --set models.local.existingSecret=l --set models.gateways.gw1.provider=openai)
+must 'name: orbital-model-keys' "$out"
+mustnot 'byo-api-key:' "$out"
+echo "ok: named-gateway-secret-only"
+fails() { local msg=$1; shift; local err; if err=$(render "$@" 2>&1); then echo "FAIL: expected render error: $msg"; exit 1; fi; grep -qF -- "$msg" <<<"$err" || { echo "FAIL: wrong error for $msg: $err"; exit 1; }; }
+fails 'baseUrl is required for provider openai-compatible' --set models.gateways.gw1.networkPolicy.external.mode=on
+fails 'takes no baseUrl' --set models.gateways.gw1.provider=anthropic --set models.gateways.gw1.baseUrl=http://x
+fails 'needs an egress path' --set models.gateways.gw1.baseUrl=http://x
+fails 'namespaceSelector is not' --set models.gateways.gw1.baseUrl=http://x --set models.gateways.gw1.networkPolicy.podSelector.app=x
+fails 'is not defined in models.gateways' --set models.agents.network.gateway=missing
+fails 'model is required when the agent uses gateway' --set models.gateways.gw1.provider=openai --set models.agents.network.gateway=gw1
+fails 'set either apiKey or existingSecret' --set models.gateways.gw1.provider=openai --set models.gateways.gw1.apiKey=a --set models.gateways.gw1.existingSecret=b
+if render --set models.gateways.byo.provider=openai >/dev/null 2>&1; then echo "FAIL: reserved gateway name accepted"; exit 1; fi
+if render --set models.gateways.Bad.provider=openai >/dev/null 2>&1; then echo "FAIL: bad gateway name accepted"; exit 1; fi
+out=$(render --set models.agents.network.gateway=byo)
+mustnot 'ORBITAL_MODEL_GW_' "$out"
+echo "ok: named-gateway-guards"
+
 # 3. explicit-wins
 out=$(render --set-string models.byo.apiKey=real-byo-123)
 must "byo-api-key: \"$(printf %s real-byo-123 | base64)\"" "$out"

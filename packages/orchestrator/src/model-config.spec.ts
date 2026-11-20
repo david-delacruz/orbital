@@ -1,6 +1,6 @@
 import { describe, test, expect } from 'vitest';
 import { randomBytes } from 'node:crypto';
-import { readModelConfig, describeModelConfig, describeAgentModels, resolveAgentModelConfig, ModelConfigError } from './model-config.js';
+import { readModelConfig, describeModelConfig, describeAgentModels, gatewayNotes, resolveAgentModelConfig, ModelConfigError } from './model-config.js';
 
 const base = { ORBITAL_MODEL_BYO_API_KEY: 'sk-test' };
 
@@ -116,5 +116,102 @@ describe('per-agent model overrides (ADR 0017)', () => {
     const cfg = readModelConfig({ ...litellm, ORBITAL_MODEL_BYO_API_KEY: key, ORBITAL_MODEL_AGENT_WORKLOADS_MODEL: 'm' });
     expect(describeAgentModels(cfg).join('\n')).not.toContain(key);
     expect(describeAgentModels(cfg)).toEqual(['models[workloads]: verdict=openai-compatible/m; triage=openai-compatible/claude-sonnet-5-5']);
+  });
+});
+
+describe('named gateways (ADR 0017)', () => {
+  const litellm = { ...base, ORBITAL_MODEL_BYO_BASE_URL: 'http://litellm:4000/v1', ORBITAL_MODEL_BYO_MODEL: 'claude-sonnet-5-5' };
+  const gw = {
+    ...litellm,
+    ORBITAL_MODEL_GATEWAYS: 'open-router, anthropic-direct',
+    ORBITAL_MODEL_GW_OPEN_ROUTER_BASE_URL: 'https://openrouter.example/api/v1',
+    ORBITAL_MODEL_GW_OPEN_ROUTER_API_KEY: 'sk-or',
+    ORBITAL_MODEL_GW_ANTHROPIC_DIRECT_PROVIDER: 'anthropic',
+    ORBITAL_MODEL_GW_ANTHROPIC_DIRECT_API_KEY: 'sk-ant',
+  };
+
+  test('no gateway env: gateways is empty (back-compat)', () => {
+    expect(readModelConfig(litellm).gateways).toEqual({});
+    expect(readModelConfig({ ...litellm, ORBITAL_MODEL_GATEWAYS: ' ' }).gateways).toEqual({});
+  });
+
+  test('parses each gateway: provider default openai-compatible, base URL, key state', () => {
+    const cfg = readModelConfig(gw);
+    expect(cfg.gateways).toEqual({
+      'open-router': { provider: 'openai-compatible', baseUrl: 'https://openrouter.example/api/v1', apiKey: 'sk-or', keyState: 'set' },
+      'anthropic-direct': { provider: 'anthropic', apiKey: 'sk-ant', keyState: 'set' },
+    });
+    expect(readModelConfig({ ...gw, ORBITAL_MODEL_GW_OPEN_ROUTER_API_KEY: 'stub' }).gateways['open-router']!.keyState).toBe('placeholder');
+  });
+
+  test.each([
+    [{ ORBITAL_MODEL_GATEWAYS: 'Bad_Name' }, /must match/],
+    [{ ORBITAL_MODEL_GATEWAYS: 'byo' }, /reserved/],
+    [{ ORBITAL_MODEL_GATEWAYS: 'local' }, /reserved/],
+    [{ ORBITAL_MODEL_GATEWAYS: 'a,a', ORBITAL_MODEL_GW_A_BASE_URL: 'http://a/v1' }, /listed twice/],
+    [{ ORBITAL_MODEL_GATEWAYS: 'a' }, /models\.gateways\.a\.baseUrl is required/],
+    [{ ORBITAL_MODEL_GATEWAYS: 'a', ORBITAL_MODEL_GW_A_PROVIDER: 'bedrock' }, /provider must be one of/],
+    [{ ORBITAL_MODEL_GATEWAYS: 'a', ORBITAL_MODEL_GW_A_PROVIDER: 'anthropic', ORBITAL_MODEL_GW_A_BASE_URL: 'http://gw' }, /takes no baseUrl/],
+  ])('rejects invalid gateway config %#', (extra, msg) => {
+    expect(() => readModelConfig({ ...litellm, ...extra })).toThrow(msg);
+  });
+
+  test('a named anthropic gateway cannot coexist with an anthropic byo behind ANTHROPIC_BASE_URL', () => {
+    expect(() => readModelConfig({
+      ...base, ORBITAL_MODEL_BYO_PROVIDER: 'anthropic', ORBITAL_MODEL_BYO_BASE_URL: 'http://gw',
+      ORBITAL_MODEL_GATEWAYS: 'a', ORBITAL_MODEL_GW_A_PROVIDER: 'anthropic',
+    })).toThrow(/cannot be combined/);
+  });
+
+  test('an agent gateway must exist; "byo" means models.byo; non-anthropic gateways need an explicit model', () => {
+    expect(() => readModelConfig({ ...gw, ORBITAL_MODEL_AGENT_POSTURE_GATEWAY: 'nope' })).toThrow(/models\.agents\.posture\.gateway "nope" is not defined/);
+    expect(() => readModelConfig({ ...gw, ORBITAL_MODEL_AGENT_POSTURE_GATEWAY: 'open-router' })).toThrow(/models\.agents\.posture\.model is required/);
+    expect(readModelConfig({ ...gw, ORBITAL_MODEL_AGENT_POSTURE_GATEWAY: 'byo' }).agents).toEqual({});
+  });
+
+  test('an agent on a gateway takes its endpoint, provider and key; nothing of models.byo leaks', () => {
+    const cfg = readModelConfig({ ...gw, ORBITAL_MODEL_BYO_PRICE_IN: '1', ORBITAL_MODEL_BYO_PRICE_OUT: '2',
+      ORBITAL_MODEL_AGENT_NETWORK_GATEWAY: 'open-router', ORBITAL_MODEL_AGENT_NETWORK_MODEL: 'gpt-5' });
+    const network = resolveAgentModelConfig(cfg, 'network');
+    expect(network.byo).toEqual({
+      provider: 'openai-compatible', baseUrl: 'https://openrouter.example/api/v1', apiKey: 'sk-or', keyState: 'set',
+      model: 'gpt-5', triageModel: 'gpt-5',
+    });
+    expect(resolveAgentModelConfig(cfg, 'workloads')).toBe(cfg);
+  });
+
+  test('anthropic gateway defaults to sonnet 5.5 verdict and haiku 5.5 triage', () => {
+    const cfg = readModelConfig({ ...gw, ORBITAL_MODEL_AGENT_IDENTITY_GATEWAY: 'anthropic-direct' });
+    expect(resolveAgentModelConfig(cfg, 'identity').byo).toMatchObject({
+      provider: 'anthropic', model: 'claude-sonnet-5-5', triageModel: 'claude-haiku-5-5', apiKey: 'sk-ant',
+    });
+    expect(resolveAgentModelConfig(cfg, 'identity').byo.baseUrl).toBeUndefined();
+  });
+
+  test('with a local tier, triage stays local; the gateway only serves the verdict (and the opt-in fallback)', () => {
+    const cfg = readModelConfig({ ...gw, ORBITAL_MODEL_LOCAL_BASE_URL: 'http://slm:8080/v1',
+      ORBITAL_MODEL_AGENT_NETWORK_GATEWAY: 'anthropic-direct' });
+    const network = resolveAgentModelConfig(cfg, 'network');
+    expect(network.local).toEqual(cfg.local);
+    expect(network.triageTier).toBe('local');
+    expect(network.byo.provider).toBe('anthropic');
+  });
+
+  test('logs name the gateway and host, flag the data boundary, never print keys', () => {
+    const cfg = readModelConfig({ ...gw, ORBITAL_MODEL_AGENT_NETWORK_GATEWAY: 'open-router', ORBITAL_MODEL_AGENT_NETWORK_MODEL: 'gpt-5' });
+    const lines = describeAgentModels(cfg);
+    expect(lines).toEqual([
+      'models[network]: verdict=openai-compatible/gpt-5 gateway=open-router endpoint=openrouter.example key=set; ' +
+      'triage=openai-compatible/gpt-5 (no local model: cluster data is sent to this gateway)',
+    ]);
+    expect(lines.join('')).not.toContain('sk-or');
+  });
+
+  test('gatewayNotes: unused gateways and keyless SaaS gateways in use', () => {
+    const cfg = readModelConfig({ ...gw, ORBITAL_MODEL_GW_ANTHROPIC_DIRECT_API_KEY: '', ORBITAL_MODEL_AGENT_POSTURE_GATEWAY: 'anthropic-direct' });
+    expect(gatewayNotes(cfg)).toEqual([
+      'models.gateways.open-router is defined but no agent uses it (set models.agents.<agent>.gateway)',
+      'models.gateways.anthropic-direct has no API key (set models.gateways.anthropic-direct.existingSecret); agents on it record "no model API key is configured"',
+    ]);
   });
 });

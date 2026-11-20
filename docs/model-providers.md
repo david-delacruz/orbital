@@ -77,8 +77,8 @@ models:
 
 Rules (ADR 0017):
 
-- Only the model name changes. Every agent uses the same `models.byo` endpoint, key and egress
-  rule, so the NetworkPolicy and Secrets are unchanged. Behind LiteLLM this is enough to mix
+- Without a `gateway`, only the model name changes: the agent uses the same `models.byo` endpoint,
+  key and egress rule (see [Named gateways](#named-gateways) for another endpoint). Behind LiteLLM this is enough to mix
   providers per agent: LiteLLM routes by model name.
 - `model` replaces the verdict model for that agent. `triageModel` replaces the model on the tier
   triage actually runs on: `models.local.model` when `models.local.baseUrl` is set (triage never
@@ -90,7 +90,56 @@ Rules (ADR 0017):
   NOTES list them.
 - Valid agents are `workloads`, `network`, `identity` and `posture`; any other key fails the render.
 
-Different endpoints or keys per agent (named gateways) are a planned follow-up.
+## Named gateways
+
+To give an agent its own endpoint and key, define a gateway and point the agent at it:
+
+```yaml
+models:
+  gateways:
+    openrouter:                         # lower-case [a-z][a-z0-9-]*; "byo" and "local" are reserved
+      provider: openai-compatible       # | anthropic | openai
+      baseUrl: https://openrouter.ai/api/v1
+      existingSecret: openrouter-key    # key "api-key" (existingSecretKey)
+      networkPolicy:
+        external: { mode: on }          # SaaS URL behind an openai-compatible provider: say so
+    anthropic-direct:
+      provider: anthropic               # public API, external egress on automatically
+      existingSecret: anthropic-key
+    team-litellm:
+      baseUrl: http://litellm.ai.svc.cluster.local:4000/v1
+      existingSecret: team-litellm-key
+      networkPolicy:
+        podSelector: { app: litellm }
+        namespaceSelector: { kubernetes.io/metadata.name: ai }
+        port: 4000
+  agents:
+    network:  { gateway: openrouter, model: openai/gpt-5 }
+    posture:  { gateway: anthropic-direct, model: claude-opus-5-5 }
+    identity: { gateway: team-litellm, model: claude-sonnet-5-5, triageModel: claude-haiku-5-5 }
+```
+
+Rules:
+
+- A gateway has the same fields as `models.byo` (`provider`, `baseUrl`, `apiKey`/`existingSecret`,
+  `networkPolicy`) and the same guards: `openai-compatible` needs a `baseUrl`, every gateway needs an
+  egress path (`podSelector` + `namespaceSelector`, or `external`), and `apiKey` with
+  `existingSecret` fails. `external.mode: auto` is on for `anthropic`/`openai` without a `baseUrl`.
+  The external rule reuses the `models.byo.networkPolicy.external.except` list.
+- An agent on a gateway runs its verdict there, and its triage too when there is no local tier.
+  With a local tier, triage stays on `models.local` and fails closed as before.
+- `model` is required for an agent on an `openai-compatible` or `openai` gateway. An `anthropic`
+  gateway defaults to `claude-sonnet-5-5` / `claude-haiku-5-5`. Nothing else of `models.byo`
+  carries over to an agent on a gateway.
+- Keys: prefer `existingSecret`. A chart-managed key is stored as `gw-<name>-api-key` in the
+  `<release>-model-keys` Secret, with the same upgrade behaviour as the other keys (`stub` until set).
+- `provider: anthropic` gateways take no `baseUrl`, and cannot be combined with
+  `models.byo.provider=anthropic` plus `models.byo.baseUrl`: the Anthropic client reads one
+  process-wide base URL. For a gateway in front of Anthropic use `openai-compatible`.
+- The startup log prints the gateway, host and key state per agent, and warns about gateways no
+  agent uses and SaaS gateways without a key. The install NOTES list the gateways.
+- Every gateway's egress is opened on the orchestrator pod, so all agents can reach every gateway
+  at the network level (NetworkPolicy cannot select per process).
 
 ## Hybrid: local triage, SaaS verdict
 

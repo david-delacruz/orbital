@@ -118,6 +118,20 @@ spec:
               valueFrom:
                 secretKeyRef: { name: {{ include "orbital.modelKeySecretName" (dict "root" $ "tier" "byo") | quote }}, key: {{ include "orbital.modelKeySecretKey" (dict "root" $ "tier" "byo") | quote }} }
             - { name: ORBITAL_MODEL_FALLBACK, value: "{{ .Values.models.byo.fallback }}" }
+            {{- with (.Values.models.gateways | default dict) }}
+            - { name: ORBITAL_MODEL_GATEWAYS, value: {{ keys . | sortAlpha | join "," | quote }} }
+            {{- end }}
+            {{- range $name, $gw := (.Values.models.gateways | default dict) }}
+            {{- $gw = $gw | default dict }}
+            {{- $env := include "orbital.gatewayEnvName" $name }}
+            - { name: ORBITAL_MODEL_GW_{{ $env }}_PROVIDER, value: {{ $gw.provider | default "openai-compatible" | quote }} }
+            {{- if $gw.baseUrl }}
+            - { name: ORBITAL_MODEL_GW_{{ $env }}_BASE_URL, value: {{ $gw.baseUrl | quote }} }
+            {{- end }}
+            - name: ORBITAL_MODEL_GW_{{ $env }}_API_KEY
+              valueFrom:
+                secretKeyRef: { name: {{ $gw.existingSecret | default (printf "%s-model-keys" $.Release.Name) | quote }}, key: {{ ternary ($gw.existingSecretKey | default "api-key") (printf "gw-%s-api-key" $name) (not (empty $gw.existingSecret)) | quote }} }
+            {{- end }}
             {{- range $agent := list "workloads" "network" "identity" "posture" }}
             {{- with (index ($.Values.models.agents | default dict) $agent) }}
             {{- if .model }}
@@ -125,6 +139,9 @@ spec:
             {{- end }}
             {{- if .triageModel }}
             - { name: ORBITAL_MODEL_AGENT_{{ upper $agent }}_TRIAGE_MODEL, value: {{ .triageModel | quote }} }
+            {{- end }}
+            {{- if .gateway }}
+            - { name: ORBITAL_MODEL_AGENT_{{ upper $agent }}_GATEWAY, value: {{ .gateway | quote }} }
             {{- end }}
             {{- end }}
             {{- end }}

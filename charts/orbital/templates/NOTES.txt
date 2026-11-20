@@ -45,10 +45,13 @@ Model: {{ $provider }} / {{ $model }} (triage: {{ if .Values.models.local.baseUr
 {{- end }}
 {{- range $agent := list "workloads" "network" "identity" "posture" }}
 {{- with (index ($.Values.models.agents | default dict) $agent) }}
-{{- if or .model .triageModel }}
-  agent {{ printf "%-9s" $agent }} model override        = verdict {{ .model | default "(default)" }}, triage {{ .triageModel | default "(default)" }}
+{{- if or .model .triageModel .gateway }}
+  agent {{ printf "%-9s" $agent }} model override        = {{ if and .gateway (ne .gateway "byo") }}gateway {{ .gateway }}, {{ end }}verdict {{ .model | default "(default)" }}, triage {{ .triageModel | default "(default)" }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- range $name, $gw := (.Values.models.gateways | default dict) }}
+  models.gateways.{{ $name }}  = {{ ($gw | default dict).provider | default "openai-compatible" }} {{ ($gw | default dict).baseUrl | default "(public API)" }}
 {{- end }}
 {{- $api := include "orbital.apiServer" . | fromJson }}
   API server egress                          = {{ $api.cidrs | join "," }} ({{ if eq $api.source "auto" }}auto-detected{{ else if eq $api.source "legacy" }}explicit, deprecated network.kubernetesServiceCIDR{{ else }}explicit{{ end }})

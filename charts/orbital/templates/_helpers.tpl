@@ -619,3 +619,98 @@ ingress.tlsTerminatedUpstream=true).
 {{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Named model gateways (ADR 0017). models.gateways.<name> is an endpoint + key an agent can run on
+instead of models.byo (models.agents.<agent>.gateway). Names are lower-case [a-z][a-z0-9-]*, so the
+env form (upper-case, '-' as '_') never collides. dig/default keep values files without the block
+(and --reuse-values from older releases) rendering exactly as before.
+*/}}
+{{- define "orbital.gatewayEnvName" -}}
+{{ . | upper | replace "-" "_" }}
+{{- end -}}
+
+{{/* "true" or "" for (dict "gw" $gw): same auto rule as models.byo (on for anthropic/openai without a baseUrl). */}}
+{{- define "orbital.gatewayExternalEgress" -}}
+{{- $mode := dig "networkPolicy" "external" "mode" "auto" .gw | default "auto" -}}
+{{- if eq $mode "on" -}}true
+{{- else if eq $mode "auto" -}}
+{{- $provider := .gw.provider | default "openai-compatible" -}}
+{{- if and (or (eq $provider "anthropic") (eq $provider "openai")) (not .gw.baseUrl) -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Base64 key for a chart-managed gateway key; same rules as orbital.modelKeyB64. (dict "root" $ "name" $name "gw" $gw) */}}
+{{- define "orbital.gatewayKeyB64" -}}
+{{- $key := printf "gw-%s-api-key" .name -}}
+{{- if .gw.apiKey -}}
+{{- .gw.apiKey | b64enc -}}
+{{- else -}}
+{{- $live := lookup "v1" "Secret" .root.Release.Namespace (printf "%s-model-keys" .root.Release.Name) -}}
+{{- if and $live $live.data (hasKey $live.data $key) -}}
+{{- index $live.data $key -}}
+{{- else -}}
+{{- "stub" | b64enc -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Render-time guards for gateways and agent references. Include once from networkpolicy.yaml. */}}
+{{- define "orbital.gatewaysValidate" -}}
+{{- $gws := .Values.models.gateways | default dict -}}
+{{- range $name, $gw := $gws }}
+{{- if not (regexMatch "^[a-z][a-z0-9-]{0,30}$" $name) }}
+{{- fail (printf "models.gateways.%s: a gateway name must be lower-case letters, digits and '-', starting with a letter (at most 31 characters)." $name) }}
+{{- end }}
+{{- if has $name (list "byo" "local") }}
+{{- fail (printf "models.gateways.%s: the name is reserved (models.byo and models.local are built in)." $name) }}
+{{- end }}
+{{- $gw = $gw | default dict }}
+{{- $provider := $gw.provider | default "openai-compatible" }}
+{{- if not (has $provider (list "openai-compatible" "anthropic" "openai")) }}
+{{- fail (printf "models.gateways.%s.provider must be openai-compatible, anthropic or openai (got %q)." $name $provider) }}
+{{- end }}
+{{- if and (eq $provider "openai-compatible") (not $gw.baseUrl) }}
+{{- fail (printf "models.gateways.%s.baseUrl is required for provider openai-compatible." $name) }}
+{{- end }}
+{{- if and (eq $provider "anthropic") $gw.baseUrl }}
+{{- fail (printf "models.gateways.%s: provider anthropic takes no baseUrl (the Anthropic client reads one process-wide base URL). For a gateway in front of Anthropic use provider openai-compatible." $name) }}
+{{- end }}
+{{- if and (eq $provider "anthropic") (eq (include "orbital.byoProvider" $) "anthropic") $.Values.models.byo.baseUrl }}
+{{- fail (printf "models.gateways.%s: provider anthropic cannot be combined with models.byo.provider=anthropic plus models.byo.baseUrl (it would be sent to that base URL)." $name) }}
+{{- end }}
+{{- if and $gw.apiKey $gw.existingSecret }}
+{{- fail (printf "models.gateways.%s: set either apiKey or existingSecret, not both (existingSecret %q would win and apiKey would be ignored). Unset one of them." $name $gw.existingSecret) }}
+{{- end }}
+{{- $np := $gw.networkPolicy | default dict }}
+{{- $mode := dig "external" "mode" "auto" $np | default "auto" }}
+{{- if not (has $mode (list "auto" "on" "off")) }}
+{{- fail (printf "models.gateways.%s.networkPolicy.external.mode must be auto, on or off (got %q)." $name $mode) }}
+{{- end }}
+{{- $ext := include "orbital.gatewayExternalEgress" (dict "gw" $gw) }}
+{{- if and (not $np.podSelector) (not $ext) }}
+{{- fail (printf "models.gateways.%s needs an egress path: set networkPolicy.podSelector (+namespaceSelector) for an in-cluster endpoint, or networkPolicy.external.mode=on for an external one (default for provider anthropic/openai without baseUrl)." $name) }}
+{{- end }}
+{{- if and $np.podSelector (not $np.namespaceSelector) }}
+{{- fail (printf "models.gateways.%s.networkPolicy.podSelector is set but namespaceSelector is not — an empty namespaceSelector matches ALL namespaces, not just this one. Set namespaceSelector explicitly." $name) }}
+{{- end }}
+{{- if $ext }}
+{{- $e := dig "external" (dict) $np }}
+{{- if and (hasKey $e "cidrs") (not $e.cidrs) (not $e.additionalCIDRs) }}
+{{- fail (printf "models.gateways.%s.networkPolicy.external is on but both cidrs and additionalCIDRs are empty: an ipBlock-less rule would allow ALL destinations. Leave cidrs unset (default [0.0.0.0/0] with the models.byo except list) or set additionalCIDRs, or set external.mode=off." $name) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $agent := list "workloads" "network" "identity" "posture" }}
+{{- $a := index ($.Values.models.agents | default dict) $agent | default dict }}
+{{- if and $a.gateway (ne $a.gateway "byo") }}
+{{- if not (hasKey $gws $a.gateway) }}
+{{- fail (printf "models.agents.%s.gateway %q is not defined in models.gateways (leave it empty for models.byo)." $agent $a.gateway) }}
+{{- end }}
+{{- $p := (index $gws $a.gateway | default dict).provider | default "openai-compatible" }}
+{{- if and (ne $p "anthropic") (not $a.model) }}
+{{- fail (printf "models.agents.%s.model is required when the agent uses gateway %q (provider %s): the global model name may not exist there." $agent $a.gateway $p) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}

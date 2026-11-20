@@ -1,4 +1,5 @@
 {{- $_ := include "orbital.byoExternalValidate" . }}
+{{- $_g := include "orbital.gatewaysValidate" . }}
 {{- if and .Values.models.local.baseUrl (not .Values.models.local.networkPolicy.podSelector) }}
 {{- fail "models.local.baseUrl is set but models.local.networkPolicy.podSelector is not — egress to this model would be silently blocked. Set models.local.networkPolicy.podSelector (and namespaceSelector) to match." }}
 {{- end }}
@@ -95,6 +96,38 @@ spec:
         {{- end }}
       ports:
         - { protocol: TCP, port: {{ $ext.port }} }
+    {{- end }}
+    {{- range $name, $gw := (.Values.models.gateways | default dict) }}
+    {{- $gw = $gw | default dict }}
+    {{- $np := $gw.networkPolicy | default dict }}
+    {{- if $np.podSelector }}
+    # Named model gateway {{ $name }} (ADR 0017), in-cluster endpoint.
+    - to:
+        - namespaceSelector:
+            matchLabels: {{ $np.namespaceSelector | toYaml | nindent 14 }}
+          podSelector:
+            matchLabels: {{ $np.podSelector | toYaml | nindent 14 }}
+      ports:
+        - { protocol: TCP, port: {{ $np.port | default 8080 }} }
+    {{- end }}
+    {{- if include "orbital.gatewayExternalEgress" (dict "gw" $gw) }}
+    {{- $e := dig "external" (dict) $np }}
+    # Named model gateway {{ $name }} (ADR 0017), external endpoint: public IPv4 only, same except list as models.byo.
+    - to:
+        {{- range (hasKey $e "cidrs" | ternary $e.cidrs (list "0.0.0.0/0")) }}
+        - ipBlock:
+            cidr: {{ . }}
+            {{- if eq . "0.0.0.0/0" }}
+            except:
+              {{- include "orbital.byoExternalExcept" $ | trim | nindent 14 }}
+            {{- end }}
+        {{- end }}
+        {{- range ($e.additionalCIDRs | default list) }}
+        - ipBlock: { cidr: {{ . }} }
+        {{- end }}
+      ports:
+        - { protocol: TCP, port: {{ $e.port | default 443 }} }
+    {{- end }}
     {{- end }}
   {{- if or .Values.remediation.enabled (include "orbital.ingressEnabled" .) }}
   ingress:
