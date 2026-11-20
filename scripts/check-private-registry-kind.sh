@@ -9,6 +9,11 @@
 #                                 a wrong token is `denied` (exit 1) and creates nothing
 #   R3 OCI chart               -> `helm install oci://...` fails without `helm registry login`, succeeds after
 #                                 `helm registry login --insecure --password-stdin`; the Helm registry config is a temp file
+#   R4 bootstrap, Helm         -> scripts/customer/orbital-bootstrap.sh (both secrets on stdin) creates the namespace, the
+#                                 pull and model-key Secrets and installs the OCI chart: orchestrator Available, no secret
+#                                 in its output, the values file or the Helm release values
+#   R5 bootstrap, Argo CD      -> --argocd creates the repository Secret and writes the Application; its valuesObject,
+#                                 rendered offline the way Argo CD renders it (no lookup) and applied, is Available too
 #
 # Setup: registry:2 (digest pinned) with an htpasswd made by the pinned httpd image (`htpasswd -Bin`, password on stdin),
 # attached to the `kind` docker network and published on 127.0.0.1:<port> for the host. The kind node's containerd maps
@@ -98,8 +103,8 @@ trap cleanup EXIT
 TMP=$(mktemp -d)
 export HELM_REGISTRY_CONFIG="$TMP/helm-registry.json"
 
-# 1. the image from the working tree, and the packaged chart
-docker build -t "$LOCAL_IMAGE" -f Dockerfile .
+# 1. the image from the working tree (or PREBUILT_IMAGE, an image already built from it), and the packaged chart
+if [ -n "${PREBUILT_IMAGE:-}" ]; then docker tag "$PREBUILT_IMAGE" "$LOCAL_IMAGE"; else docker build -t "$LOCAL_IMAGE" -f Dockerfile .; fi
 helm package charts/orbital -d "$TMP" >/dev/null
 CHART_VERSION=$(awk '/^version:/{print $2}' charts/orbital/Chart.yaml)
 [ -f "$TMP/orbital-$CHART_VERSION.tgz" ] || { echo "FAIL: chart package missing"; exit 1; }
@@ -155,12 +160,14 @@ kind load docker-image "$LOCAL_IMAGE" --name "$NAME" >/dev/null
 for node in $NODES; do
   printf %s "$PASS" | docker exec -i "$node" sh -c \
     "IFS= read -r p; ctr -n k8s.io images tag docker.io/library/$LOCAL_IMAGE $REG:5000/orbital:$TAG \
+     && ctr -n k8s.io images tag docker.io/library/$LOCAL_IMAGE $REG:5000/orbital:$CHART_VERSION \
      && ctr -n k8s.io images push --plain-http --user '$USERNAME:'\"\$p\" $REG:5000/orbital:$TAG >/dev/null \
-     && ctr -n k8s.io images rm docker.io/library/$LOCAL_IMAGE $REG:5000/orbital:$TAG >/dev/null"
+     && ctr -n k8s.io images push --plain-http --user '$USERNAME:'\"\$p\" $REG:5000/orbital:$CHART_VERSION >/dev/null \
+     && ctr -n k8s.io images rm docker.io/library/$LOCAL_IMAGE $REG:5000/orbital:$TAG $REG:5000/orbital:$CHART_VERSION >/dev/null"
   # only the first node needs to push; the others would push the same bytes
   break
 done
-echo "ok: pushed $REG:5000/orbital:$TAG from the node and removed the node's copy"
+echo "ok: pushed $REG:5000/orbital:$TAG (and :$CHART_VERSION, the chart default) from the node and removed the node's copy"
 helm_login
 h push "$TMP/orbital-$CHART_VERSION.tgz" "oci://$HOSTREG/charts" --plain-http >/dev/null
 echo "ok: pushed oci://$HOSTREG/charts/orbital:$CHART_VERSION"
@@ -225,5 +232,42 @@ h install orbital "oci://$HOSTREG/charts/orbital" --version "$CHART_VERSION" --p
   "${BASE_SET[@]}" --set 'imagePullSecrets[0].name=ghcr-pull' >/dev/null
 k wait --for=condition=Available deploy/orchestrator --timeout=240s >/dev/null
 echo "ok: R3 (helm registry login, then oci install: orchestrator Available)"
+
+# R4: the one-command bootstrap, Helm path, against a fresh namespace. The model key is a throwaway: the pod becomes
+# Available without a working model (the status panel then reports the model error).
+h uninstall orbital -n "$NS" --wait >/dev/null
+h registry logout "$HOSTREG" >/dev/null 2>&1 || true
+MODEL_KEY=sk-ant-$(openssl rand -hex 16)
+BOOT=(--context "$CTX" --github-user "$USERNAME" --namespace orbital-boot --registry "$HOSTREG")
+export ORBITAL_BOOTSTRAP_PLAIN_HTTP=1 ORBITAL_IMAGE_PATH=orbital ORBITAL_CHART_PATH=charts
+mkdir -p "$TMP/boot-helm" "$TMP/boot-argo"
+r4_out=$(printf '%s\n%s\n' "$PASS" "$MODEL_KEY" | KUBECONFIG="$KC" bash scripts/customer/orbital-bootstrap.sh "${BOOT[@]}" \
+  --out-dir "$TMP/boot-helm" 2>&1) || { echo "FAIL R4: bootstrap failed"; redact <<<"${r4_out//$MODEL_KEY/<redacted>}"; exit 1; }
+eq "$(tail -n1 <<<"$r4_out")" ok R4-bootstrap-ok
+lacks "$r4_out" "$PASS" R4-output-has-no-token
+lacks "$r4_out" "$MODEL_KEY" R4-output-has-no-model-key
+lacks "$(cat "$TMP/boot-helm/orbital-values.yaml")" "$MODEL_KEY" R4-values-have-no-model-key
+lacks "$(h get values orbital -n orbital-boot -a -o yaml)" "$MODEL_KEY" R4-release-values-have-no-model-key
+eq "$(kc -n orbital-boot get secret orbital-model-key -o jsonpath='{.data.api-key}' | base64 -d)" "$MODEL_KEY" R4-model-key-secret
+kc -n orbital-boot wait --for=condition=Available deploy/orchestrator --timeout=240s >/dev/null
+echo "ok: R4 (bootstrap, Helm path: one command to an Available orchestrator)"
+
+# R5: the Argo CD path. No Argo CD runs here: the namespace stands in for it, and the Application's valuesObject is
+# rendered offline (helm template cannot lookup, exactly like Argo CD's repo server) and applied.
+h uninstall orbital -n orbital-boot --wait >/dev/null
+kc create namespace argocd >/dev/null
+r5_out=$(printf '%s\n%s\n' "$PASS" "$MODEL_KEY" | KUBECONFIG="$KC" bash scripts/customer/orbital-bootstrap.sh "${BOOT[@]}" \
+  --argocd --out-dir "$TMP/boot-argo" 2>&1) || { echo "FAIL R5: bootstrap --argocd failed"; redact <<<"${r5_out//$MODEL_KEY/<redacted>}"; exit 1; }
+lacks "$r5_out" "$PASS" R5-output-has-no-token
+APP="$TMP/boot-argo/orbital-application.yaml"
+lacks "$(cat "$APP")" "$PASS" R5-application-has-no-token
+eq "$(kc -n argocd get secret orbital-ghcr-charts -o jsonpath='{.metadata.labels.argocd\.argoproj\.io/secret-type}')" repository R5-repo-secret-label
+eq "$(kc -n argocd get secret orbital-ghcr-charts -o jsonpath='{.data.enableOCI}' | base64 -d)" true R5-repo-secret-oci
+yq '.spec.source.helm.valuesObject' "$APP" > "$TMP/argo-values.yaml"
+h template orbital "oci://$HOSTREG/charts/orbital" --version "$(yq '.spec.source.targetRevision' "$APP")" --plain-http \
+  -n orbital-boot -f "$TMP/argo-values.yaml" > "$TMP/argo-render.yaml"
+kc -n orbital-boot apply -f "$TMP/argo-render.yaml" >/dev/null
+kc -n orbital-boot wait --for=condition=Available deploy/orchestrator --timeout=240s >/dev/null
+echo "ok: R5 (bootstrap, Argo CD path: offline render of the Application values is Available)"
 
 echo "check-private-registry-kind: all scenarios passed"

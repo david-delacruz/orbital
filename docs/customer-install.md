@@ -4,6 +4,17 @@ The Orbital image and Helm chart are private. You read them with your own GitHub
 granted **Read** on two packages (`orbital` and `charts/orbital`), and a personal access token that can do nothing
 else. This page is delivered with `create-pull-secret.sh` as the install kit (ADR 0016).
 
+## Fast path
+
+`orbital-bootstrap.sh` (in the kit, next to `create-pull-secret.sh`) does steps 2 to 5 in one command for an Anthropic
+key: it asks for the token (step 1) and the key without echoing them, creates the namespace and both Secrets, installs
+the chart and waits for the pods. With `--argocd` it registers the chart in Argo CD and writes an Application instead
+([`install-argocd.md`](install-argocd.md)). The steps below are the same install by hand.
+
+```bash
+bash orbital-bootstrap.sh --context <your-kube-context> --github-user <your-github-user>
+```
+
 ## Prerequisites
 
 - Helm 3.8 or newer (OCI registry support), `kubectl` with a context for the target cluster, and a Kubernetes
@@ -103,8 +114,8 @@ so the grant is removed.
 
 ## 9. GitOps (Argo CD, Flux)
 
-The GitOps controller reads the chart from `oci://ghcr.io/volkz/charts/orbital`, so it needs its own repository
-credential: the same user name and token, registered as an OCI repository credential in the controller (Argo CD:
-a repository Secret of `type: helm`, `enableOCI: "true"`; keep it out of Git, for example with Sealed Secrets). Offline
-renders cannot detect the API server, so also set `network.apiServer.cidrs` (ADR 0012). The `imagePullSecrets`
-value still points at the Secret from step 4, created in the release namespace by your own tooling.
+Argo CD: see [`install-argocd.md`](install-argocd.md) (`orbital-bootstrap.sh --argocd` does it in one command). Flux, or
+Argo CD by hand: the controller reads the chart from `oci://ghcr.io/volkz/charts/orbital`, so it needs its own repository
+credential, the same user name and token (keep it out of Git, for example with Sealed Secrets). Offline renders cannot
+detect the API server, so also set `network.apiServer.cidrs` (ADR 0012). The `imagePullSecrets` value still points at the
+Secret from step 4, created in the release namespace by your own tooling.

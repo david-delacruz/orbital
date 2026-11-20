@@ -9,7 +9,7 @@ Full product story: [`docs/foundation-v0.1.md`](docs/foundation-v0.1.md).
 
 ## Architecture
 
-- **Orbits** (`packages/orbit-workloads` today; Network/Identity/Posture planned for v1.1) —
+- **Orbits** (`packages/orbit-workloads`, `orbit-network`, `orbit-identity`, `orbit-posture`) —
   read-only, RBAC-scoped investigations against one plane of the cluster.
 - **Orchestrator** (`packages/orchestrator`) — schedules orbit runs, correlates findings,
   writes verdicts to a hash-chained, append-only evidence log, delivers to Slack/webhook.
@@ -44,34 +44,40 @@ From source:
 - Node 22+
 - [`pnpm`](https://pnpm.io/) 10+
 
-## Quickstart (published chart, ~60 seconds)
+## Quickstart (one command)
 
-Needs Helm 3.8+, a kubectl context, and an OpenAI-compatible model Service already running in the
-cluster (for example LiteLLM or Ollama). Adjust the URLs/selectors to that Service. The GHCR
-packages are private: log in to the registry and create an image pull secret first (token over stdin; see
-[`docs/customer-install.md`](docs/customer-install.md)).
+You need a cluster whose CNI enforces NetworkPolicy, `kubectl` with a context for it, Helm 3.8+ (not needed for Argo
+CD), an Anthropic API key, and a GitHub user the maintainer has granted Read on the two Orbital packages, with a classic
+token that has only `read:packages`. The install kit is two scripts: `orbital-bootstrap.sh` and `create-pull-secret.sh`
+(`scripts/customer/`), kept in the same folder.
+
+**With Helm.** One command creates the namespace, the image pull Secret and the model key Secret, then installs the
+chart and waits for the pods. It asks for the token and the key without echoing them:
 
 ```bash
-cat > orbital-values.yaml <<'EOF'
-models:
-  local:
-    baseUrl: http://litellm.models.svc.cluster.local:4000/v1
-    networkPolicy: { podSelector: { app: litellm }, namespaceSelector: { kubernetes.io/metadata.name: models }, port: 4000 }
-  byo:
-    baseUrl: http://litellm.models.svc.cluster.local:4000/v1
-    networkPolicy: { podSelector: { app: litellm }, namespaceSelector: { kubernetes.io/metadata.name: models }, port: 4000 }
-network:
-  apiServer: { cidrs: [] }   # auto-detected on helm install/upgrade; set it for helm template, Argo CD and other offline renders
-EOF
-kubectl create namespace orbital
-kubectl -n orbital create secret generic orbital-llm --from-literal=api-key="$LLM_API_KEY"
-helm install orbital oci://ghcr.io/volkz/charts/orbital --version 0.5.0 -n orbital -f orbital-values.yaml \
-  --set models.local.existingSecret=orbital-llm --set models.byo.existingSecret=orbital-llm
+bash orbital-bootstrap.sh --context <kube-context> --github-user <github-user>
 kubectl -n orbital port-forward svc/orbital-server 8080:80   # then open http://localhost:8080
 ```
 
-With only an Anthropic key and no in-cluster model, see
-[`docs/model-providers.md`](docs/model-providers.md).
+**With Argo CD.** The same command with `--argocd` also registers the OCI chart repository in Argo CD and writes
+`orbital-application.yaml` (no secrets in it) with the API server addresses filled in. Commit it to your GitOps
+repository, or add `--apply` to apply it now. Details and the manual equivalent: [`docs/install-argocd.md`](docs/install-argocd.md).
+
+```bash
+bash orbital-bootstrap.sh --context <kube-context> --github-user <github-user> --argocd
+```
+
+The first scan starts as soon as the pod is up, and the control room's status panel says what Orbital is doing until
+the first verdict. Cluster data (pod specs, events, RBAC objects, pod logs with best-effort secret redaction) is sent to
+the model provider; to keep triage in the cluster, see [`docs/model-providers.md`](docs/model-providers.md). OpenAI
+works with `--provider openai --model <id>`.
+
+The same install by hand (each step on its own, an in-cluster LiteLLM or Ollama, token rotation, signature checks):
+[`docs/customer-install.md`](docs/customer-install.md). The resulting install command is:
+
+```bash
+helm install orbital oci://ghcr.io/volkz/charts/orbital --version 0.6.0 -n orbital -f orbital-values.yaml
+```
 
 ## Image provenance
 
@@ -83,14 +89,14 @@ SLSA provenance are attached as OCI attestations. The image and the chart are si
 keyless (Sigstore); the signing identity and commit SHA are recorded in the public Rekor log.
 
 ```bash
-cosign verify ghcr.io/volkz/orbital:0.5.0 \
-  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.5.0 \
+cosign verify ghcr.io/volkz/orbital:0.6.0 \
+  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.6.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-cosign verify ghcr.io/volkz/charts/orbital:0.5.0 \
-  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.5.0 \
+cosign verify ghcr.io/volkz/charts/orbital:0.6.0 \
+  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.6.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-docker buildx imagetools inspect ghcr.io/volkz/orbital:0.5.0 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/volkz/orbital:0.5.0 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/volkz/orbital:0.6.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/volkz/orbital:0.6.0 --format '{{ json .Provenance }}'
 ```
 
 There is no `latest` tag; pin a version or digest (`image.digest`). Maintainer runbook:
