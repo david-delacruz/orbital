@@ -9,7 +9,22 @@ Read-only AI agents in orbit around one Kubernetes cluster, correlated into expl
   example LiteLLM or Ollama), or a SaaS provider key (`--set models.byo.provider=anthropic`, see
   `values.yaml` and the repository's `docs/model-providers.md`).
 
-## Install (about 60 seconds)
+## Install
+
+Fastest: the install kit's `orbital-bootstrap.sh` creates the namespace, the pull Secret and the model key Secret and
+runs the install (`--argocd` writes an Argo CD Application instead). See the repository README's quickstart.
+
+With an Anthropic key, by hand (pull secret: see Images below):
+
+```bash
+kubectl create namespace orbital
+kubectl -n orbital create secret generic orbital-model-key --from-file=api-key=/dev/stdin <<<"$ANTHROPIC_API_KEY"
+helm install orbital oci://ghcr.io/volkz/charts/orbital --version 0.6.0 -n orbital \
+  --set models.byo.provider=anthropic --set models.byo.existingSecret=orbital-model-key \
+  --set 'imagePullSecrets[0].name=ghcr-pull'
+```
+
+With an OpenAI-compatible Service in the cluster (LiteLLM, Ollama):
 
 ```bash
 cat > orbital-values.yaml <<'EOF'
@@ -25,7 +40,7 @@ network:
 EOF
 kubectl create namespace orbital
 kubectl -n orbital create secret generic orbital-llm --from-literal=api-key="$LLM_API_KEY"
-helm install orbital oci://ghcr.io/volkz/charts/orbital --version 0.5.0 -n orbital -f orbital-values.yaml \
+helm install orbital oci://ghcr.io/volkz/charts/orbital --version 0.6.0 -n orbital -f orbital-values.yaml \
   --set models.local.existingSecret=orbital-llm --set models.byo.existingSecret=orbital-llm
 kubectl -n orbital port-forward svc/orbital-server 8080:80   # then open http://localhost:8080
 ```
@@ -230,14 +245,14 @@ Set `clusters:` to also observe other Kubernetes clusters, read-only, from this 
   SHA are recorded in the public Rekor transparency log.
 
 ```bash
-cosign verify ghcr.io/volkz/orbital:0.5.0 \
-  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.5.0 \
+cosign verify ghcr.io/volkz/orbital:0.6.0 \
+  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.6.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-cosign verify ghcr.io/volkz/charts/orbital:0.5.0 \
-  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.5.0 \
+cosign verify ghcr.io/volkz/charts/orbital:0.6.0 \
+  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.6.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-docker buildx imagetools inspect ghcr.io/volkz/orbital:0.5.0 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/volkz/orbital:0.5.0 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/volkz/orbital:0.6.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/volkz/orbital:0.6.0 --format '{{ json .Provenance }}'
 ```
 
 There is no `latest` tag; pin a version or digest (`image.digest`).

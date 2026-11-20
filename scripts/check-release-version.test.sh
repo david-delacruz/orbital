@@ -51,5 +51,11 @@ docs_case 0.3.0 'cosign verify ghcr.io/volkz/charts/orbital:0.3.0 \' pass
 docs_case 0.3.0 '  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.2.0 \' fail
 docs_case 0.3.0-rc.1 'helm install --version 0.3.0-rc.1' pass
 docs_case 0.3.0 'no pinned version here' pass
+docs_case 0.3.0 '    targetRevision: 0.3.0' pass
+docs_case 0.3.0 '    targetRevision: 0.2.0' fail
+# shellcheck disable=SC2016  # the literal shell text of the bootstrap default
+docs_case 0.3.0 'ORBITAL_VERSION=${ORBITAL_VERSION:-0.3.0}' pass
+# shellcheck disable=SC2016
+docs_case 0.3.0 'ORBITAL_VERSION=${ORBITAL_VERSION:-0.2.0}' fail
 
 echo "check-release-version.test: all cases behaved"

@@ -11,7 +11,9 @@ credential is the ephemeral `GITHUB_TOKEN`; no secret is stored in the repositor
 
 ## Cutting a release
 
-1. Bump `charts/orbital/Chart.yaml` `version` and `appVersion` together (they must be equal).
+1. Bump `charts/orbital/Chart.yaml` `version` and `appVersion` together (they must be equal), and every pinned version
+   the next step lists: the READMEs, `docs/install-argocd.md` (`targetRevision`) and the install kit's default
+   (`ORBITAL_VERSION` in `scripts/customer/orbital-bootstrap.sh`).
 2. `bash scripts/check-release-version.sh vX.Y.Z` must print `ok X.Y.Z`.
 3. Commit and push (a maintainer action) and wait for a green CI run on the commit to be tagged,
    including the `kind` and `image-arm64` jobs (they do not run on pull requests; run the CI
