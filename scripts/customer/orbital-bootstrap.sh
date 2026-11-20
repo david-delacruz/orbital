@@ -39,6 +39,8 @@ usage: orbital-bootstrap.sh --context <ctx> --github-user <user> [--namespace or
   --context           kubectl context to install into (required, never defaulted)
   --github-user       the GitHub user the maintainer granted Read on the Orbital packages (required)
   --namespace         release namespace (default orbital)
+  --release           Helm release and Argo CD Application name (default orbital); use another name for a second
+                      install in the same cluster, whose cluster-wide RBAC is named after the release
   --provider          model provider for the verdicts and triage: anthropic (default) or openai
   --model             verdict model (required for openai; anthropic defaults to claude-sonnet-5-5)
   --argocd            do not run helm; create the Argo CD repository Secret and write orbital-application.yaml
@@ -57,15 +59,16 @@ die_usage() { echo "error: $1" >&2; usage; }
 die() { echo "error: $1" >&2; exit 1; }
 step() { printf '\n==> %s\n' "$1" >&2; }
 
-CONTEXT="" GH_USER="" NAMESPACE=orbital PROVIDER=anthropic MODEL="" ARGOCD=0 ARGO_NS=argocd APPLY=0 OUT_DIR=. SAMPLES=0
+CONTEXT="" GH_USER="" NAMESPACE=orbital RELEASE=orbital PROVIDER=anthropic MODEL="" ARGOCD=0 ARGO_NS=argocd APPLY=0 OUT_DIR=. SAMPLES=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --context | --github-user | --namespace | --provider | --model | --argocd-namespace | --out-dir | --version | --registry)
+    --context | --github-user | --namespace | --release | --provider | --model | --argocd-namespace | --out-dir | --version | --registry)
       [ "$#" -ge 2 ] && [ "${2#--}" = "$2" ] || die_usage "$1 needs a value"
       case "$1" in
         --context) CONTEXT=$2 ;;
         --github-user) GH_USER=$2 ;;
         --namespace) NAMESPACE=$2 ;;
+        --release) RELEASE=$2 ;;
         --provider) PROVIDER=$2 ;;
         --model) MODEL=$2 ;;
         --argocd-namespace) ARGO_NS=$2 ;;
@@ -90,6 +93,7 @@ case "$CONTEXT" in *[[:space:]]* | -*) die_usage "--context has unexpected chara
 [ -n "$GH_USER" ] || die_usage "--github-user is required"
 valid "$GH_USER" || die_usage "--github-user has characters outside A-Za-z0-9._-"
 valid "$NAMESPACE" || die_usage "--namespace has characters outside A-Za-z0-9._-"
+grep -Eq '^[a-z0-9]([a-z0-9-]{0,51}[a-z0-9])?$' <<<"$RELEASE" || die_usage "--release must be lowercase letters, digits and -, at most 53"
 valid "$ARGO_NS" || die_usage "--argocd-namespace has characters outside A-Za-z0-9._-"
 case "$REGISTRY" in "" | *[!A-Za-z0-9.:_-]*) die_usage "--registry has characters outside A-Za-z0-9.:_-" ;; esac
 case "$IMAGE_PATH/$CHART_PATH" in /* | */ | *//* | *[!A-Za-z0-9._/-]*) die_usage "ORBITAL_IMAGE_PATH/ORBITAL_CHART_PATH has unexpected characters" ;; esac
@@ -198,7 +202,7 @@ if [ "$ARGOCD" = 0 ]; then
   values_body "" > "$VALUES"
   step "Values written to $VALUES"
 
-  step "helm upgrade --install orbital $ORBITAL_VERSION (waits until the pods are ready)"
+  step "helm upgrade --install $RELEASE $ORBITAL_VERSION (waits until the pods are ready)"
   LOGIN_TLS=()
   if [ "$PLAIN_HTTP" = 1 ]; then
     # test-only plain-http registry: --insecure alone keeps https on Helm 3.18+; --plain-http exists only on newer Helm
@@ -207,23 +211,23 @@ if [ "$ARGOCD" = 0 ]; then
   fi
   printf '%s' "$TOKEN" | helm registry login "$REGISTRY" "${LOGIN_TLS[@]}" -u "$GH_USER" --password-stdin >&2 || die "helm registry login failed"
   trap 'helm registry logout "$REGISTRY" >/dev/null 2>&1 || true' EXIT
-  helm --kube-context "$CONTEXT" upgrade --install orbital "oci://$CHART_REPO/orbital" --version "$ORBITAL_VERSION" "${HELM_TLS[@]}" \
+  helm --kube-context "$CONTEXT" upgrade --install "$RELEASE" "oci://$CHART_REPO/orbital" --version "$ORBITAL_VERSION" "${HELM_TLS[@]}" \
     -n "$NAMESPACE" -f "$VALUES" --wait --timeout 10m >&2 || die "helm install failed: kubectl --context $CONTEXT -n $NAMESPACE get pods"
   helm registry logout "$REGISTRY" >/dev/null 2>&1 || true
   trap - EXIT
 else
-  step "Argo CD repository Secret orbital-ghcr-charts in $ARGO_NS (the same token, read:packages only)"
-  printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: orbital-ghcr-charts\n  namespace: %s\n  labels:\n    argocd.argoproj.io/secret-type: repository\nstringData:\n  type: helm\n  name: orbital\n  url: %s\n  enableOCI: "true"\n  username: %s\n  password: %s\n' \
-    "$ARGO_NS" "$CHART_REPO" "$GH_USER" "$TOKEN" |
+  step "Argo CD repository Secret $RELEASE-ghcr-charts in $ARGO_NS (the same token, read:packages only)"
+  printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s-ghcr-charts\n  namespace: %s\n  labels:\n    argocd.argoproj.io/secret-type: repository\nstringData:\n  type: helm\n  name: %s\n  url: %s\n  enableOCI: "true"\n  username: %s\n  password: %s\n' \
+    "$RELEASE" "$ARGO_NS" "$RELEASE" "$CHART_REPO" "$GH_USER" "$TOKEN" |
     "${K[@]}" apply --server-side --field-manager=orbital-bootstrap --force-conflicts -f - >&2
 
   CIDRS=$(api_cidrs)
   [ -n "$CIDRS" ] || die "could not read the API server addresses from Service/EndpointSlice default/kubernetes"
   APP="$OUT_DIR/orbital-application.yaml"
   {
-    printf 'apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: orbital\n  namespace: %s\n' "$ARGO_NS"
+    printf 'apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: %s\n  namespace: %s\n' "$RELEASE" "$ARGO_NS"
     printf 'spec:\n  project: default\n  source:\n    repoURL: %s\n    chart: orbital\n    targetRevision: %s\n' "$CHART_REPO" "$ORBITAL_VERSION"
-    printf '    helm:\n      releaseName: orbital\n      valuesObject:\n'
+    printf '    helm:\n      releaseName: %s\n      valuesObject:\n' "$RELEASE"
     values_body "        "
     printf '  destination:\n    server: https://kubernetes.default.svc\n    namespace: %s\n' "$NAMESPACE"
     printf '  syncPolicy:\n    automated: { prune: true, selfHeal: true }\n    syncOptions: [CreateNamespace=true]\n'
@@ -231,7 +235,7 @@ else
   step "Application written to $APP (no secrets in it; safe to commit)"
   if [ "$APPLY" = 1 ]; then
     "${K[@]}" apply -f "$APP" >&2
-    step "Applied. Argo CD syncs it within a few minutes: kubectl --context $CONTEXT -n $ARGO_NS get application orbital"
+    step "Applied. Argo CD syncs it within a few minutes: kubectl --context $CONTEXT -n $ARGO_NS get application $RELEASE"
   else
     echo "Next: commit $APP to your GitOps repository, or run: kubectl --context $CONTEXT apply -f $APP" >&2
   fi
