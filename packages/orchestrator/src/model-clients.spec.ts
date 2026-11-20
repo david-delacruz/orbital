@@ -204,3 +204,54 @@ describe('buildAgentModelClients (ADR 0017)', () => {
     expect(anthropic).not.toHaveBeenCalled();
   });
 });
+
+describe('buildAgentModelClients with named gateways (ADR 0017)', () => {
+  const env = {
+    ORBITAL_MODEL_BYO_API_KEY: 'sk-byo', ORBITAL_MODEL_BYO_BASE_URL: 'http://litellm:4000/v1', ORBITAL_MODEL_BYO_MODEL: 'claude-sonnet-5-5',
+    ORBITAL_MODEL_GATEWAYS: 'router,ant',
+    ORBITAL_MODEL_GW_ROUTER_BASE_URL: 'https://router.example/v1', ORBITAL_MODEL_GW_ROUTER_API_KEY: 'sk-router',
+    ORBITAL_MODEL_GW_ANT_PROVIDER: 'anthropic', ORBITAL_MODEL_GW_ANT_API_KEY: 'sk-ant',
+  };
+  const req: ChatRequest = { messages: [{ role: 'user', content: 'hi' }] } as ChatRequest;
+
+  test('an agent on a gateway calls that endpoint with that key; other agents keep models.byo', async () => {
+    const { factories, calls, openai } = makeFactories();
+    const cfg = readModelConfig({ ...env, ORBITAL_MODEL_AGENT_NETWORK_GATEWAY: 'router', ORBITAL_MODEL_AGENT_NETWORK_MODEL: 'gpt-5' });
+    const out = buildAgentModelClients(cfg, factories);
+    await out.agents.network.verdictClient.chat(req);
+    await out.agents.workloads.verdictClient.chat(req);
+    expect(calls.map((c) => [c.baseUrl, c.model])).toEqual([['https://router.example/v1', 'gpt-5'], ['http://litellm:4000/v1', 'claude-sonnet-5-5']]);
+    const keysByUrl = Object.fromEntries(openai.mock.calls.map(([o]) => [o.baseUrl, o.apiKey]));
+    expect(keysByUrl).toEqual({ 'https://router.example/v1': 'sk-router', 'http://litellm:4000/v1': 'sk-byo' });
+    for (const c of calls) expect(c.req.maxTokens).toBeGreaterThanOrEqual(MIN_MAX_TOKENS);
+    expect(out.notes).toContain('models.gateways.ant is defined but no agent uses it (set models.agents.<agent>.gateway)');
+  });
+
+  test('an anthropic gateway uses the native client with only its own key and never a credentials path', async () => {
+    const { factories, anthropic } = makeFactories();
+    const out = buildAgentModelClients(readModelConfig({ ...env, ORBITAL_MODEL_AGENT_POSTURE_GATEWAY: 'ant' }), factories);
+    await out.agents.posture.verdictClient.chat(req);
+    expect(anthropic.mock.calls.map(([o]) => [o.apiKey, o.model, o.credentialsPath, o.baseUrl])).toEqual([
+      ['sk-ant', 'claude-sonnet-5-5', undefined, undefined],
+      ['sk-ant', 'claude-haiku-5-5', undefined, undefined],
+    ]);
+  });
+
+  test('a keyless anthropic gateway fails closed without I/O for its agents only', async () => {
+    const { factories, anthropic } = makeFactories();
+    const out = buildAgentModelClients(readModelConfig({ ...env, ORBITAL_MODEL_GW_ANT_API_KEY: '', ORBITAL_MODEL_AGENT_POSTURE_GATEWAY: 'ant' }), factories);
+    await expect(out.agents.posture.verdictClient.chat(req)).rejects.toBeInstanceOf(ModelNotConfiguredError);
+    await expect(out.agents.posture.triageClient.chat(req)).rejects.toBeInstanceOf(ModelNotConfiguredError);
+    expect(anthropic).not.toHaveBeenCalled();
+    await expect(out.agents.network.verdictClient.chat(req)).resolves.toBeDefined();
+  });
+
+  test('with a local tier, a gateway agent still triages locally and fails closed when it is down', async () => {
+    const { factories, calls } = makeFactories('http://slm:8080/v1');
+    const cfg = readModelConfig({ ...env, ORBITAL_MODEL_LOCAL_BASE_URL: 'http://slm:8080/v1',
+      ORBITAL_MODEL_AGENT_NETWORK_GATEWAY: 'router', ORBITAL_MODEL_AGENT_NETWORK_MODEL: 'gpt-5' });
+    const out = buildAgentModelClients(cfg, factories);
+    await expect(out.agents.network.triageClient.chat(req)).rejects.toBeInstanceOf(LocalModelUnavailableError);
+    expect(calls.every((c) => c.baseUrl === 'http://slm:8080/v1')).toBe(true);
+  });
+});

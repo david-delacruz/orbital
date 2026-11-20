@@ -227,14 +227,48 @@
         "byo": {
           "$ref": "#/definitions/byoModel"
         },
+        "gateways": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,30}$", "not": { "enum": ["byo", "local"] } },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "provider": { "type": "string", "enum": ["openai-compatible", "anthropic", "openai"] },
+              "baseUrl": { "type": "string" },
+              "apiKey": { "type": "string" },
+              "existingSecret": { "type": "string" },
+              "existingSecretKey": { "type": "string" },
+              "networkPolicy": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "podSelector": { "type": "object" },
+                  "namespaceSelector": { "type": "object" },
+                  "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                  "external": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "mode": { "type": "string", "enum": ["auto", "on", "off"] },
+                      "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                      "cidrs": { "type": "array", "items": { "type": "string" } },
+                      "additionalCIDRs": { "type": "array", "items": { "type": "string" } }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "agents": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "workloads": { "type": "object", "additionalProperties": false, "properties": { "model": { "type": "string" }, "triageModel": { "type": "string" } } },
-            "network": { "type": "object", "additionalProperties": false, "properties": { "model": { "type": "string" }, "triageModel": { "type": "string" } } },
-            "identity": { "type": "object", "additionalProperties": false, "properties": { "model": { "type": "string" }, "triageModel": { "type": "string" } } },
-            "posture": { "type": "object", "additionalProperties": false, "properties": { "model": { "type": "string" }, "triageModel": { "type": "string" } } }
+            "workloads": { "type": "object", "additionalProperties": false, "properties": { "gateway": { "type": "string" }, "model": { "type": "string" }, "triageModel": { "type": "string" } } },
+            "network": { "type": "object", "additionalProperties": false, "properties": { "gateway": { "type": "string" }, "model": { "type": "string" }, "triageModel": { "type": "string" } } },
+            "identity": { "type": "object", "additionalProperties": false, "properties": { "gateway": { "type": "string" }, "model": { "type": "string" }, "triageModel": { "type": "string" } } },
+            "posture": { "type": "object", "additionalProperties": false, "properties": { "gateway": { "type": "string" }, "model": { "type": "string" }, "triageModel": { "type": "string" } } }
           }
         }
       }

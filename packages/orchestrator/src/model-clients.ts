@@ -17,7 +17,7 @@ import { createAnthropic, createOpenAI } from '@ai-craft/agent-llm';
 import type { LLMClient, ChatRequest, StreamEvent, LLMProvider } from '@ai-craft/agent-llm';
 import { ModelOutputTruncatedError } from '@orbital/core';
 import { createTriageClient } from '@orbital/orbit-workloads';
-import { MODEL_AGENTS, resolveAgentModelConfig, type ModelAgent, type ModelConfig } from './model-config.js';
+import { MODEL_AGENTS, gatewayNotes, resolveAgentModelConfig, type ModelAgent, type ModelConfig } from './model-config.js';
 
 export const MIN_MAX_TOKENS = 16000;
 /** @deprecated kept for compatibility; the floor now applies to every provider. */
@@ -109,12 +109,13 @@ export interface AgentModelClients { triageClient: LLMClient; verdictClient: LLM
 /** One triage/verdict client pair per agent (ADR 0017). Agents without an override share the
  *  global pair, so an install that sets no override builds exactly the clients it built before.
  *  Every pair is built by buildModelClients, so the key, max-tokens and fail-closed invariants hold
- *  for each agent. */
+ *  for each agent, including agents on a named gateway (its endpoint and key replace models.byo). */
 export function buildAgentModelClients(
   cfg: ModelConfig,
   factories: ModelClientFactories = DEFAULT_FACTORIES,
 ): { global: AgentModelClients; agents: Record<ModelAgent, AgentModelClients>; notes: string[] } {
-  const { notes, ...global } = buildModelClients(cfg, factories);
+  const { notes: globalNotes, ...global } = buildModelClients(cfg, factories);
+  const notes = [...globalNotes, ...gatewayNotes(cfg)];
   const agents = {} as Record<ModelAgent, AgentModelClients>;
   for (const agent of MODEL_AGENTS) {
     if (!cfg.agents[agent]) { agents[agent] = global; continue; }
