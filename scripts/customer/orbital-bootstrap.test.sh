@@ -179,6 +179,22 @@ grep -qE -- "^--context ctx-a apply -f $T/out.d/orbital-application.yaml$" "$T/k
 grep -qx '  namespace: gitops' "$T/out.d/orbital-application.yaml" || fail "--argocd-namespace ignored"
 ok "--apply applies the Application; --argocd-namespace is honoured"
 
+# --release: a second install in the same cluster gets its own release, Application and repository Secret names
+grep -qx '  name: orbital' "$T/application.yaml" && grep -qx '      releaseName: orbital' "$T/application.yaml" || fail "default Application/release name is not orbital"
+run_b "$(printf '%s\n%s\n' "$FAKE_TOKEN" "$FAKE_KEY")" --context c --github-user u --namespace orbital-customer --release orbital-customer
+[ "$RC" = 0 ] || fail "--release helm: exit $RC ($ERR)"
+grep -qE -- "^--kube-context c upgrade --install orbital-customer oci://ghcr.io/volkz/charts/orbital --version $CHART_VERSION -n orbital-customer " "$T/helm.argv" \
+  || fail "--release not used for the Helm release: $(grep upgrade "$T/helm.argv")"
+run_b "$(printf '%s\n%s\n' "$FAKE_TOKEN" "$FAKE_KEY")" --context c --github-user u --namespace orbital-customer --release orbital-customer --argocd
+[ "$RC" = 0 ] || fail "--release argocd: exit $RC ($ERR)"
+A="$T/out.d/orbital-application.yaml"
+grep -qx '  name: orbital-customer' "$A" && grep -qx '      releaseName: orbital-customer' "$A" && grep -qx '    namespace: orbital-customer' "$A" \
+  || fail "--release not used in the Application: $(head -12 "$A")"
+repo=$(stdin_with "argocd.argoproj.io/secret-type: repository")
+grep -qx '  name: orbital-customer-ghcr-charts' "$repo" && grep -qx '  name: orbital-customer' "$repo" || fail "--release not used for the repository Secret"
+no_secret_anywhere "--release"
+ok "--release names the Helm release, the Application and the Argo CD repository Secret"
+
 KUBECTL_NS_RC=1 run_b "$(printf '%s\n%s\n' "$FAKE_TOKEN" "$FAKE_KEY")" --context c --github-user u --argocd
 [ "$RC" = 1 ] || fail "missing Argo CD namespace: exit $RC, want 1"
 ! grep -qE -- ' (create|apply) ' "$T/kubectl.argv" || fail "missing Argo CD namespace: objects were still created"
@@ -209,6 +225,8 @@ usage_case "no --github-user" "$GOOD" --context c
 usage_case "openai without model" "$GOOD" --context c --github-user u --provider openai
 usage_case "unknown provider" "$GOOD" --context c --github-user u --provider gemini
 usage_case "--apply without --argocd" "$GOOD" --context c --github-user u --apply
+usage_case "--release with capitals" "$GOOD" --context c --github-user u --release Orbital
+usage_case "--release too long" "$GOOD" --context c --github-user u --release "$(printf "a%.0s" $(seq 1 54))"
 usage_case "hostile user" "$GOOD" --context c --github-user 'a"b'
 usage_case "hostile registry" "$GOOD" --context c --github-user u --registry 'r/x'
 usage_case "bad version" "$GOOD" --context c --github-user u --version 1.2

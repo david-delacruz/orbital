@@ -33,6 +33,10 @@ It asks for the token and the key without echoing them (or reads them from stdin
 `orbital-application.yaml` holds no secret. Commit it where your Argo CD picks up Applications (an app-of-apps folder,
 for example), or apply it now with `--apply`. Rerunning the script is safe: every object is a server-side apply.
 
+A second Orbital in the same cluster (a staging copy beside production, for example) needs its own namespace and
+release name, because the chart's ClusterRoles are named after the release: `--namespace orbital-staging --release
+orbital-staging`. The Application and the repository Secret (`orbital-staging-ghcr-charts`) take the same name.
+
 ## The Application
 
 This is what the script writes (the API server addresses differ per cluster):
