@@ -82,6 +82,7 @@ jobs:
           labels: |
             org.opencontainers.image.title=orbital
             org.opencontainers.image.description=Read-only AI agents in orbit around one Kubernetes cluster, correlated into verdicts.
+            org.opencontainers.image.licenses=LicenseRef-Orbital-Beta-Evaluation
       - id: build
         # The multi-arch build hangs now and then; nothing is published until it finishes, so fail fast and re-run.
         timeout-minutes: 25

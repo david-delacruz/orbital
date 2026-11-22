@@ -1,6 +1,6 @@
 # 0014 — Licence: Apache-2.0
 
-Status: accepted, 2026-10-09.
+Status: superseded by [ADR 0018](0018-beta-evaluation-license.md), 2026-11-20 (accepted 2026-10-09).
 
 ## Context
 

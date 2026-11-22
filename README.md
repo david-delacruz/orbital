@@ -141,4 +141,6 @@ agents, evidence-log invariants) and `plan_v1.md` for the phased v1 build plan.
 
 ## License
 
-Apache License 2.0, see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE) ([ADR 0014](docs/decisions/0014-license-apache-2.md)).
+Orbital Beta Evaluation License (proprietary; internal evaluation only, no redistribution), see [`LICENSE`](LICENSE)
+and [`NOTICE`](NOTICE) ([ADR 0018](docs/decisions/0018-beta-evaluation-license.md)). Versions 0.6.0 and earlier were
+Apache License 2.0.

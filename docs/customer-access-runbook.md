@@ -20,11 +20,13 @@ identities, user names or tokens.
 
 ## Grant
 
-1. Get the customer's GitHub user name.
+1. Send the customer `LICENSE` (the Orbital Beta Evaluation License, ADR 0018) and get their written acceptance (an
+   email reply naming the organization is enough). Keep it with the grant record. Get the customer's GitHub user name.
 2. For **both** packages: Package settings, Manage access, Add teams or people, enter the user, role **Read**.
 3. Verify the grant (below).
 4. Send the install kit: `docs/customer-install.md`, `docs/install-argocd.md`, `scripts/customer/orbital-bootstrap.sh`,
-   `scripts/customer/create-pull-secret.sh` and `scripts/customer/orbital-samples.yaml` (all three in one folder), out-of-band
+   `scripts/customer/create-pull-secret.sh` and `scripts/customer/orbital-samples.yaml` (all three in one folder), and
+   `LICENSE`, out-of-band
    (a message or file share to the customer, not committed anywhere public). Never ask for the customer's token.
 
 ## Verify

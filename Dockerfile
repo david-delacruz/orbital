@@ -37,6 +37,8 @@ COPY --from=build /out/server/dist packages/server/dist
 COPY --from=build /out/server/node_modules packages/server/node_modules
 COPY --from=build /out/server/package.json packages/server/package.json
 COPY --from=build /repo/packages/ui/dist packages/ui/dist
+# The license travels with the image (ADR 0018).
+COPY LICENSE NOTICE ./
 ENV NODE_ENV=production
 USER 1000:1000
 CMD ["node", "packages/orchestrator/dist/main.js"]

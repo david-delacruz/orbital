@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Orbital-Beta-Evaluation
 // Ported from ai-craft@991d840ae5fc06bd9ab7295e74169176751d1713:packages/agent-observer/src/sinks/prometheus.ts
 // Rewritten to import Sink/AgentRunEvent from the published @ai-craft/agent-observer
 // package instead of ai-craft-internal relative paths (../core/event-bus.js, ../core/types.js) —
