@@ -84,7 +84,7 @@ The same install by hand (each step on its own, an in-cluster LiteLLM or Ollama,
 [`docs/customer-install.md`](docs/customer-install.md). The resulting install command is:
 
 ```bash
-helm install orbital oci://ghcr.io/volkz/charts/orbital --version 0.6.0 -n orbital -f orbital-values.yaml
+helm install orbital oci://ghcr.io/volkz/charts/orbital --version 0.7.0 -n orbital -f orbital-values.yaml
 ```
 
 ## Image provenance
@@ -97,14 +97,14 @@ SLSA provenance are attached as OCI attestations. The image and the chart are si
 keyless (Sigstore); the signing identity and commit SHA are recorded in the public Rekor log.
 
 ```bash
-cosign verify ghcr.io/volkz/orbital:0.6.0 \
-  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.6.0 \
+cosign verify ghcr.io/volkz/orbital:0.7.0 \
+  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.7.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-cosign verify ghcr.io/volkz/charts/orbital:0.6.0 \
-  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.6.0 \
+cosign verify ghcr.io/volkz/charts/orbital:0.7.0 \
+  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.7.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-docker buildx imagetools inspect ghcr.io/volkz/orbital:0.6.0 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/volkz/orbital:0.6.0 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/volkz/orbital:0.7.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/volkz/orbital:0.7.0 --format '{{ json .Provenance }}'
 ```
 
 There is no `latest` tag; pin a version or digest (`image.digest`). Maintainer runbook:
