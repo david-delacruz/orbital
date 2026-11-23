@@ -235,7 +235,8 @@ describe('multi-namespace per-run budget halt is a deferral (ADR 0011 D-budget-d
   test('the single appendVerdict() call site is unchanged', async () => {
     const { readFileSync } = await import('node:fs');
     const src = readFileSync(new URL('./run.ts', import.meta.url), 'utf8');
-    expect(src.match(/await appendVerdict\(/g)).toHaveLength(1);
+    expect(src.match(/await appendVerdictUnlessRepeat\(/g)).toHaveLength(1);
+    expect(src.match(/await appendVerdict\(/g)).toBeNull();
     expect(typeof appendVerdict).toBe('function');
   });
 

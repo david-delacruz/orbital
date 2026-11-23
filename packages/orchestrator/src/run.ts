@@ -4,7 +4,7 @@ import { buildTickSummary, countingRegistry, type ResourceTally } from './tick-s
 import { classifyDiscoveryFailure } from './scope/namespace-lister.js';
 import { scopedGate } from './scope/scoped-gate.js';
 import {
-  appendTickSummary, appendVerdict, BudgetGate, ContextGate, ModelOutputWrongShapeError, SubjectDeliveryGate, createRunObserver, DEFAULT_INVESTIGATION_TIMEOUT_MS,
+  appendTickSummary, appendVerdictUnlessRepeat, computeFingerprint, BudgetGate, ContextGate, ModelOutputWrongShapeError, SubjectDeliveryGate, createRunObserver, DEFAULT_INVESTIGATION_TIMEOUT_MS,
   FAILURE_CAUSE, LOCAL_CLUSTER_ID, clusterScopedStore, scopeInputGate, stampCluster,
   type AuditStore, type DailyBudget, type InputGate, type RepeatIndex, type RunObserver, type TickSummary, type ToolRegistry, type Verdict,
 } from '@orbital/core';
@@ -178,6 +178,9 @@ function buildInconclusiveVerdict(
     affectedAsset: { namespace },
     investigationTrace: { durationSeconds: 0, costEur: 0, steps: [] },
     relatedVerdicts: [],
+    // Without a fingerprint the repeat guard can't recognise the same halted investigation on the
+    // next tick (production, 2026-11: 85 of 96 Inconclusive verdicts were exact repeats).
+    fingerprint: computeFingerprint({ orbit: 'Orchestrator', kind: `inconclusive:${kind}:${reason}`, namespace, asset: {} }),
   };
 }
 
@@ -312,7 +315,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
   let budgetHalted = false;
   let budgetSkippedKinds = 0;
 
-  // NOTE: exactly one appendVerdict() call site below (awaited once, per iteration) -- each
+  // NOTE: exactly one appendVerdictUnlessRepeat() call site below (awaited once, per iteration) -- each
   // failure branch only *builds* an Inconclusive Verdict and records its reason; the append
   // itself happens once, after
   // the branching, per iteration. Investigations still self-append their own successfully-returned
@@ -425,8 +428,7 @@ export async function triggerRun(config: RunConfig): Promise<RunResult> {
 
       if (inconclusiveVerdict && inconclusiveReason && !aborted()) {
         try {
-          inconclusiveVerdict = stampCluster(inconclusiveVerdict, clusterId);
-          await appendVerdict(store, inconclusiveVerdict);
+          inconclusiveVerdict = await appendVerdictUnlessRepeat(store, stampCluster(inconclusiveVerdict, clusterId), config.repeatIndex);
           inconclusive.push({ investigationKind: kind, verdictId: inconclusiveVerdict.id, reason: inconclusiveReason });
           collected.push({ investigationKind: kind, verdict: inconclusiveVerdict });
         } catch (err) {
