@@ -22,7 +22,7 @@
 set -euo pipefail
 set +x +a
 
-ORBITAL_VERSION=${ORBITAL_VERSION:-0.6.0}
+ORBITAL_VERSION=${ORBITAL_VERSION:-0.7.0}
 # A registry mirror keeps the GHCR paths (<registry>/volkz/orbital and <registry>/volkz/charts/orbital). The two path
 # variables and ORBITAL_BOOTSTRAP_PLAIN_HTTP=1 (credentials sent unencrypted) exist for the local-registry test only.
 REGISTRY=ghcr.io

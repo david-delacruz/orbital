@@ -52,7 +52,7 @@ spec:
   source:
     repoURL: ghcr.io/volkz/charts      # an OCI Helm repository: no oci:// prefix, the chart name goes in `chart`
     chart: orbital
-    targetRevision: 0.6.0
+    targetRevision: 0.7.0
     helm:
       releaseName: orbital
       valuesObject:
