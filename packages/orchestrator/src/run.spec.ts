@@ -2,7 +2,7 @@ import { describe, test, expect, vi, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { JsonlAuditStore, ToolRegistry, createRunObserver, type Verdict } from '@orbital/core';
+import { JsonlAuditStore, RepeatIndex, ToolRegistry, createRunObserver, type Verdict } from '@orbital/core';
 import { triggerRun } from './run.js';
 import { ContextGateHaltError } from './instrument-client.js';
 import { fakeLLMClient } from './test-helpers.js';
@@ -153,6 +153,25 @@ describe('triggerRun', () => {
     });
     expect(result.inconclusive).toEqual([{ investigationKind: 'kind-a', verdictId: expect.any(String), reason: 'error' }]);
     expect(runInvestigation).toHaveBeenCalledTimes(2); // kind-b still ran despite kind-a's throw
+  });
+
+  test('the same investigation failing the same way on the next tick is a repeat: one Inconclusive on record', async () => {
+    const { store, filePath } = fakeStore();
+    filePathsToClean.push(filePath);
+    const repeatIndex = new RepeatIndex();
+    const runInvestigation = vi.fn(async () => { throw new Error('k8s api error'); });
+    const config = {
+      namespace: 'ns', store, registry: EMPTY_REGISTRY, repeatIndex,
+      orbit: { kind: 'fake', investigationKinds: ['kind-a'], runInvestigation },
+      triageClient: FAKE_CLIENT, verdictClient: FAKE_CLIENT,
+    };
+    const first = await triggerRun(config);
+    const second = await triggerRun(config);
+    expect(second.inconclusive[0].verdictId).toBe(first.inconclusive[0].verdictId);
+    const verdicts: Verdict[] = [];
+    for await (const e of store.read()) if (e.tool === 'verdict.append') verdicts.push((e.args as { verdict: Verdict }).verdict);
+    expect(verdicts).toHaveLength(1);
+    expect(verdicts[0].fingerprint).toMatch(/^fp-[0-9a-f]{12}$/);
   });
 
   test('an exhausted model account is named on the Inconclusive verdict, without echoing provider text', async () => {
@@ -315,9 +334,9 @@ describe('triggerRun', () => {
     expect(result.delivered).toEqual([]); // kind-a produced nothing deliverable; kind-b self-appended but no delivery target was configured
   });
 
-  test('exactly one grep-countable `await appendVerdict(` call site in run.ts source', () => {
+  test('exactly one grep-countable verdict append call site in run.ts source (through the repeat guard)', () => {
     const src = fs.readFileSync(path.join(__dirname, 'run.ts'), 'utf-8');
-    const matches = src.match(/await appendVerdict\(/g) ?? [];
-    expect(matches).toHaveLength(1);
+    expect(src.match(/await appendVerdictUnlessRepeat\(/g) ?? []).toHaveLength(1);
+    expect(src.match(/await appendVerdict\(/g) ?? []).toHaveLength(0);
   });
 });
