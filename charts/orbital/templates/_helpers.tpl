@@ -310,11 +310,15 @@ lookup's .data values are already base64 — returned as-is, never re-encoded.
 {{- end -}}
 
 {{/*
-SaaS model provider wiring. byoProvider is the stored enum (default openai-compatible, so values
-files without the key, such as the OVH LiteLLM install, keep their behaviour).
+SaaS model provider wiring. byoProvider is the stored enum, or, when models.byo.provider is empty,
+inferred: a baseUrl means openai-compatible (so values files without the key, such as the OVH
+LiteLLM install, keep their behaviour), no baseUrl means anthropic (a bare install needs only a key).
 */}}
 {{- define "orbital.byoProvider" -}}
-{{ .Values.models.byo.provider | default "openai-compatible" }}
+{{- if .Values.models.byo.provider -}}{{ .Values.models.byo.provider }}
+{{- else if .Values.models.byo.baseUrl -}}openai-compatible
+{{- else -}}anthropic
+{{- end -}}
 {{- end -}}
 
 {{/*

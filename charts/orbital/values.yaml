@@ -213,10 +213,11 @@ models:
       namespaceSelector: {}
       port: 8080
   byo:
-    # openai-compatible (default; in-cluster LiteLLM/vLLM/Ollama or any OpenAI-compatible URL, needs
-    # baseUrl) | anthropic | openai (SaaS APIs, need only a key and no baseUrl).
+    # anthropic | openai (SaaS APIs, need only a key and no baseUrl) | openai-compatible (in-cluster
+    # LiteLLM/vLLM/Ollama or any OpenAI-compatible URL, needs baseUrl).
+    # Empty (default) = openai-compatible when baseUrl is set, otherwise anthropic.
     # See docs/model-providers.md.
-    provider: "openai-compatible"
+    provider: ""
     # OpenAI-compatible base URL (provider openai-compatible), or an optional gateway root WITHOUT
     # /v1 (provider anthropic). Empty for anthropic/openai = the provider public API.
     baseUrl: ""

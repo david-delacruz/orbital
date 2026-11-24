@@ -137,10 +137,20 @@ done
 render --set-string models.byo.apiKey=K1 --set models.local.existingSecret=ext >/dev/null
 echo "ok: apikey-and-existingsecret-conflict"
 
-# 8. schema-missing-byo-baseurl-only (models.local is optional; byo defaults to openai-compatible and needs a baseUrl)
-if err=$(helm template orbital "$CHART" --set 'network.apiServer.cidrs={10.96.0.1/32}' 2>&1); then echo "FAIL: expected schema/gate error"; exit 1; fi
-must 'models.byo.baseUrl' "$err"; mustnot 'models.local.baseUrl' "$err"
-echo "ok: schema-missing-byo-baseurl-only"
+# 8. bare-install-needs-a-key (models.local is optional; with no provider and no baseUrl, byo is anthropic and the
+# only thing missing is the key, so the error says how to set it rather than failing on a schema rule)
+if err=$(helm template orbital "$CHART" --set 'network.apiServer.cidrs={10.96.0.1/32}' 2>&1); then echo "FAIL: expected missing-key error"; exit 1; fi
+must 'No anthropic API key' "$err"; must 'models.byo.existingSecret=orbital-model-key' "$err"; mustnot 'models.local.baseUrl' "$err"
+out=$(helm template orbital "$CHART" --set 'network.apiServer.cidrs={10.96.0.1/32}' --set models.byo.existingSecret=k)
+must '{ name: ORBITAL_MODEL_BYO_PROVIDER, value: "anthropic" }' "$out"
+out=$(helm template orbital "$CHART" --set 'network.apiServer.cidrs={10.96.0.1/32}' --set-string models.byo.apiKey=sk-x)
+must '{ name: ORBITAL_MODEL_BYO_PROVIDER, value: "anthropic" }' "$out"
+if err=$(helm template orbital "$CHART" --set 'network.apiServer.cidrs={10.96.0.1/32}' --set models.byo.provider=openai --set models.byo.model=gpt-5 2>&1); then echo "FAIL: expected missing-key error for openai"; exit 1; fi
+must 'No openai API key' "$err"
+# an explicit openai-compatible without baseUrl still names baseUrl
+if err=$(helm template orbital "$CHART" --set 'network.apiServer.cidrs={10.96.0.1/32}' --set models.byo.provider=openai-compatible 2>&1); then echo "FAIL: expected baseUrl error"; exit 1; fi
+must 'models.byo.baseUrl' "$err"
+echo "ok: bare-install-needs-a-key"
 
 # 9. schema-bad-cidr
 if err=$(render --set network.apiServer.cidrs=null --set network.kubernetesServiceCIDR=not-a-cidr 2>&1); then echo "FAIL: expected CIDR schema error"; exit 1; fi

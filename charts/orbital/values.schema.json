@@ -52,6 +52,7 @@
           "properties": {
             "provider": {
               "enum": [
+                "",
                 "anthropic",
                 "openai",
                 "openai-compatible"
