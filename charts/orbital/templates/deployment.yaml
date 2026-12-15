@@ -1,6 +1,10 @@
 {{- if and (eq (include "orbital.byoProvider" .) "openai-compatible") (not .Values.models.byo.baseUrl) }}
 {{- fail "models.byo.baseUrl is required for provider openai-compatible (or set models.byo.provider=anthropic|openai to use a SaaS API with just a key)" }}
 {{- end }}
+{{- $byoProvider := include "orbital.byoProvider" . }}
+{{- if and (has $byoProvider (list "anthropic" "openai")) (not .Values.models.byo.baseUrl) (not .Values.models.byo.existingSecret) (eq (include "orbital.modelKeyB64" (dict "root" . "tier" "byo")) ("stub" | b64enc)) }}
+{{- fail (printf "No %s API key: Orbital needs one to write verdicts. Create a Secret with the key (kubectl -n %s create secret generic orbital-model-key --from-literal=api-key=<your key>) and set models.byo.existingSecret=orbital-model-key, or run orbital-bootstrap.sh, which does both. For an in-cluster model instead, set models.byo.baseUrl (docs/model-providers.md)." $byoProvider .Release.Namespace) }}
+{{- end }}
 {{- if and (eq (include "orbital.byoProvider" .) "openai") (not .Values.models.byo.model) }}
 {{- fail "models.byo.model is required for provider openai" }}
 {{- end }}

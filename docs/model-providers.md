@@ -23,7 +23,7 @@ boundary, egress and daily cap in its NOTES.
 |---|---|---|
 | `anthropic` | `claude-sonnet-5-5` | `claude-haiku-5-5` |
 | `openai` | none, `models.byo.model` is required | same as `model` |
-| `openai-compatible` (default) | `byo-verdict` | same as `model` |
+| `openai-compatible` | `byo-verdict` | same as `model` |
 
 Documented Anthropic IDs and list prices (USD per million input/output tokens): `claude-sonnet-5-5`
 $2/$10, `claude-opus-5-5` $4/$20, `claude-haiku-5-5` $0.10/$0.50 (up to 100K-token prompts), `claude-fable-5-1` $10/$50.
@@ -36,8 +36,10 @@ appends `/v1/messages`); the chart passes it as `ANTHROPIC_BASE_URL`. For an in-
 
 ## Keeping an in-cluster model (LiteLLM, vLLM, Ollama)
 
-Nothing changes for OpenAI-compatible endpoints. No `provider` key means `openai-compatible`, which
-needs `baseUrl` and a pod/namespace selector for the NetworkPolicy:
+Nothing changes for OpenAI-compatible endpoints. No `provider` key (or an empty one) with a `baseUrl` set means
+`openai-compatible`, which needs a pod/namespace selector for the NetworkPolicy. With neither a `provider` nor a
+`baseUrl`, the provider is `anthropic`, and the install stops with a message naming the missing key until
+`models.byo.existingSecret` (or `apiKey`) is set:
 
 ```yaml
 models:
