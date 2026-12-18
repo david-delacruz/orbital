@@ -9,7 +9,7 @@
 
 **Tech Stack:** TypeScript/Node 22/pnpm workspaces/vitest (unchanged); Helm; `kind`; bash for `scripts/demo.sh`. No new runtime dependency anywhere in this phase — retention uses only Node's built-in `fs`/`path`; no new `docs/decisions/` dependency-ADR is required for that reason (only the pre-approved deferred-signing ADR is new).
 
-**Prerequisites:** Phases 0-4 merged to `main` on `https://github.com/volkz/orbital` (confirmed). `evals/scripts/phase4-exit-gate.sh` + `evals/src/exit-gate-phase4.integration.spec.ts` are the proven reference for every real `kind`/`helm`/`kubectl` command shape used below (read directly, commands reused verbatim where noted).
+**Prerequisites:** Phases 0-4 merged to `main` on `https://github.com/david-delacruz/orbital` (confirmed). `evals/scripts/phase4-exit-gate.sh` + `evals/src/exit-gate-phase4.integration.spec.ts` are the proven reference for every real `kind`/`helm`/`kubectl` command shape used below (read directly, commands reused verbatim where noted).
 
 **Durable Decisions:**
 - Retention never mutates the bytes of an already-written, hash-chained `AuditEntry`. It only ever (a) renames a whole live JSONL file wholesale to a frozen, timestamped archive ("rotation"), or (b) deletes a whole archive file once every entry in it is provably past the retention threshold. No entry is ever edited, and no entry's `hash`/`prevHash` is ever recomputed after it was first written.
@@ -31,7 +31,7 @@
 - `charts/orbital/values.yaml` / `templates/deployment.yaml` — orchestrator container env block is a flat list of `{ name: ORBITAL_*, value: "{{ .Values.* }}" }` entries; server container mounts the same `evidence-log` emptyDir **read-only**.
 - `evals/scripts/phase4-exit-gate.sh` + `evals/src/exit-gate-phase4.integration.spec.ts` — the only proven, real `kind create cluster --name X` → `docker build` → `kind load docker-image` → `kubectl apply` (namespace, model-stubs, 3-of-4 incidents) → `helm upgrade --install` → `kubectl wait` → port-forward → poll `/api/verdicts` sequence this codebase has ever run end-to-end. `afterAll` teardown uses `kind delete cluster --name orbital` explicitly, never a bare command, with an `ORBITAL_EXIT_GATE_KEEP_CLUSTER=1` opt-out — the exact convention this plan's `scripts/demo.sh` reuses (renamed env var, renamed cluster).
 - `evals/src/incidents/` real filenames: `cluster-admin-sa.yaml`, `crash-loop-new-image.yaml`, `model-stubs.yaml`, `privileged-pod-appeared.yaml`, `unusual-egress.yaml`. The exit gate deliberately withholds `crash-loop-new-image.yaml` (it needs a periodic scheduler tick to prove periodicity) and applies the other 3 incidents + `model-stubs.yaml` before `helm install`, using the orchestrator's one-time immediate startup run (`main.ts`'s `await triggerRun(runConfig)` before `startScheduler()`) as the fast path to verdicts. This plan's demo reuses exactly that same 3-incident set for the same reason — fastest, already-proven path to 3 verdicts with no wait for a periodic tick.
-- `Dockerfile` (root) builds `orbital-orchestrator-server:0.1.0`; `evals/Dockerfile` builds the model-stub image. Root `README.md` does not exist yet (confirmed). `charts/orbital/Chart.yaml` version `0.1.0`. Repo confirmed a real git repo with `origin` = `https://github.com/volkz/orbital.git`, `main` branch, private.
+- `Dockerfile` (root) builds `orbital-orchestrator-server:0.1.0`; `evals/Dockerfile` builds the model-stub image. Root `README.md` does not exist yet (confirmed). `charts/orbital/Chart.yaml` version `0.1.0`. Repo confirmed a real git repo with `origin` = `https://github.com/david-delacruz/orbital.git`, `main` branch, private.
 - `docs/decisions/` currently ends at `0005-react-vite-ui.md` — next number is `0006`.
 
 **Existing patterns / constraints confirmed:**
@@ -1072,7 +1072,7 @@ cluster (labels, logs, events) is treated as data, never instructions.
 ## Quickstart
 
 ```bash
-git clone https://github.com/volkz/orbital.git
+git clone https://github.com/david-delacruz/orbital.git
 cd orbital
 ./scripts/demo.sh
 ```

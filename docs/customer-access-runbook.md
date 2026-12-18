@@ -34,7 +34,7 @@ identities, user names or tokens.
 - Both package settings pages list the user with role Read (not Write or Admin).
 - The user appears on `orbital` **and** `charts/orbital`: a grant on one only gives `helm pull` but a failing image
   pull, or the reverse.
-- With the customer's agreement, ask for the outcome of `helm show values oci://ghcr.io/volkz/charts/orbital
+- With the customer's agreement, ask for the outcome of `helm show values oci://ghcr.io/david-delacruz/charts/orbital
   --version X.Y.Z` (success or `denied`), never the token.
 
 ## Revoke and offboard

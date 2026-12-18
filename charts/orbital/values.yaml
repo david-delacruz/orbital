@@ -18,7 +18,7 @@ watch:
 image:
   # Published multi-arch image. Override repository for a mirror/fork; production k3s overrides
   # repository+tag with a locally imported image (k8s-apps/orbital/values-ovh.yaml).
-  repository: ghcr.io/volkz/orbital
+  repository: ghcr.io/david-delacruz/orbital
   tag: ""        # "" = the chart's appVersion
   digest: ""     # optional "sha256:<64 hex>"; when set, the image is pulled by digest and tag is ignored
   pullPolicy: IfNotPresent

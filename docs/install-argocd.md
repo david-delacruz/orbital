@@ -3,7 +3,7 @@
 Orbital is a plain Helm chart in an OCI registry, so Argo CD installs it like any other chart. Three things differ from a
 `helm install`, and the install kit's `orbital-bootstrap.sh --argocd` handles all three:
 
-1. **Argo CD needs a credential for the private chart.** The chart lives at `ghcr.io/volkz/charts/orbital`, which is
+1. **Argo CD needs a credential for the private chart.** The chart lives at `ghcr.io/david-delacruz/charts/orbital`, which is
    private (ADR 0016). Argo CD reads it with a repository Secret holding your GitHub user and `read:packages` token.
 2. **The Secrets must exist before the first sync.** The image pull Secret and the model key Secret are created
    outside Git (never commit a token or a key). The Application only names them.
@@ -50,7 +50,7 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: ghcr.io/volkz/charts      # an OCI Helm repository: no oci:// prefix, the chart name goes in `chart`
+    repoURL: ghcr.io/david-delacruz/charts      # an OCI Helm repository: no oci:// prefix, the chart name goes in `chart`
     chart: orbital
     targetRevision: 0.7.0
     helm:
@@ -104,7 +104,7 @@ metadata:
 stringData:
   type: helm
   name: orbital
-  url: ghcr.io/volkz/charts
+  url: ghcr.io/david-delacruz/charts
   enableOCI: "true"
   username: <github-user>
   password: <token with only read:packages>

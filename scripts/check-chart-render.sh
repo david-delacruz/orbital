@@ -786,7 +786,7 @@ APPV=$(helm show chart "$CHART" | awk '/^appVersion:/{gsub(/"/,"",$2);print $2}'
 
 # 26. dist-default-image: published image at appVersion on exactly the 3 containers
 out=$(render)
-eqn "$(count "image: \"ghcr.io/volkz/orbital:$APPV\"" "$out")" 2 dist-default-image
+eqn "$(count "image: \"ghcr.io/david-delacruz/orbital:$APPV\"" "$out")" 2 dist-default-image
 echo "ok: dist-default-image"
 
 # 27. dist-image-override
@@ -803,7 +803,7 @@ echo "ok: dist-production-shape"
 # 29. dist-digest (E8): digest wins over tag
 D=sha256:$(printf 'a%.0s' $(seq 64))
 out=$(render --set image.digest=$D)
-eqn "$(count "image: \"ghcr.io/volkz/orbital@$D\"" "$out")" 2 dist-digest
+eqn "$(count "image: \"ghcr.io/david-delacruz/orbital@$D\"" "$out")" 2 dist-digest
 echo "ok: dist-digest"
 
 # 30. dist-schema-bad-digest

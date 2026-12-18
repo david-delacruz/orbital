@@ -19,7 +19,7 @@ With an Anthropic key, by hand (pull secret: see Images below):
 ```bash
 kubectl create namespace orbital
 kubectl -n orbital create secret generic orbital-model-key --from-file=api-key=/dev/stdin <<<"$ANTHROPIC_API_KEY"
-helm install orbital oci://ghcr.io/volkz/charts/orbital --version 0.7.0 -n orbital \
+helm install orbital oci://ghcr.io/david-delacruz/charts/orbital --version 0.7.0 -n orbital \
   --set models.byo.provider=anthropic --set models.byo.existingSecret=orbital-model-key \
   --set 'imagePullSecrets[0].name=ghcr-pull'
 ```
@@ -40,7 +40,7 @@ network:
 EOF
 kubectl create namespace orbital
 kubectl -n orbital create secret generic orbital-llm --from-literal=api-key="$LLM_API_KEY"
-helm install orbital oci://ghcr.io/volkz/charts/orbital --version 0.7.0 -n orbital -f orbital-values.yaml \
+helm install orbital oci://ghcr.io/david-delacruz/charts/orbital --version 0.7.0 -n orbital -f orbital-values.yaml \
   --set models.local.existingSecret=orbital-llm --set models.byo.existingSecret=orbital-llm
 kubectl -n orbital port-forward svc/orbital-server 8080:80   # then open http://localhost:8080
 ```
@@ -49,7 +49,7 @@ Adjust the URLs and selectors to your model Service.
 
 ## Images
 
-The chart defaults to `ghcr.io/volkz/orbital:<chart appVersion>` (amd64 and arm64). Override
+The chart defaults to `ghcr.io/david-delacruz/orbital:<chart appVersion>` (amd64 and arm64). Override
 `image.repository` / `image.tag` for a mirror or a locally imported image, or set `image.digest`
 (`sha256:...`) to pull by digest. There is no `latest` tag; pin a version or digest.
 
@@ -234,7 +234,7 @@ Set `clusters:` to also observe other Kubernetes clusters, read-only, from this 
 
 ## Provenance
 
-- Images and charts are built by `.github/workflows/release.yml` in `volkz/orbital` from a `vX.Y.Z`
+- Images and charts are built by `.github/workflows/release.yml` in `david-delacruz/orbital` from a `vX.Y.Z`
   tag, only after the CI gate passes.
 - The source repository is private, so the provenance identifies a repository and commit you cannot
   browse.
@@ -245,14 +245,14 @@ Set `clusters:` to also observe other Kubernetes clusters, read-only, from this 
   SHA are recorded in the public Rekor transparency log.
 
 ```bash
-cosign verify ghcr.io/volkz/orbital:0.7.0 \
-  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.7.0 \
+cosign verify ghcr.io/david-delacruz/orbital:0.7.0 \
+  --certificate-identity https://github.com/david-delacruz/orbital/.github/workflows/release.yml@refs/tags/v0.7.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-cosign verify ghcr.io/volkz/charts/orbital:0.7.0 \
-  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.7.0 \
+cosign verify ghcr.io/david-delacruz/charts/orbital:0.7.0 \
+  --certificate-identity https://github.com/david-delacruz/orbital/.github/workflows/release.yml@refs/tags/v0.7.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-docker buildx imagetools inspect ghcr.io/volkz/orbital:0.7.0 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/volkz/orbital:0.7.0 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/david-delacruz/orbital:0.7.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/david-delacruz/orbital:0.7.0 --format '{{ json .Provenance }}'
 ```
 
 There is no `latest` tag; pin a version or digest (`image.digest`).

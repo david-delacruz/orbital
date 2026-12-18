@@ -44,11 +44,11 @@ docs_case() {
   echo "ok: docs ($ver, '$line') -> $want"
 }
 
-docs_case 0.3.0 'helm install orbital oci://ghcr.io/volkz/charts/orbital --version 0.3.0 -n orbital' pass
-docs_case 0.3.0 'helm install orbital oci://ghcr.io/volkz/charts/orbital --version 0.2.0 -n orbital' fail
-docs_case 0.3.0 'cosign verify ghcr.io/volkz/orbital:0.2.0 \' fail
-docs_case 0.3.0 'cosign verify ghcr.io/volkz/charts/orbital:0.3.0 \' pass
-docs_case 0.3.0 '  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/v0.2.0 \' fail
+docs_case 0.3.0 'helm install orbital oci://ghcr.io/david-delacruz/charts/orbital --version 0.3.0 -n orbital' pass
+docs_case 0.3.0 'helm install orbital oci://ghcr.io/david-delacruz/charts/orbital --version 0.2.0 -n orbital' fail
+docs_case 0.3.0 'cosign verify ghcr.io/david-delacruz/orbital:0.2.0 \' fail
+docs_case 0.3.0 'cosign verify ghcr.io/david-delacruz/charts/orbital:0.3.0 \' pass
+docs_case 0.3.0 '  --certificate-identity https://github.com/david-delacruz/orbital/.github/workflows/release.yml@refs/tags/v0.2.0 \' fail
 docs_case 0.3.0-rc.1 'helm install --version 0.3.0-rc.1' pass
 docs_case 0.3.0 'no pinned version here' pass
 docs_case 0.3.0 '    targetRevision: 0.3.0' pass
