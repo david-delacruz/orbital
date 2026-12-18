@@ -23,11 +23,11 @@ set -euo pipefail
 set +x +a
 
 ORBITAL_VERSION=${ORBITAL_VERSION:-0.7.0}
-# A registry mirror keeps the GHCR paths (<registry>/volkz/orbital and <registry>/volkz/charts/orbital). The two path
+# A registry mirror keeps the GHCR paths (<registry>/david-delacruz/orbital and <registry>/david-delacruz/charts/orbital). The two path
 # variables and ORBITAL_BOOTSTRAP_PLAIN_HTTP=1 (credentials sent unencrypted) exist for the local-registry test only.
 REGISTRY=ghcr.io
-IMAGE_PATH=${ORBITAL_IMAGE_PATH:-volkz/orbital}
-CHART_PATH=${ORBITAL_CHART_PATH:-volkz/charts}
+IMAGE_PATH=${ORBITAL_IMAGE_PATH:-david-delacruz/orbital}
+CHART_PATH=${ORBITAL_CHART_PATH:-david-delacruz/charts}
 PLAIN_HTTP=${ORBITAL_BOOTSTRAP_PLAIN_HTTP:-0}
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -186,7 +186,7 @@ values_body() {
   printf '%s    existingSecret: orbital-model-key\n' "$p"
   printf '%simagePullSecrets:\n%s  - name: ghcr-pull\n' "$p" "$p"
   printf '%sserver:\n%s  readAuth:\n%s    enabled: true\n%s    basic:\n%s      existingSecret: orbital-read-auth\n' "$p" "$p" "$p" "$p" "$p"
-  if [ "$REGISTRY/$IMAGE_PATH" != ghcr.io/volkz/orbital ]; then
+  if [ "$REGISTRY/$IMAGE_PATH" != ghcr.io/david-delacruz/orbital ]; then
     printf '%simage:\n%s  repository: %s\n' "$p" "$p" "$REGISTRY/$IMAGE_PATH"
   fi
   if [ -n "${CIDRS:-}" ]; then

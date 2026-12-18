@@ -36,7 +36,7 @@ create the Secret from a manifest piped to `kubectl apply -f -`.)
 **Install or upgrade** with the controller named, so the NetworkPolicy lets only its pods reach the server:
 
 ```bash
-helm upgrade --install orbital oci://ghcr.io/volkz/charts/orbital --version <X.Y.Z> -n orbital \
+helm upgrade --install orbital oci://ghcr.io/david-delacruz/charts/orbital --version <X.Y.Z> -n orbital \
   --set server.readAuth.enabled=true \
   --set server.readAuth.basic.existingSecret=orbital-read-auth \
   --set ingress.enabled=true \

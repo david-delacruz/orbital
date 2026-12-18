@@ -100,7 +100,7 @@ done < "$T/kubectl.argv"
 grep -qE -- '^--context ctx-a create namespace orbital --dry-run=client -o yaml$' "$T/kubectl.argv" || fail "namespace not created"
 grep -qE -- '^--context ctx-a -n orbital create secret generic ghcr-pull ' "$T/kubectl.argv" || fail "pull secret not created via create-pull-secret.sh"
 grep -qF -- 'user = "octo-tester:' "$T/curl.stdin" || fail "registry check did not use the GitHub user"
-grep -qF -- "https://ghcr.io/v2/volkz/orbital/tags/list" "$T/curl.stdin" || fail "registry check did not read the Orbital image package"
+grep -qF -- "https://ghcr.io/v2/david-delacruz/orbital/tags/list" "$T/curl.stdin" || fail "registry check did not read the Orbital image package"
 grep -qE -- '^--context ctx-a -n orbital create secret generic orbital-model-key --from-file=api-key=/dev/stdin --dry-run=client -o yaml$' "$T/kubectl.argv" \
   || fail "model key Secret not created from stdin"
 [ "$(cat "$(stdin_with "$FAKE_KEY")")" = "$FAKE_KEY" ] || fail "model key on kubectl's stdin is not exactly the key"
@@ -130,7 +130,7 @@ ok "the login Secret gets a random 32-character password over stdin; it is print
 
 grep -qE -- "^registry login ghcr.io -u octo-tester --password-stdin$" "$T/helm.argv" || fail "helm registry login not via --password-stdin"
 [ "$(cat "$T/helm.stdin.login")" = "$FAKE_TOKEN" ] || fail "helm login stdin is not exactly the token"
-grep -qE -- "^--kube-context ctx-a upgrade --install orbital oci://ghcr.io/volkz/charts/orbital --version $CHART_VERSION -n orbital -f $T/out.d/orbital-values.yaml --wait --timeout 10m$" "$T/helm.argv" \
+grep -qE -- "^--kube-context ctx-a upgrade --install orbital oci://ghcr.io/david-delacruz/charts/orbital --version $CHART_VERSION -n orbital -f $T/out.d/orbital-values.yaml --wait --timeout 10m$" "$T/helm.argv" \
   || fail "helm upgrade --install call is not as expected: $(cat "$T/helm.argv")"
 grep -qE -- '^registry logout ghcr.io$' "$T/helm.argv" || fail "helm registry logout not run"
 ok "helm logs in over stdin, installs the pinned OCI chart with --wait, and logs out"
@@ -147,9 +147,9 @@ ok "an existing login Secret is kept; --with-samples applies the sample incident
 run_b "$(printf '%s\n%s\n' "$FAKE_TOKEN" "$FAKE_KEY")" --context c --github-user u --namespace obs --provider openai --model gpt-5 --registry mirror.example:5000
 [ "$RC" = 0 ] || fail "openai/mirror: exit $RC ($ERR)"
 grep -qx '    provider: openai' "$T/out.d/orbital-values.yaml" && grep -qx '    model: gpt-5' "$T/out.d/orbital-values.yaml" || fail "openai values"
-grep -qx '  repository: mirror.example:5000/volkz/orbital' "$T/out.d/orbital-values.yaml" || fail "mirror image repository not set"
-grep -qF -- "oci://mirror.example:5000/volkz/charts/orbital" "$T/helm.argv" || fail "mirror chart not used"
-grep -qF -- "https://mirror.example:5000/v2/volkz/orbital/tags/list" "$T/curl.stdin" || fail "mirror not registry-checked"
+grep -qx '  repository: mirror.example:5000/david-delacruz/orbital' "$T/out.d/orbital-values.yaml" || fail "mirror image repository not set"
+grep -qF -- "oci://mirror.example:5000/david-delacruz/charts/orbital" "$T/helm.argv" || fail "mirror chart not used"
+grep -qF -- "https://mirror.example:5000/v2/david-delacruz/orbital/tags/list" "$T/curl.stdin" || fail "mirror not registry-checked"
 grep -qE -- '^--context c -n obs create secret generic orbital-model-key ' "$T/kubectl.argv" || fail "--namespace ignored"
 no_secret_anywhere "openai/mirror"
 ok "--provider openai --model, --namespace and --registry are honoured"
@@ -163,11 +163,11 @@ A="$T/out.d/orbital-application.yaml"
 no_secret_anywhere "argocd path"
 repo=$(stdin_with "argocd.argoproj.io/secret-type: repository")
 [ -n "$repo" ] || fail "no Argo CD repository Secret applied"
-grep -qx "  password: $FAKE_TOKEN" "$repo" && grep -qx '  url: ghcr.io/volkz/charts' "$repo" && grep -qx '  enableOCI: "true"' "$repo" \
+grep -qx "  password: $FAKE_TOKEN" "$repo" && grep -qx '  url: ghcr.io/david-delacruz/charts' "$repo" && grep -qx '  enableOCI: "true"' "$repo" \
   && grep -qx '  type: helm' "$repo" && grep -qx '  namespace: argocd' "$repo" || fail "repository Secret shape: $(sed 's/password: .*/password: <redacted>/' "$repo")"
 grep -qE -- '^--context ctx-a apply --server-side --field-manager=orbital-bootstrap --force-conflicts -f -$' "$T/kubectl.argv" || fail "repository Secret not server-side applied"
 grep -qx "    targetRevision: $CHART_VERSION" "$A" || fail "Application targetRevision is not $CHART_VERSION"
-grep -qx '    repoURL: ghcr.io/volkz/charts' "$A" && grep -qx '    chart: orbital' "$A" || fail "Application source"
+grep -qx '    repoURL: ghcr.io/david-delacruz/charts' "$A" && grep -qx '    chart: orbital' "$A" || fail "Application source"
 grep -qF -- 'cidrs: ["10.96.0.1/32", "172.18.0.2/32", "fd00::1/128"]' "$A" || fail "API server CIDRs not detected/deduplicated: $(grep cidrs "$A")"
 ! grep -qE -- '^--context ctx-a apply -f ' "$T/kubectl.argv" || fail "Application applied without --apply"
 cp "$A" "$T/application.yaml"
@@ -183,7 +183,7 @@ ok "--apply applies the Application; --argocd-namespace is honoured"
 grep -qx '  name: orbital' "$T/application.yaml" && grep -qx '      releaseName: orbital' "$T/application.yaml" || fail "default Application/release name is not orbital"
 run_b "$(printf '%s\n%s\n' "$FAKE_TOKEN" "$FAKE_KEY")" --context c --github-user u --namespace orbital-customer --release orbital-customer
 [ "$RC" = 0 ] || fail "--release helm: exit $RC ($ERR)"
-grep -qE -- "^--kube-context c upgrade --install orbital-customer oci://ghcr.io/volkz/charts/orbital --version $CHART_VERSION -n orbital-customer " "$T/helm.argv" \
+grep -qE -- "^--kube-context c upgrade --install orbital-customer oci://ghcr.io/david-delacruz/charts/orbital --version $CHART_VERSION -n orbital-customer " "$T/helm.argv" \
   || fail "--release not used for the Helm release: $(grep upgrade "$T/helm.argv")"
 run_b "$(printf '%s\n%s\n' "$FAKE_TOKEN" "$FAKE_KEY")" --context c --github-user u --namespace orbital-customer --release orbital-customer --argocd
 [ "$RC" = 0 ] || fail "--release argocd: exit $RC ($ERR)"

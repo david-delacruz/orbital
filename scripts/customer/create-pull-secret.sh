@@ -2,7 +2,7 @@
 # Create (or update) the image pull Secret a customer needs for the private Orbital packages (ADR 0016).
 #
 #   export ORBITAL_PULL_USER=<your GitHub user name>
-#   printf %s "$TOKEN" | bash create-pull-secret.sh --context <kube-context> --namespace <ns> [--name ghcr-pull] [--server ghcr.io] [--repository volkz/orbital] [--plain-http]
+#   printf %s "$TOKEN" | bash create-pull-secret.sh --context <kube-context> --namespace <ns> [--name ghcr-pull] [--server ghcr.io] [--repository david-delacruz/orbital] [--plain-http]
 #
 # The token (a classic PAT with only read:packages) is read from stdin and from nowhere else: there is no token flag
 # and no environment variable for it. It lives in one unexported shell variable of this process, is never put on a
@@ -17,12 +17,12 @@ set +x +a
 
 usage() {
   cat >&2 <<'EOF'
-usage: printf %s "$TOKEN" | ORBITAL_PULL_USER=<github-user> create-pull-secret.sh --context <ctx> --namespace <ns> [--name ghcr-pull] [--server ghcr.io] [--repository volkz/orbital] [--plain-http]
+usage: printf %s "$TOKEN" | ORBITAL_PULL_USER=<github-user> create-pull-secret.sh --context <ctx> --namespace <ns> [--name ghcr-pull] [--server ghcr.io] [--repository david-delacruz/orbital] [--plain-http]
   --context     kubectl context to write to (required, never defaulted)
   --namespace   namespace of the Secret (required, never defaulted)
   --name        Secret name (default ghcr-pull)
   --server      registry host (default ghcr.io)
-  --repository  image repository whose Read access is checked (default volkz/orbital)
+  --repository  image repository whose Read access is checked (default david-delacruz/orbital)
   --plain-http  check the registry over http instead of https (local test registries only: the check then sends the
                 credentials unencrypted; never use it for ghcr.io)
 The token is read from stdin only (a pipe or a redirect, not a terminal).
@@ -38,7 +38,7 @@ CONTEXT=""
 NAMESPACE=""
 NAME=ghcr-pull
 SERVER=ghcr.io
-REPO=volkz/orbital
+REPO=david-delacruz/orbital
 SCHEME=https
 while [ "$#" -gt 0 ]; do
   case "$1" in

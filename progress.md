@@ -784,8 +784,8 @@ replayed.
 
 ## 2026-09-10 — GitHub: repo created under `volkz` (private), all work pushed, `gh` account restored to `david-gracia`
 
-Created `https://github.com/volkz/orbital` (private), pushed all local commits to `main`
-(`gh repo create volkz/orbital --private --source=. --remote=origin --push`), then switched the
+Created `https://github.com/david-delacruz/orbital` (private), pushed all local commits to `main`
+(`gh repo create david-delacruz/orbital --private --source=. --remote=origin --push`), then switched the
 active `gh` CLI account back to `david-gracia`
 (`gh auth switch --hostname github.com --user david-gracia`). Added `.gitignore` entries for
 `.claude/` and `packages/core/scratch_hunt_tmp/` (the latter blocked from direct deletion by a

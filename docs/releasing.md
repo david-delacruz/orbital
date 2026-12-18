@@ -43,7 +43,7 @@ and links them to the repository through the `org.opencontainers.image.source` l
 - If the packages are ever made public (not the plan): confirm first the right to distribute the code ported from
   `shield` and `ai-craft` (compiled, unminified ESM ships in the image; ADR 0009, Visibility, Option C), then prove
   the anonymous path: `helm pull`/`docker buildx imagetools inspect` without any login, and a kind install from
-  `oci://ghcr.io/volkz/charts/orbital`.
+  `oci://ghcr.io/david-delacruz/charts/orbital`.
 
 ## Recovering a partial release
 
@@ -53,7 +53,7 @@ in the GitHub package settings yourself and re-run. The workflow never overwrite
 
 ## Provenance
 
-Images and charts are built by `.github/workflows/release.yml` in `volkz/orbital` from a `vX.Y.Z`
+Images and charts are built by `.github/workflows/release.yml` in `david-delacruz/orbital` from a `vX.Y.Z`
 tag, only after the CI gate passes. The source repository is private, so the provenance identifies a
 repository and commit you cannot browse. The base image `node:22-alpine` is pinned by digest, the
 container runs as uid/gid 1000, and the image is multi-arch (amd64 + arm64). An SBOM (SPDX) and SLSA
@@ -61,14 +61,14 @@ provenance are attached as OCI attestations. The image and the chart are signed 
 (Sigstore); the signing identity and commit SHA are recorded in the public Rekor log.
 
 ```bash
-cosign verify ghcr.io/volkz/orbital:X.Y.Z \
-  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/vX.Y.Z \
+cosign verify ghcr.io/david-delacruz/orbital:X.Y.Z \
+  --certificate-identity https://github.com/david-delacruz/orbital/.github/workflows/release.yml@refs/tags/vX.Y.Z \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-cosign verify ghcr.io/volkz/charts/orbital:X.Y.Z \
-  --certificate-identity https://github.com/volkz/orbital/.github/workflows/release.yml@refs/tags/vX.Y.Z \
+cosign verify ghcr.io/david-delacruz/charts/orbital:X.Y.Z \
+  --certificate-identity https://github.com/david-delacruz/orbital/.github/workflows/release.yml@refs/tags/vX.Y.Z \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-docker buildx imagetools inspect ghcr.io/volkz/orbital:X.Y.Z --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/volkz/orbital:X.Y.Z --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/david-delacruz/orbital:X.Y.Z --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/david-delacruz/orbital:X.Y.Z --format '{{ json .Provenance }}'
 ```
 
 There is no `latest` tag; pin a version or digest (`image.digest`).

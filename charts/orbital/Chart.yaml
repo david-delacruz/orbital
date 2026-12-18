@@ -3,8 +3,8 @@ name: orbital
 description: Read-only AI agents in orbit around one Kubernetes cluster, correlated into verdicts.
 version: 0.7.0
 appVersion: "0.7.0"
-home: https://github.com/volkz/orbital
+home: https://github.com/david-delacruz/orbital
 sources:
-  - https://github.com/volkz/orbital
+  - https://github.com/david-delacruz/orbital
 annotations:
   artifacthub.io/license: LicenseRef-Orbital-Beta-Evaluation

@@ -95,7 +95,7 @@ grep -qF -- "--config -" "$T/curl.argv" || fail "curl was not given --config -"
 if grep -qE -- '(^| )(-u|--user)( |$)' "$T/curl.argv"; then fail "curl was given -u/--user on argv"; fi
 grep -qF -- "$USERNAME:$FAKE" "$T/curl.stdin" || fail "curl config on stdin does not hold user:token"
 grep -qF -- "https://ghcr.io/v2/" "$T/curl.stdin" || fail "default registry server is not ghcr.io"
-grep -qF -- "https://ghcr.io/v2/volkz/orbital/tags/list" "$T/curl.stdin" || fail "the package read (tags/list of volkz/orbital) was not checked"
+grep -qF -- "https://ghcr.io/v2/david-delacruz/orbital/tags/list" "$T/curl.stdin" || fail "the package read (tags/list of david-delacruz/orbital) was not checked"
 ok "registry check passes the credentials to curl on stdin only and reads the package's tag list"
 
 # 3. the Secret: explicit context and namespace on every kubectl call, name ghcr-pull, type, stdin-sourced file
@@ -125,7 +125,7 @@ grep -qF -- "create secret generic my-pull " "$T/kubectl.argv" || fail "--name i
 grep -qF -- "https://registry.local:5000/v2/" "$T/curl.stdin" || fail "--server ignored by the registry check"
 grep -qF -- '"registry.local:5000":{' "$T/kubectl.stdin.create" || fail "--server ignored in the dockerconfigjson"
 no_token_anywhere "custom name/server" registry.local:5000
-grep -qF -- "https://registry.local:5000/v2/volkz/orbital/tags/list" "$T/curl.stdin" || fail "tags/list not checked on the custom server"
+grep -qF -- "https://registry.local:5000/v2/david-delacruz/orbital/tags/list" "$T/curl.stdin" || fail "tags/list not checked on the custom server"
 ok "--name and --server are honoured"
 
 # 5a. --repository changes the package whose Read access is proven
@@ -167,8 +167,8 @@ run_bearer_fixtures() {
 }
 run_bearer_fixtures 401 200 200
 [ "$RC" = 0 ] || fail "bearer flow: exit $RC"
-grep -qF -- 'url = "https://ghcr.io/token?service=ghcr.io&scope=repository:volkz/orbital:pull"' "$T/curl.stdin" || fail "bearer realm was not queried with the package scope"
-grep -qF -- 'url = "https://ghcr.io/v2/volkz/orbital/tags/list"' "$T/curl.stdin" || fail "tags/list was not requested after the token"
+grep -qF -- 'url = "https://ghcr.io/token?service=ghcr.io&scope=repository:david-delacruz/orbital:pull"' "$T/curl.stdin" || fail "bearer realm was not queried with the package scope"
+grep -qF -- 'url = "https://ghcr.io/v2/david-delacruz/orbital/tags/list"' "$T/curl.stdin" || fail "tags/list was not requested after the token"
 grep -qF -- "header = \"Authorization: Bearer $BEARER\"" "$T/curl.stdin" || fail "tags/list did not carry the bearer"
 if grep -qF -- "$BEARER" "$T/curl.argv"; then fail "the bearer is on curl's argv"; fi
 no_token_anywhere "bearer flow"

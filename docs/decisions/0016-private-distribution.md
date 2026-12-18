@@ -5,7 +5,7 @@ Status: accepted, 2026-10-14. Supersedes ADR 0009 DD7 in part (Visibility): the 
 
 ## Context
 
-Orbital is sold, so the image (`ghcr.io/volkz/orbital`) and the chart (`oci://ghcr.io/volkz/charts/orbital`) stay
+Orbital is sold, so the image (`ghcr.io/david-delacruz/orbital`) and the chart (`oci://ghcr.io/david-delacruz/charts/orbital`) stay
 private. A customer must be able to install from them with a credential that reads those two packages and nothing
 else, and the maintainer must be able to cut that access per customer. Two things were open: whose GitHub identity
 holds the pull credential (OD-2), and how the token reaches the cluster without leaving a trace (today
@@ -24,11 +24,11 @@ holds the pull credential (OD-2), and how the token reaches the cluster without 
   customer that is the two Orbital packages plus their own. It cannot write or delete packages. Expiry is at most 90
   days; rotation is the customer's.
 - **DD4 "Inherit access from source repository" is disabled on both packages.** Otherwise anyone with read access to
-  `volkz/orbital` would read the packages, and the packages' access list would not be the single source of truth.
+  `david-delacruz/orbital` would read the packages, and the packages' access list would not be the single source of truth.
 - **DD5 The token travels over stdin only.** `scripts/customer/create-pull-secret.sh` reads the user from
   `ORBITAL_PULL_USER` and the token from stdin; there is no token flag. It proves, with `curl --config -`
   (credentials on stdin), that the credential is valid and has Read on the image package (a pull-scoped token for
-  `volkz/orbital`, then an authenticated `tags/list`), refuses a terminal on stdin, builds the `dockerconfigjson` in-process and gives it to
+  `david-delacruz/orbital`, then an authenticated `tags/list`), refuses a terminal on stdin, builds the `dockerconfigjson` in-process and gives it to
   `kubectl create secret ... --from-file=.dockerconfigjson=/dev/stdin --dry-run=client -o yaml | kubectl apply --server-side --field-manager=orbital-pull-secret --force-conflicts -f -`
   (server-side, so no last-applied annotation holds the credential).
   It never prints the token or the JSON. `scripts/customer/create-pull-secret.test.sh` proves, with stub `kubectl` and

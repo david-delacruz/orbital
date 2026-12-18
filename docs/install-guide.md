@@ -33,7 +33,7 @@ kubectl --context kind-orbital-demo wait --for=condition=Available deployment/by
 
 ## 4. Install via Helm
 
-The chart now defaults to the published `ghcr.io/volkz/orbital` image; the `--set image.*` flags below keep using the locally built image loaded into kind.
+The chart now defaults to the published `ghcr.io/david-delacruz/orbital` image; the `--set image.*` flags below keep using the locally built image loaded into kind.
 
 ```bash
 kubectl --context kind-orbital-demo create namespace orbital --dry-run=client -o yaml | kubectl --context kind-orbital-demo apply -f -

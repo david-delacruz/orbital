@@ -49,7 +49,7 @@ printf %s "$TOKEN" | helm registry login ghcr.io -u "$ORBITAL_PULL_USER" --passw
 ## 3. Look at the chart
 
 ```bash
-helm show values oci://ghcr.io/volkz/charts/orbital --version X.Y.Z
+helm show values oci://ghcr.io/david-delacruz/charts/orbital --version X.Y.Z
 ```
 
 An `unauthorized` or `denied` answer here means the user is not granted yet or the token lacks `read:packages`.
@@ -65,7 +65,7 @@ printf %s "$TOKEN" | bash create-pull-secret.sh --context <your-kube-context> --
 ```
 
 The helper first proves, against the registry, that the token is valid **and** that your user can read the Orbital
-image package (it asks for a pull token scoped to `volkz/orbital` and lists that repository's tags; override the
+image package (it asks for a pull token scoped to `david-delacruz/orbital` and lists that repository's tags; override the
 repository with `--repository`). It prints only `ok` or `denied`. It needs `--context` and `--namespace` explicitly,
 refuses to read the token from a terminal, creates the Secret `ghcr-pull` with a server-side apply, and never prints
 the token. Use `--name` to change the Secret name and `--server` for a mirror registry.
@@ -73,7 +73,7 @@ the token. Use `--name` to change the Secret name and `--server` for a mirror re
 ## 5. Install
 
 ```bash
-helm install orbital oci://ghcr.io/volkz/charts/orbital --version X.Y.Z -n orbital -f orbital-values.yaml \
+helm install orbital oci://ghcr.io/david-delacruz/charts/orbital --version X.Y.Z -n orbital -f orbital-values.yaml \
   --set 'imagePullSecrets[0].name=ghcr-pull'
 ```
 
@@ -89,8 +89,8 @@ first:
 
 ```bash
 printf %s "$TOKEN" | cosign login ghcr.io -u "$ORBITAL_PULL_USER" --password-stdin
-cosign verify ghcr.io/volkz/orbital:X.Y.Z \
-  --certificate-identity-regexp '^https://github.com/volkz/orbital/\.github/workflows/release\.yml@' \
+cosign verify ghcr.io/david-delacruz/orbital:X.Y.Z \
+  --certificate-identity-regexp '^https://github.com/david-delacruz/orbital/\.github/workflows/release\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 docker logout ghcr.io      # removes what cosign login stored
 unset TOKEN
@@ -115,7 +115,7 @@ so the grant is removed.
 ## 9. GitOps (Argo CD, Flux)
 
 Argo CD: see [`install-argocd.md`](install-argocd.md) (`orbital-bootstrap.sh --argocd` does it in one command). Flux, or
-Argo CD by hand: the controller reads the chart from `oci://ghcr.io/volkz/charts/orbital`, so it needs its own repository
+Argo CD by hand: the controller reads the chart from `oci://ghcr.io/david-delacruz/charts/orbital`, so it needs its own repository
 credential, the same user name and token (keep it out of Git, for example with Sealed Secrets). Offline renders cannot
 detect the API server, so also set `network.apiServer.cidrs` (ADR 0012). The `imagePullSecrets` value still points at the
 Secret from step 4, created in the release namespace by your own tooling.

@@ -9,12 +9,12 @@ been green (typecheck ran before `pnpm -r run build`), and nothing was published
 k3s) is fed by `../k8s-apps/scripts/build-import.sh`, which builds this repo's root `Dockerfile` on
 the host and imports the tarball; it overrides `image.repository`/`image.tag` in
 `../k8s-apps/orbital/values-ovh.yaml` and must keep working unchanged. The goal is
-`helm install orbital oci://ghcr.io/volkz/charts/orbital --version X` pulling a signed, multi-arch,
+`helm install orbital oci://ghcr.io/david-delacruz/charts/orbital --version X` pulling a signed, multi-arch,
 non-root image, produced by a tag-triggered workflow behind a green CI gate.
 
 ## Decision
 
-- **DD1 Registry: GHCR.** Image `ghcr.io/volkz/orbital`, chart `oci://ghcr.io/volkz/charts/orbital`.
+- **DD1 Registry: GHCR.** Image `ghcr.io/david-delacruz/orbital`, chart `oci://ghcr.io/david-delacruz/charts/orbital`.
   Pushes use the workflow's ephemeral `GITHUB_TOKEN` (`packages: write`); no long-lived secret exists.
 - **DD2 Chart channel: OCI in GHCR.**
 - **DD3 Versioning.** SemVer tags `vX.Y.Z` (pre-release `vX.Y.Z-rc.N`). Lockstep: `Chart.yaml`
@@ -22,7 +22,7 @@ non-root image, produced by a tag-triggered workflow behind a green CI gate.
   `scripts/check-release-version.sh`. Image tags: `X.Y.Z` and `sha-<7 hex>`; no `latest` (a mutable
   tag defeats provenance). Published versions are immutable; the release refuses to overwrite one.
   First release is 0.2.0 (0.1.0 is the local tag the exit-gate scripts build).
-- **DD4 Chart image defaults.** `image.repository: ghcr.io/volkz/orbital`, `image.tag: ""` (renders
+- **DD4 Chart image defaults.** `image.repository: ghcr.io/david-delacruz/orbital`, `image.tag: ""` (renders
   `.Chart.AppVersion`), optional `image.digest`, `imagePullSecrets: []`. The release asserts the
   chart default owner equals the repository owner. Explicit `image.repository/tag` render as given
   (production path preserved, asserted by `scripts/check-chart-render.sh`).
